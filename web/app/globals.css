@@ -96,3 +96,60 @@ body {
 @keyframes welcome-grow {
   to { width: 160px; }
 }
+
+/* --- Redux Test widget --- */
+.redux-test {
+  margin-top: 2.5rem;
+  padding: 1.25rem 1.5rem;
+  border: 1px solid rgba(129, 140, 248, 0.3);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  backdrop-filter: blur(8px);
+  opacity: 0;
+  animation: welcome-fade-up 0.9s ease-out 1s forwards;
+}
+
+.redux-test-label {
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #818cf8;
+  margin-bottom: 0.75rem;
+}
+
+.redux-test-state {
+  display: flex;
+  gap: 1.5rem;
+  justify-content: center;
+  font-size: 0.95rem;
+  color: #94a3b8;
+  margin-bottom: 1rem;
+}
+
+.redux-test-state strong {
+  color: #f8fafc;
+}
+
+.redux-test-buttons {
+  display: flex;
+  gap: 0.5rem;
+  justify-content: center;
+}
+
+.redux-test-buttons button {
+  padding: 0.4rem 1rem;
+  border-radius: 8px;
+  border: 1px solid rgba(129, 140, 248, 0.4);
+  background: rgba(129, 140, 248, 0.1);
+  color: #c7d2fe;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.redux-test-buttons button:hover {
+  background: rgba(129, 140, 248, 0.25);
+  border-color: rgba(129, 140, 248, 0.7);
+}

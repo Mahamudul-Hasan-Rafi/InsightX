@@ -1,3 +1,5 @@
+import ReduxTest from "./component/ReduxTest";
+
 export default function Home() {
   return (
     <div className="welcome">
@@ -8,6 +10,7 @@ export default function Home() {
         </h1>
         <p className="welcome-subtitle">Turning data into insight.</p>
         <div className="welcome-underline" />
+        <ReduxTest />
       </main>
     </div>
   );

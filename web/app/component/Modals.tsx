@@ -3,6 +3,14 @@
 import { useState } from 'react';
 import Icon from './Icon';
 import { MODELS, NOTIFICATIONS } from '@/lib/dummy-data';
+import { useAuth } from './AuthProvider';
+
+function initials(name?: string, email?: string): string {
+  const source = (name ?? email ?? '?').trim();
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+  return source.slice(0, 2).toUpperCase();
+}
 
 /* ─── Settings Modal ─── */
 export function SettingsModal({ onClose }: { onClose: () => void }) {
@@ -147,6 +155,11 @@ export function NotificationsDrawer({ onClose }: { onClose: () => void }) {
 
 /* ─── Profile Drawer ─── */
 export function ProfileDrawer({ onClose }: { onClose: () => void }) {
+  const { user, logout } = useAuth();
+  const displayName = user?.name ?? user?.username ?? 'Signed-in user';
+  const email = user?.email ?? '';
+  const roles = user?.roles ?? [];
+
   return (
     <div className="drawer-wrap drawer-left">
       <div className="drawer-scrim" onClick={onClose} />
@@ -166,57 +179,44 @@ export function ProfileDrawer({ onClose }: { onClose: () => void }) {
               width: 68, height: 68, fontSize: 24,
               background: 'linear-gradient(140deg, oklch(0.62 0.15 28), oklch(0.58 0.16 350))',
             }}>
-              FR
+              {initials(user?.name, user?.email)}
             </div>
             <div style={{ textAlign: 'center' }}>
-              <div style={{ fontSize: 17, fontWeight: 800 }}>Farhana Rahman</div>
-              <div className="faint" style={{ fontSize: 13 }}>f.rahman@bank.com</div>
+              <div style={{ fontSize: 17, fontWeight: 800 }}>{displayName}</div>
+              {email && <div className="faint" style={{ fontSize: 13 }}>{email}</div>}
             </div>
-            <div className="row" style={{ gap: 7 }}>
-              <span className="pill pill-purple">Administrator</span>
-              <span className="pill">Data &amp; Analytics</span>
-            </div>
+            {roles.length > 0 && (
+              <div className="row" style={{ gap: 7, flexWrap: 'wrap', justifyContent: 'center' }}>
+                {roles.slice(0, 4).map((r) => (
+                  <span key={r} className="pill pill-purple">{r}</span>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="grid" style={{ gap: 14, marginTop: 20 }}>
             <div className="field">
               <label>Display name</label>
-              <input className="input" defaultValue="Farhana Rahman" />
-            </div>
-            <div className="row">
-              <div className="field" style={{ flex: 1 }}>
-                <label>Branch</label>
-                <input className="input" defaultValue="Head Office" />
-              </div>
-              <div className="field" style={{ flex: 1 }}>
-                <label>Employee ID</label>
-                <input className="input mono" defaultValue="BK-100482" />
-              </div>
+              <input className="input" defaultValue={displayName} readOnly />
             </div>
             <div className="field">
-              <label>Default data source</label>
-              <select className="select">
-                <option>Core Banking · Oracle</option>
-                <option>Analytics Warehouse · PostgreSQL</option>
-              </select>
+              <label>Email</label>
+              <input className="input mono" defaultValue={email} readOnly />
             </div>
-            <div className="between" style={{ paddingTop: 6 }}>
-              <div>
-                <b style={{ fontSize: 13.5 }}>Email digests</b>
-                <p className="muted" style={{ margin: '2px 0 0', fontSize: 12.5 }}>Weekly summary of saved insights</p>
-              </div>
-              <button className="toggle on" aria-label="email digests">
-                <span className="toggle-knob" />
-              </button>
+            <div className="field">
+              <label>Username</label>
+              <input className="input mono" defaultValue={user?.username ?? ''} readOnly />
             </div>
+            <p className="faint" style={{ fontSize: 11.5, margin: 0, lineHeight: 1.5 }}>
+              Profile details are managed in Keycloak (SSO). Update them in your
+              identity provider to change them here.
+            </p>
           </div>
         </div>
-        <div className="modal-foot" style={{ justifyContent: 'space-between' }}>
-          <button className="btn btn-primary" onClick={onClose}>Save changes</button>
-          <button className="btn btn-danger btn-sm">
+        <div className="modal-foot" style={{ justifyContent: 'flex-end' }}>
+          <button className="btn btn-danger btn-sm" onClick={logout}>
             <Icon name="logout" size={14} /> Sign out
           </button>
-          
         </div>
       </div>
     </div>

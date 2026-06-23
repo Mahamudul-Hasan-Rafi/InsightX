@@ -1,0 +1,35 @@
+# =============================================================================
+# InsightX API — Backend Dependencies
+# =============================================================================
+# Install with:  pip install -r requirements.txt
+#
+# PYTHON REQUIREMENT: 3.11+
+#
+# Split into sections so it's clear what each group is for.
+# Pin exact versions so the build is reproducible across environments.
+# =============================================================================
+
+# --- Web Framework ---
+fastapi==0.115.5           # FastAPI: HTTP framework, OpenAPI docs, dependency injection
+uvicorn[standard]==0.32.1  # ASGI server; [standard] adds websockets + uvloop
+
+# --- ORM + Database ---
+sqlalchemy[asyncio]==2.0.50    # SQLAlchemy 2.0 with async support (Mapped, mapped_column)
+asyncpg==0.31.0                # Async PostgreSQL driver (used by SQLAlchemy + direct test)
+aiosqlite==0.22.1              # Async SQLite driver (development-only fallback)
+
+# --- Target Database Drivers (for testing user connections) ---
+pyodbc>=5.0.0                    # MSSQL via ODBC; requires Microsoft ODBC Driver on host OS
+oracledb==4.0.1        # Oracle 12c+ (Thin Mode — no Oracle Client needed)
+
+# --- Security ---
+cryptography==49.0.0           # AES-256-GCM for credential encryption at rest
+
+# --- Configuration ---
+# Pydantic v2 — validation and settings management (replaces Joi)
+pydantic>=2.4.0
+pydantic-settings==2.14.1     # Typed settings from .env files (wraps pydantic v2)
+
+# --- File I/O ---
+aiofiles==25.1.0               # Async file writes for secure cert/wallet/keytab uploads
+python-multipart==0.0.32       # Required by FastAPI for multipart/form-data (file uploads)

@@ -1,0 +1,120 @@
+# api/app/main.py
+#
+# PURPOSE:
+#   FastAPI application factory. Creates the app instance, registers middleware,
+#   and mounts all routers under versioned prefixes.
+#
+# USAGE:
+#   Development:  uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+#   Production:   uvicorn app.main:app --workers 4 --host 0.0.0.0 --port 8000
+#
+# WHY AN APPLICATION FACTORY?
+#   `create_app()` returns the FastAPI instance instead of defining it at
+#   module level. This makes testing cleaner (call create_app() with mock
+#   config) and keeps all startup logic explicit in one place.
+
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+
+from app.db.session import engine
+from app.db.base import Base
+from app.core.engines_config import ENGINES
+from app.modules.datasources.router import router as datasources_router
+from app.modules.datasources.schemas import EngineType
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """
+    Lifespan context manager — runs once on startup and once on shutdown.
+
+    ON STARTUP:
+      Creates all database tables if they do not already exist.
+      Tables are normally created by the SQL migration; `create_all` is a safe
+      no-op for existing tables and keeps local/test databases bootstrappable.
+
+    ON SHUTDOWN:
+      Disposes of the connection pool cleanly so no connections are leaked.
+    """
+    # --- Startup ---
+    assert set(e.value for e in EngineType) == set(ENGINES), (
+        "EngineType enum and ENGINES config are out of sync"
+    )
+
+    async with engine.begin() as conn:
+        # create_all inspects existing tables and only adds missing ones.
+        # It does NOT drop or modify existing columns — safe to run repeatedly.
+        await conn.run_sync(Base.metadata.create_all)
+
+    # Migration shims are run in isolated transactions. PostgreSQL aborts the
+    # whole transaction after any statement error, so each shim gets its own
+    # BEGIN/COMMIT block.
+    _new_columns = [
+        "ALTER TABLE datasources ADD COLUMN default_schema VARCHAR(255)",
+    ]
+    for stmt in _new_columns:
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text(stmt))
+        except Exception:
+            pass  # Column already exists — expected on every run after the first
+
+    yield
+
+    # --- Shutdown ---
+    await engine.dispose()
+
+
+def create_app() -> FastAPI:
+    """
+    Application factory function.
+
+    Assembles middleware and routers in one place.
+    Called once at module load time; the returned `app` is what uvicorn points at.
+    """
+    app = FastAPI(
+        title="InsightX API",
+        version="1.0.0",
+        description=(
+            "InsightX Agentic Reporting Platform\n\n"
+            "M1: Data Source Onboarding — Register, test, and manage database connections.\n"
+            "Interactive docs below. Use /redoc for ReDoc-style docs."
+        ),
+        lifespan=lifespan,
+        # FastAPI auto-generates /docs (Swagger UI) and /redoc from route definitions
+    )
+
+    # -------------------------------------------------------------------------
+    # CORS — allow the Next.js dev server and the deployed frontend to reach the API.
+    # In development: Next.js runs on port 3000.
+    # In production: replace "*" with the exact frontend domain.
+    # -------------------------------------------------------------------------
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            "http://localhost:3000",   # Next.js dev server
+            "http://localhost:5173",   # Vite dev server (legacy — kept for safety during migration)
+        ],
+        allow_credentials=True,   # Required for cookie-based sessions (M10)
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # -------------------------------------------------------------------------
+    # Routers
+    # Each module mounts its own APIRouter at a versioned prefix.
+    # -------------------------------------------------------------------------
+    app.include_router(
+        datasources_router,
+        prefix="/api/v1/datasources",
+        tags=["M1 — Data Sources"],
+    )
+
+    return app
+
+
+# Module-level app instance — uvicorn points at `app.main:app`
+app = create_app()

@@ -8,9 +8,18 @@ import {
   type ReactNode,
 } from 'react';
 import type Keycloak from 'keycloak-js';
+import useSWR from 'swr';
+import useSWRMutation from 'swr/mutation';
 
 import { getKeycloak } from '@/lib/keycloak';
 import { installWebCryptoPolyfill } from '@/lib/webcrypto-polyfill';
+import {
+  getKeycloakUserInfo,
+  postKeycloakLogout,
+  keycloakClientId,
+} from '@/config/url.config';
+import { get, post } from '@/lib/utils/fetch.utils';
+import type { KeycloakUserInfo } from '@/lib/types/interface/features/auth.interface';
 
 export interface AuthUser {
   sub?: string;
@@ -23,6 +32,8 @@ export interface AuthUser {
 interface AuthContextValue {
   keycloak: Keycloak;
   user: AuthUser;
+  /** Live profile from the Keycloak /userinfo endpoint (useSWR). */
+  userInfo?: KeycloakUserInfo;
   logout: () => void;
 }
 
@@ -52,6 +63,22 @@ function toUser(keycloak: Keycloak): AuthUser {
 export default function AuthProvider({ children }: { children: ReactNode }) {
   const [authenticated, setAuthenticated] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
+
+  // Keycloak /userinfo — fetched via useSWR only once authenticated, using the
+  // common `get` fetcher (Bearer token injected by authFetch). Supplements the
+  // JWT-decoded `user`.
+  const { data: userInfo } = useSWR<KeycloakUserInfo>(
+    authenticated ? getKeycloakUserInfo : null,
+    get,
+  );
+
+  // Back-channel logout (POST) via useSWRMutation; arg is the refresh token.
+  // Form-encoded body goes through the common `post` fetcher as-is.
+  const { trigger: triggerLogout } = useSWRMutation(
+    postKeycloakLogout,
+    (url: string, { arg }: { arg: string }) =>
+      post(url, new URLSearchParams({ client_id: keycloakClientId, refresh_token: arg })),
+  );
 
   useEffect(() => {
     // Provide crypto.subtle.digest when running over plain HTTP (non-secure
@@ -111,7 +138,18 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
   const value: AuthContextValue = {
     keycloak,
     user: toUser(keycloak),
-    logout: () => keycloak.logout({ redirectUri: window.location.origin }),
+    userInfo,
+    logout: async () => {
+      try {
+        // RP-initiated back-channel logout, then clear local tokens and reload.
+        if (keycloak.refreshToken) await triggerLogout(keycloak.refreshToken);
+        keycloak.clearToken();
+        window.location.href = window.location.origin;
+      } catch {
+        // Fall back to keycloak-js redirect logout if the POST call fails.
+        keycloak.logout({ redirectUri: window.location.origin });
+      }
+    },
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

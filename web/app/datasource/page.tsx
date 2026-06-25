@@ -25,6 +25,8 @@ import {
   deleteSchemaRelationship,
   postSyncRelationships,
 } from '@/config/url.config';
+
+import { toast } from '@/lib/utils/toast.utils';
 import type {
   ColumnMeta,
   ColumnMetaListResult,
@@ -50,6 +52,7 @@ import type {
   SearchTableResult,
 } from '@/lib/types/interface/features/datasource.interface';
 import { ENGINES } from '@/config/engines';
+import ConfirmModal from '@/app/component/modal/ConfirmModal';
 
 /* ─── Engine metadata helpers ─── */
 
@@ -141,7 +144,6 @@ function CredentialModal({
     message?: string;
   } | null>(null);
   const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
   const [resolvedCredentials, setResolvedCredentials] = useState<Record<
     string,
     unknown
@@ -183,7 +185,6 @@ function CredentialModal({
 
   function resetTest() {
     setTestResult(null);
-    setSaveError(null);
     setResolvedCredentials(null);
     setResolvedTlsExtra({});
   }
@@ -311,7 +312,6 @@ function CredentialModal({
   async function handleSave() {
     if (!testResult?.success) return;
     setSaving(true);
-    setSaveError(null);
     try {
       const creds = resolvedCredentials ?? authCredentials;
       const tlsExtra = resolvedTlsExtra ?? {};
@@ -319,9 +319,7 @@ function CredentialModal({
       onCreated();
       onClose();
     } catch (err) {
-      setSaveError(
-        err instanceof Error ? err.message : 'Failed to save connection',
-      );
+      toast.error(err instanceof Error ? err.message : 'Failed to save connection');
     } finally {
       setSaving(false);
     }
@@ -908,14 +906,6 @@ function CredentialModal({
                 ⚠ {testResult.message || 'Connection failed'}
               </div>
             )}
-            {saveError && (
-              <div
-                className="pill pill-red"
-                style={{ alignSelf: 'flex-start', padding: '6px 12px' }}
-              >
-                ⚠ {saveError}
-              </div>
-            )}
           </div>
         </div>
 
@@ -1116,7 +1106,9 @@ function TableBrowserView({
       // The 202 response means the server accepted it; we don't await the result.
       post(postSyncRelationships(source.id, schema)).catch(() => {/* silent */});
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load tables');
+      const msg = err instanceof Error ? err.message : 'Failed to load tables';
+      toast.error(msg);
+      setError(msg);
     } finally {
       setLoading(false);
     }
@@ -1136,7 +1128,7 @@ function TableBrowserView({
       setSearchResults(result?.objects ?? []);
       setCurrentPage(1);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Search failed');
+      toast.error(err instanceof Error ? err.message : 'Search failed');
     } finally {
       setIsSearching(false);
     }
@@ -1875,6 +1867,7 @@ export default function DataSourcePage() {
     useState<DatasourceRecord | null>(null);
   const [selectedTable, setSelectedTable] = useState<SchemaObject | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<DatasourceRecord | null>(null);
   const [deactivatingId, setDeactivatingId] = useState<string | null>(null);
   const [retestingId, setRetestingId] = useState<string | null>(null);
 
@@ -1889,9 +1882,13 @@ export default function DataSourcePage() {
     get<DatasourceListResponse>(url).then((r) => r.data),
   );
   
-  const listError = listFetchError
-    ? 'Could not load data sources. Is the backend running?'
-    : null;
+  useEffect(() => {
+    if (listFetchError) {
+      toast.error('Could not load data sources. Is the backend running?', {
+        toastId: 'datasource-list-error',
+      });
+    }
+  }, [listFetchError]);
 
   const { trigger: triggerDelete } = useSWRMutation(
     'datasource-delete',
@@ -1969,12 +1966,11 @@ export default function DataSourcePage() {
     source: DatasourceRecord,
   ) {
     e.stopPropagation();
-    if (
-      !window.confirm(
-        `Remove "${source.name}"? This cannot be undone.`,
-      )
-    )
-      return;
+    setConfirmDelete(source);
+  }
+
+  async function doDelete(source: DatasourceRecord) {
+    setConfirmDelete(null);
     setDeletingId(source.id);
     try {
       await triggerDelete(source.id);
@@ -1984,9 +1980,7 @@ export default function DataSourcePage() {
       );
       if (selectedSource?.id === source.id) setSelectedSource(null);
     } catch (err) {
-      alert(
-        err instanceof Error ? err.message : 'Failed to delete connection',
-      );
+      toast.error(err instanceof Error ? err.message : 'Failed to delete connection');
     } finally {
       setDeletingId(null);
     }
@@ -2083,13 +2077,7 @@ export default function DataSourcePage() {
         </div>
       )}
 
-      {listError && (
-        <div className="card card-pad" style={{ color: 'var(--danger)' }}>
-          ⚠ {listError}
-        </div>
-      )}
-
-      {!loadingList && !listError && datasources.length === 0 && (
+      {!loadingList && !listFetchError && datasources.length === 0 && (
         <div className="empty-state">
           <div className="es-ic">
             <Icon name="database" size={22} />
@@ -2099,7 +2087,7 @@ export default function DataSourcePage() {
         </div>
       )}
 
-      {!loadingList && !listError && datasources.length > 0 && (
+      {!loadingList && !listFetchError && datasources.length > 0 && (
         <div className="card">
           {datasources.map((source) => {
             const m =
@@ -2245,6 +2233,26 @@ export default function DataSourcePage() {
           db={credDb}
           onClose={() => setCredDb(null)}
           onCreated={() => mutateDatasources()}
+        />
+      )}
+
+      {confirmDelete && (
+        <ConfirmModal
+          title="Remove connection"
+          message={
+            <>
+              Remove{' '}
+              <strong style={{ color: 'var(--text)' }}>
+                {confirmDelete.name}
+              </strong>
+              ? This will permanently delete the connection and its encrypted
+              credentials. This cannot be undone.
+            </>
+          }
+          confirmLabel="Remove"
+          variant="danger"
+          onConfirm={() => doDelete(confirmDelete)}
+          onCancel={() => setConfirmDelete(null)}
         />
       )}
     </div>

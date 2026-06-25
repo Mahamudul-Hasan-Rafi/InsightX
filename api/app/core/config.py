@@ -59,13 +59,23 @@ class Settings(BaseSettings):
 
     # --- Keycloak / token introspection ---
     keycloak_url: str = ""
-    keycloak_realm: str = "insightx"
-    keycloak_client_id: str = "insightx-backend"
+    keycloak_realm: str = "InsightX"
+    keycloak_client_id: str = "InsightX"
     keycloak_client_secret: str = ""
     # --- Token Introspection Cache ---
     # Prevents excessive calls to Keycloak by caching token validation results for a short period.
     # Units: seconds
     introspect_cache_ttl_seconds: int = 30
+
+    # --- BFF OAuth / session cookies ---
+    # redirect_uri must be registered in Keycloak as a valid Redirect URI.
+    redirect_uri: str = "http://localhost:8091/api/auth/callback"
+    frontend_url: str = "http://localhost:3000"
+
+    # Set cookie_secure=True in production (requires HTTPS).
+    # SameSite=lax allows the Keycloak redirect (GET) to carry the state cookie.
+    cookie_secure: bool = False
+    cookie_samesite: str = "lax"
 
     # pydantic-settings v2: reads from .env file automatically
     model_config = SettingsConfigDict(

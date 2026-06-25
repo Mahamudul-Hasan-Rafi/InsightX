@@ -1,5 +1,15 @@
 'use client';
 
+// BFF Authorization Code + PKCE S256 flow.
+//
+// Authentication is entirely server-driven:
+//   1. This component calls GET /api/auth/me (credentials: include).
+//   2. If 401 → redirect browser to GET /api/auth/login (backend starts PKCE flow).
+//   3. After Keycloak callback, backend sets HttpOnly cookies and redirects back here.
+//   4. /me is called again and returns the decoded identity — now we render children.
+//
+// Tokens never touch JavaScript; they live exclusively in HttpOnly cookies.
+
 import {
   createContext,
   useContext,
@@ -7,112 +17,55 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import type Keycloak from 'keycloak-js';
-import useSWR from 'swr';
-import useSWRMutation from 'swr/mutation';
 
-import { getKeycloak } from '@/lib/keycloak';
-import { installWebCryptoPolyfill } from '@/lib/webcrypto-polyfill';
-import {
-  getKeycloakUserInfo,
-  postKeycloakLogout,
-  keycloakClientId,
-} from '@/config/url.config';
-import { get, post } from '@/lib/utils/fetch.utils';
-import type { KeycloakUserInfo } from '@/lib/types/interface/features/auth.interface';
+import { getAuthLogin, getAuthLogout, getAuthMe } from '@/config/url.config';
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
 
 export interface AuthUser {
   sub?: string;
   username?: string;
   name?: string;
+  given_name?: string;
   email?: string;
   roles?: string[];
+  tenant_id?: string;
 }
 
 interface AuthContextValue {
-  keycloak: Keycloak;
   user: AuthUser;
-  /** Live profile from the Keycloak /userinfo endpoint (useSWR). */
-  userInfo?: KeycloakUserInfo;
   logout: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-// Guard against keycloak-js being initialised twice (React StrictMode in dev
-// mounts effects twice; init() may only be called once per instance).
-let initPromise: Promise<boolean> | null = null;
+// ---------------------------------------------------------------------------
+// Provider
+// ---------------------------------------------------------------------------
 
-function toUser(keycloak: Keycloak): AuthUser {
-  const t = keycloak.tokenParsed as Record<string, unknown> | undefined;
-  const realmAccess = t?.realm_access as { roles?: string[] } | undefined;
-  return {
-    sub: t?.sub as string | undefined,
-    username: t?.preferred_username as string | undefined,
-    name: t?.name as string | undefined,
-    email: t?.email as string | undefined,
-    roles: realmAccess?.roles,
-  };
-}
-
-/**
- * Initialises Keycloak with `login-required`, so every child screen is only
- * rendered once the user is authenticated. While Keycloak is checking the
- * session (and redirecting to the login page when needed) a loader is shown.
- */
 export default function AuthProvider({ children }: { children: ReactNode }) {
-  const [authenticated, setAuthenticated] = useState(false);
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
 
-  // Keycloak /userinfo — fetched via useSWR only once authenticated, using the
-  // common `get` fetcher (Bearer token injected by authFetch). Supplements the
-  // JWT-decoded `user`.
-  const { data: userInfo } = useSWR<KeycloakUserInfo>(
-    authenticated ? getKeycloakUserInfo : null,
-    get,
-  );
-
-  // Back-channel logout (POST) via useSWRMutation; arg is the refresh token.
-  // Form-encoded body goes through the common `post` fetcher as-is.
-  const { trigger: triggerLogout } = useSWRMutation(
-    postKeycloakLogout,
-    (url: string, { arg }: { arg: string }) =>
-      post(url, new URLSearchParams({ client_id: keycloakClientId, refresh_token: arg })),
-  );
-
   useEffect(() => {
-    // Provide crypto.subtle.digest when running over plain HTTP (non-secure
-    // context), so keycloak-js PKCE S256 works. No-op in secure contexts.
-    installWebCryptoPolyfill();
-
-    const keycloak = getKeycloak();
-
-    if (!initPromise) {
-      initPromise = keycloak.init({
-        onLoad: 'login-required',
-        pkceMethod: 'S256',
-        checkLoginIframe: false,
-      });
-    }
-
-    let active = true;
-    initPromise
-      .then((auth) => {
-        if (!active) return;
-        setAuthenticated(auth);
-        // Keep the access token fresh in the background.
-        keycloak.onTokenExpired = () => {
-          keycloak.updateToken(30).catch(() => keycloak.login());
-        };
+    fetch(getAuthMe, { credentials: 'include' })
+      .then(async (res) => {
+        if (res.status === 401) {
+          // Session absent or expired — start a fresh BFF login flow.
+          window.location.href = getAuthLogin;
+          return;
+        }
+        if (!res.ok) {
+          throw new Error(`Auth check returned HTTP ${res.status}`);
+        }
+        setUser(await res.json());
       })
       .catch((err) => {
-        console.error('[auth] Keycloak init failed:', err);
-        if (active) setFailed('Could not reach the authentication server.');
+        console.error('[auth] Could not reach auth service:', err);
+        setFailed('Could not reach the authentication server. Please try refreshing.');
       });
-
-    return () => {
-      active = false;
-    };
   }, []);
 
   if (failed) {
@@ -126,7 +79,7 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
     );
   }
 
-  if (!authenticated) {
+  if (!user) {
     return (
       <div style={fullscreen}>
         <span style={{ opacity: 0.6, fontSize: 14 }}>Signing you in…</span>
@@ -134,25 +87,16 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
     );
   }
 
-  const keycloak = getKeycloak();
-  const value: AuthContextValue = {
-    keycloak,
-    user: toUser(keycloak),
-    userInfo,
-    logout: async () => {
-      try {
-        // RP-initiated back-channel logout, then clear local tokens and reload.
-        if (keycloak.refreshToken) await triggerLogout(keycloak.refreshToken);
-        keycloak.clearToken();
-        window.location.href = window.location.origin;
-      } catch {
-        // Fall back to keycloak-js redirect logout if the POST call fails.
-        keycloak.logout({ redirectUri: window.location.origin });
-      }
-    },
-  };
-
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider
+      value={{
+        user,
+        logout: () => { window.location.href = getAuthLogout; },
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
 }
 
 const fullscreen: React.CSSProperties = {
@@ -161,10 +105,12 @@ const fullscreen: React.CSSProperties = {
   placeItems: 'center',
 };
 
+// ---------------------------------------------------------------------------
+// Hook
+// ---------------------------------------------------------------------------
+
 export function useAuth(): AuthContextValue {
   const ctx = useContext(AuthContext);
-  if (!ctx) {
-    throw new Error('useAuth must be used within <AuthProvider>');
-  }
+  if (!ctx) throw new Error('useAuth must be used within <AuthProvider>');
   return ctx;
 }

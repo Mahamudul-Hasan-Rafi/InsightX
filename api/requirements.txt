@@ -30,6 +30,12 @@ cryptography==49.0.0           # AES-256-GCM for credential encryption at rest
 pydantic>=2.4.0
 pydantic-settings==2.14.1     # Typed settings from .env files (wraps pydantic v2)
 
+# --- HTTP client (Keycloak token exchange, JWKS fetch) ---
+httpx==0.28.1                  # Async HTTP client used by the auth module
+
+# --- JWT verification ---
+PyJWT[crypto]==2.10.1          # JWT decode + RS256/ES256 signature verification via cryptography
+
 # --- File I/O ---
 aiofiles==25.1.0               # Async file writes for secure cert/wallet/keytab uploads
 python-multipart==0.0.32       # Required by FastAPI for multipart/form-data (file uploads)

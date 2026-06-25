@@ -21,7 +21,9 @@ from sqlalchemy import text
 
 from app.db.session import engine
 from app.db.base import Base
+from app.core.config import settings
 from app.core.engines_config import ENGINES
+from app.modules.auth.router import router as auth_router
 from app.modules.datasources.router import router as datasources_router
 from app.modules.datasources.schemas import EngineType
 from app.modules.annotations.router import router as annotations_router
@@ -88,21 +90,25 @@ def create_app() -> FastAPI:
             "Interactive docs below. Use /redoc for ReDoc-style docs."
         ),
         lifespan=lifespan,
-        # FastAPI auto-generates /docs (Swagger UI) and /redoc from route definitions
+        redirect_slashes=False,
     )
 
     # -------------------------------------------------------------------------
-    # CORS — allow the Next.js dev server and the deployed frontend to reach the API.
-    # In development: Next.js runs on port 3000.
-    # In production: replace "*" with the exact frontend domain.
+    # CORS — origins that may send credentialed requests (cookies) to the API.
+    # Driven by FRONTEND_URL in .env so no code change is needed when the
+    # deployment address changes. Localhost variants are always included for
+    # local development regardless of the configured FRONTEND_URL.
     # -------------------------------------------------------------------------
+    _cors_origins = list({
+        settings.frontend_url,          # e.g. http://10.11.200.109:3000
+        "http://localhost:3000",        # Next.js dev (default port)
+        "http://localhost:8091",        # Next.js dev (project-specific port)
+    } - {""})                           # drop any empty string from unset vars
+
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[
-            "http://localhost:3000",   # Next.js dev server
-            "http://localhost:5173",   # Vite dev server (legacy — kept for safety during migration)
-        ],
-        allow_credentials=True,   # Required for cookie-based sessions (M10)
+        allow_origins=_cors_origins,
+        allow_credentials=True,   # Required: HttpOnly auth cookies must travel cross-origin
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -111,6 +117,16 @@ def create_app() -> FastAPI:
     # Routers
     # Each module mounts its own APIRouter at a versioned prefix.
     # -------------------------------------------------------------------------
+    # Auth router mounted without a version prefix so /api/auth/* is reachable
+    # through the Next.js proxy rewrite (/api/* → :8000/api/*).
+    # The redirect_uri registered in Keycloak points at localhost:3000/api/auth/callback,
+    # which Next.js proxies here — keeping all token cookies first-party.
+    app.include_router(
+        auth_router,
+        prefix="/api/auth",
+        tags=["Auth"],
+    )
+
     app.include_router(
         datasources_router,
         prefix="/api/v1/datasources",

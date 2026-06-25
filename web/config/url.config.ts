@@ -34,30 +34,22 @@ export const baseURL = requireEnv(
 );
 
 // ---------------------------------------------------------------------------
-// Keycloak / OIDC — config + endpoints (the ONLY place these env vars are read)
+// Auth BFF — browser redirects and identity endpoints
+// All served by the backend; tokens live in HttpOnly cookies only.
 // ---------------------------------------------------------------------------
 
-export const keycloakURL = requireEnv(
-  "NEXT_PUBLIC_KEYCLOAK_URL",
-  process.env.NEXT_PUBLIC_KEYCLOAK_URL,
-);
-export const keycloakRealm = requireEnv(
-  "NEXT_PUBLIC_KEYCLOAK_REALM",
-  process.env.NEXT_PUBLIC_KEYCLOAK_REALM,
-);
-export const keycloakClientId = requireEnv(
-  "NEXT_PUBLIC_KEYCLOAK_CLIENT_ID",
-  process.env.NEXT_PUBLIC_KEYCLOAK_CLIENT_ID,
-);
+/** GET — redirects browser to Keycloak login (PKCE S256). */
+export const getAuthLogin = `${baseURL}/api/auth/login`;
 
-/** Base path for the realm's OpenID Connect endpoints. */
-const keycloakOidcBase = `${keycloakURL}/realms/${keycloakRealm}/protocol/openid-connect`;
+/** GET — returns the current user's identity decoded from token cookies. */
+export const getAuthMe = `${baseURL}/api/auth/me`;
 
-/** GET the authenticated user's profile claims (Bearer token required). */
-export const getKeycloakUserInfo = `${keycloakOidcBase}/userinfo`;
+/** GET — clears auth cookies and redirects browser to /login. */
+export const getAuthLogout = `${baseURL}/api/auth/logout`;
 
-/** POST RP-initiated (back-channel) logout — ends the SSO session. */
-export const postKeycloakLogout = `${keycloakOidcBase}/logout`;
+/** POST — exchanges the refresh_token cookie for a fresh access_token. */
+export const postAuthRefresh = `${baseURL}/api/auth/refresh`;
+
 
 // ---------------------------------------------------------------------------
 // Datasources (Module 1) — every endpoint under /api/v1/datasources

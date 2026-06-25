@@ -158,7 +158,9 @@ export function ProfileDrawer({ onClose }: { onClose: () => void }) {
   const { user, logout } = useAuth();
   const displayName = user?.name ?? user?.username ?? 'Signed-in user';
   const email = user?.email ?? '';
-  const roles = user?.roles ?? [];
+  // Show only realm roles (e.g. "insightx-analyst").
+  // Client feature roles (feat:*:*) are operational guards, not display labels.
+  const realmRoles = (user?.roles ?? []).filter(r => !r.includes(':'));
 
   return (
     <div className="drawer-wrap drawer-left">
@@ -185,9 +187,9 @@ export function ProfileDrawer({ onClose }: { onClose: () => void }) {
               <div style={{ fontSize: 17, fontWeight: 800 }}>{displayName}</div>
               {email && <div className="faint" style={{ fontSize: 13 }}>{email}</div>}
             </div>
-            {roles.length > 0 && (
+            {realmRoles.length > 0 && (
               <div className="row" style={{ gap: 7, flexWrap: 'wrap', justifyContent: 'center' }}>
-                {roles.slice(0, 4).map((r) => (
+                {realmRoles.map((r) => (
                   <span key={r} className="pill pill-purple">{r}</span>
                 ))}
               </div>

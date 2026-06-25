@@ -282,6 +282,8 @@
 .pill-amber  { background: var(--warn-soft);     color: var(--warn);         border-color: transparent; }
 .pill-red    { background: var(--danger-soft);   color: var(--danger);       border-color: transparent; }
 .pill-purple { background: var(--purple-soft);   color: var(--purple);       border-color: transparent; }
+.pill.pk     { background: var(--warn-soft);      color: var(--warn);         border-color: transparent; font-size: 10px; }
+.pill.fk     { background: var(--accent-soft);   color: var(--accent-text);  border-color: transparent; font-size: 10px; }
 
 /* ── Forms ── */
 .field { display: flex; flex-direction: column; gap: 6px; }
@@ -638,6 +640,10 @@
 .annot-bar { height: 5px; border-radius: 99px; background: var(--surface-3); overflow: hidden; width: 60px; flex-shrink: 0; }
 .annot-bar i { display: block; height: 100%; background: var(--success); border-radius: 99px; }
 
+.annot-table { width: 100%; border-collapse: collapse; }
+.annot-table th { font-size: 11px; font-weight: 600; color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.04em; padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--border); }
+.annot-table td { padding: 10px 12px; border-bottom: 1px solid var(--border-soft); font-size: 13px; vertical-align: middle; }
+.annot-table tr:last-child td { border-bottom: none; }
 .col-annot-row td { vertical-align: middle; }
 .col-key { font-size: 10px; font-weight: 800; padding: 2px 6px; border-radius: 5px; font-family: var(--mono); }
 .col-key.pk { background: var(--warn-soft);   color: var(--warn); }

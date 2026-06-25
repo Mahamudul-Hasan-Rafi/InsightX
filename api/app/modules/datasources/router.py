@@ -30,13 +30,14 @@ from pathlib import Path
 from typing import Annotated, Optional
 
 import aiofiles
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.db.session import get_db
 from app.modules.datasources import service
 from app.modules.datasources.schemas import (
+    ColumnMetaListResponse,
     DatasourceListResponse,
     DatasourcePayload,
     DatasourceResponse,
@@ -415,6 +416,108 @@ async def search_datasource_tables(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Table search failed: {exc}",
         )
+
+
+@router.get(
+    "/{datasource_id}/columns",
+    response_model=ColumnMetaListResponse,
+    summary="Get column metadata for a table",
+    description=(
+        "Returns column names, formatted types, nullability, and PK/FK flags "
+        "for a single table or view within a saved datasource."
+    ),
+)
+async def get_table_columns(
+    datasource_id: str,
+    current_user:  CurrentUser,
+    db:            DB,
+    schema_name:   str = Query(..., min_length=1, description="Schema/owner name"),
+    table_name:    str = Query(..., min_length=1, description="Table or view name"),
+) -> ColumnMetaListResponse:
+    try:
+        result = await service.get_table_columns(
+            datasource_id = datasource_id,
+            schema_name   = schema_name,
+            table_name    = table_name,
+            tenant_id     = current_user["tenant_id"],
+            db            = db,
+        )
+        return ColumnMetaListResponse(**result)
+
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Column metadata fetch failed: {exc}",
+        )
+
+
+@router.post(
+    "/{datasource_id}/sync-relationships",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Trigger background FK relationship discovery",
+    description=(
+        "Resolves datasource credentials then dispatches a background task that "
+        "introspects FK constraints in the target schema and syncs them to the "
+        "table_relationships table (is_discovered=True rows only). "
+        "Returns 202 immediately — discovery runs after the response is sent."
+    ),
+)
+async def sync_relationships(
+    datasource_id:    str,
+    background_tasks: BackgroundTasks,
+    current_user:     CurrentUser,
+    db:               DB,
+    schema_name:      str = Query(..., min_length=1, description="Schema to discover FK relationships in"),
+) -> dict:
+    try:
+        config = await service.get_datasource_runtime_config(
+            datasource_id = datasource_id,
+            tenant_id     = current_user["tenant_id"],
+            db            = db,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+
+    from app.modules.annotations.service import run_sync_in_background
+    background_tasks.add_task(
+        run_sync_in_background,
+        datasource_id = datasource_id,
+        schema_name   = schema_name,
+        tenant_id     = current_user["tenant_id"],
+        config        = config,
+    )
+    return {"status": "accepted", "datasource_id": datasource_id, "schema_name": schema_name}
+
+
+@router.patch(
+    "/{datasource_id}/deactivate",
+    response_model=DatasourceResponse,
+    summary="Deactivate a saved datasource",
+    description=(
+        "Sets is_active=False on a datasource without deleting it. "
+        "Schema browsing is blocked until the connection is re-tested successfully. "
+        "Re-test (POST /{id}/test) re-activates the connection if it succeeds."
+    ),
+)
+async def deactivate_datasource(
+    datasource_id: str,
+    current_user:  CurrentUser,
+    db:            DB,
+) -> DatasourceResponse:
+    """Deactivates a saved datasource. Re-test to reactivate."""
+    try:
+        result = await service.deactivate_datasource(
+            datasource_id = datasource_id,
+            tenant_id     = current_user["tenant_id"],
+            db            = db,
+        )
+        return DatasourceResponse(**result)
+
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
 
 @router.delete(

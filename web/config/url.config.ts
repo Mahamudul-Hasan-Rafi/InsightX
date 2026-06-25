@@ -96,6 +96,43 @@ export const getDatasourceSearch = (id: string, schemaName: string, query: strin
   `${baseURL}/api/v1/datasources/${id}/search` +
   `?schema_name=${encodeURIComponent(schemaName)}&query=${encodeURIComponent(query)}`;
 
+/** PATCH deactivate a saved datasource (sets is_active=false without deleting). */
+export const patchDatasourceDeactivate = (id: string) =>
+  `${baseURL}/api/v1/datasources/${id}/deactivate`;
+
 /** DELETE a saved datasource and its encrypted credentials. */
 export const deleteDatasourceUrl = (id: string) =>
   `${baseURL}/api/v1/datasources/${id}`;
+
+// ---------------------------------------------------------------------------
+// Annotations (Module 2) — every endpoint under /api/v1/annotations
+// ---------------------------------------------------------------------------
+
+/** POST trigger background FK relationship discovery for a schema (returns 202). */
+export const postSyncRelationships = (id: string, schemaName: string) =>
+  `${baseURL}/api/v1/datasources/${id}/sync-relationships?schema_name=${encodeURIComponent(schemaName)}`;
+
+/** GET column metadata (names, types, PK/FK flags) for a single table. */
+export const getDatasourceColumns = (id: string, schemaName: string, tableName: string) =>
+  `${baseURL}/api/v1/datasources/${id}/columns` +
+  `?schema_name=${encodeURIComponent(schemaName)}&table_name=${encodeURIComponent(tableName)}`;
+
+/** GET existing annotations for a table (description + per-column text). */
+export const getTableAnnotations = (id: string, schemaName: string, tableName: string) =>
+  `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/${encodeURIComponent(tableName)}`;
+
+/** PUT save annotations for a table (upserts description + column annotations). */
+export const putTableAnnotations = (id: string, schemaName: string, tableName: string) =>
+  `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/${encodeURIComponent(tableName)}`;
+
+/** GET all relationships defined for a schema. */
+export const getSchemaRelationships = (id: string, schemaName: string) =>
+  `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/relationships`;
+
+/** POST create a new relationship within a schema. */
+export const postSchemaRelationship = (id: string, schemaName: string) =>
+  `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/relationships`;
+
+/** DELETE a specific relationship by id. */
+export const deleteSchemaRelationship = (id: string, schemaName: string, relId: string) =>
+  `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/relationships/${relId}`;

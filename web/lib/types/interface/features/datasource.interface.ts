@@ -68,6 +68,7 @@ export interface DatasourceRecord {
   last_tested_at?:        string | null;
   last_test_status?:      "success" | "failed" | null;
   default_schema:         string;
+  is_active:              boolean;
   // Presence flags — indicate something is configured, not what it is
   has_credentials:        boolean;
   has_ca_cert:            boolean;

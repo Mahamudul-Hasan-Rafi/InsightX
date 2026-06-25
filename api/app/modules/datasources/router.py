@@ -404,9 +404,9 @@ async def search_datasource_tables(
     ),
 )
 async def get_table_columns(
-    datasource_id: str,
-    current_user:  CurrentUser,
-    db:            DB,
+    datasource_id: str, 
+    db:        DB,
+    current_user: dict = Depends(require_role("feat:datasource:create")),
     schema_name:   str = Query(..., min_length=1, description="Schema/owner name"),
     table_name:    str = Query(..., min_length=1, description="Table or view name"),
 ) -> ColumnMetaListResponse:
@@ -444,8 +444,9 @@ async def get_table_columns(
 async def sync_relationships(
     datasource_id:    str,
     background_tasks: BackgroundTasks,
-    current_user:     CurrentUser,
-    db:               DB,
+     db:               DB,
+    current_user:     dict = Depends(require_role("feat:datasource:create")),
+   
     schema_name:      str = Query(..., min_length=1, description="Schema to discover FK relationships in"),
 ) -> dict:
     try:
@@ -480,8 +481,8 @@ async def sync_relationships(
 )
 async def deactivate_datasource(
     datasource_id: str,
-    current_user:  CurrentUser,
     db:            DB,
+    current_user:  dict = Depends(require_role("feat:datasource:create")),
 ) -> DatasourceResponse:
     """Deactivates a saved datasource. Re-test to reactivate."""
     try:

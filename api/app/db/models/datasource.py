@@ -138,3 +138,7 @@ class Datasource(Base):
     # Default schema for the object browser — user specifies this when adding the connection
     # so the table browser opens immediately on the right schema without extra prompts.
     default_schema:   Mapped[Optional[str]]      = mapped_column(String(255), nullable=True)
+
+    # Active flag — deactivated connections are preserved but blocked from schema access.
+    # Re-test re-activates a deactivated connection if it succeeds.
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

@@ -16,8 +16,27 @@ import {
   getDatasourceTables,
   getDatasourceSearch,
   deleteDatasourceUrl,
+  patchDatasourceDeactivate,
+  getDatasourceColumns,
+  getTableAnnotations,
+  putTableAnnotations,
+  getSchemaRelationships,
+  postSchemaRelationship,
+  deleteSchemaRelationship,
+  postSyncRelationships,
 } from '@/config/url.config';
-import { get, post, del } from '@/lib/utils/fetch.utils';
+import type {
+  ColumnMeta,
+  ColumnMetaListResult,
+  ColumnAnnotationItem,
+  TableAnnotationPutPayload,
+  TableAnnotationResult,
+  Relationship,
+  RelationshipCreatePayload,
+  RelationshipListResult,
+  RelationshipType,
+} from '@/lib/types/interface/features/annotation.interface';
+import { get, post, put, patch, del } from '@/lib/utils/fetch.utils';
 import type {
   DatasourceRecord,
   DatasourcePayload,
@@ -925,77 +944,97 @@ function CredentialModal({
 
 /* ─── Table Card ─── */
 
-function TableCard({ obj }: { obj: SchemaObject }) {
+function formatRowCount(count: number): string {
+  if (count <= 0) return '—';
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(2)}M`;
+  if (count >= 1_000) return `${(count / 1_000).toFixed(1)}K`;
+  return count.toLocaleString();
+}
+
+function TableCard({ obj, onClick }: { obj: SchemaObject; onClick?: () => void }) {
   const isView = obj.type === 'VIEW';
-  const rowsLabel = obj.row_count > 0 ? obj.row_count.toLocaleString() : '—';
+  const iconBg = isView ? 'oklch(0.92 0.04 280)' : 'oklch(0.91 0.05 240)';
+  const iconColor = isView ? 'oklch(0.45 0.18 280)' : 'oklch(0.48 0.18 240)';
 
   return (
     <div
+      onClick={onClick}
       style={{
-        padding: '16px',
-        borderRadius: '8px',
+        padding: '18px 20px',
+        borderRadius: 14,
         border: '1px solid var(--border-soft)',
-        backgroundColor: 'var(--surface-2)',
+        backgroundColor: 'var(--surface-1, var(--surface-2))',
         display: 'flex',
-        flexDirection: 'column',
-        gap: '10px',
-        height: '100%',
+        alignItems: 'center',
+        gap: 16,
+        cursor: onClick ? 'pointer' : undefined,
+        transition: 'border-color 0.15s, box-shadow 0.15s',
+      }}
+      onMouseEnter={(e) => {
+        if (!onClick) return;
+        const el = e.currentTarget as HTMLDivElement;
+        el.style.borderColor = 'var(--accent)';
+        el.style.boxShadow = '0 0 0 2px var(--accent-ring)';
+      }}
+      onMouseLeave={(e) => {
+        if (!onClick) return;
+        const el = e.currentTarget as HTMLDivElement;
+        el.style.borderColor = 'var(--border-soft)';
+        el.style.boxShadow = 'none';
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px' }}>
-        <span style={{ fontSize: 18, width: 24 }}>
-          {isView ? '👁' : '📋'}
-        </span>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div
-            style={{
-              fontFamily: 'var(--mono)',
-              fontWeight: 700,
-              fontSize: 13,
-              color: 'var(--text)',
-              wordBreak: 'break-word',
-              marginBottom: 2,
-            }}
-          >
-            {obj.name}
-          </div>
-          <span
-            className="pill"
-            style={{
-              fontSize: 10.5,
-              backgroundColor: isView ? 'oklch(0.4 0.15 280)' : 'var(--accent)',
-              color: isView ? '#fff' : 'var(--bg)',
-            }}
-          >
-            {obj.type}
-          </span>
+      {/* Icon */}
+      <div
+        style={{
+          width: 44,
+          height: 44,
+          borderRadius: 10,
+          background: iconBg,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          flexShrink: 0,
+        }}
+      >
+        <Icon name="table" size={20} style={{ color: iconColor }} />
+      </div>
+
+      {/* Name + meta */}
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div
+          style={{
+            fontWeight: 700,
+            fontSize: 13,
+            letterSpacing: '0.05em',
+            color: 'var(--text)',
+            marginBottom: 6,
+            wordBreak: 'break-word',
+          }}
+        >
+          {obj.name}
+        </div>
+        <div style={{ fontSize: 12, color: 'var(--text-faint)' }}>
+          {formatRowCount(obj.row_count)} rows
+          <span style={{ margin: '0 5px', opacity: 0.35 }}>·</span>
+          {obj.column_count} cols
         </div>
       </div>
 
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: '1fr 1fr',
-          gap: '12px',
-          fontSize: 12,
-          color: 'var(--text-faint)',
-          paddingTop: '8px',
-          borderTop: '1px solid var(--border-soft)',
-        }}
-      >
-        <div>
-          <div style={{ fontSize: 10.5, marginBottom: 2 }}>Columns</div>
-          <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--text)' }}>
-            {obj.column_count}
-          </div>
-        </div>
-        <div>
-          <div style={{ fontSize: 10.5, marginBottom: 2 }}>Rows</div>
-          <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--text)' }}>
-            {rowsLabel}
-          </div>
-        </div>
-      </div>
+      {/* Type badge */}
+      {isView && (
+        <span
+          className="pill"
+          style={{
+            fontSize: 10.5,
+            flexShrink: 0,
+            background: 'oklch(0.88 0.06 280)',
+            color: 'oklch(0.42 0.18 280)',
+            border: 'none',
+          }}
+        >
+          VIEW
+        </span>
+      )}
     </div>
   );
 }
@@ -1006,10 +1045,12 @@ function TableBrowserView({
   source,
   onBack,
   onRetested,
+  onTableSelected,
 }: {
   source: DatasourceRecord;
   onBack: () => void;
   onRetested: (updated: DatasourceRecord) => void;
+  onTableSelected: (obj: SchemaObject) => void;
 }) {
   const meta =
     ENGINE_DISPLAY[source.engine] ??
@@ -1070,6 +1111,10 @@ function TableBrowserView({
       }
 
       setAllObjects(allData);
+
+      // Fire-and-forget FK discovery — runs in the background after tables load.
+      // The 202 response means the server accepted it; we don't await the result.
+      post(postSyncRelationships(source.id, schema)).catch(() => {/* silent */});
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load tables');
     } finally {
@@ -1291,24 +1336,28 @@ function TableBrowserView({
         !error &&
         displayObjects.length > 0 && (
           <>
-            {/* Summary */}
+            {/* Summary + filter row */}
             <div
-              style={{
-                fontSize: 13,
-                color: 'var(--text-faint)',
-                marginBottom: 16,
-              }}
+              className="between"
+              style={{ marginBottom: 16 }}
             >
-              {searchResults !== null
-                ? `Found ${displayObjects.length} matching table${displayObjects.length !== 1 ? 's' : ''}`
-                : `Showing ${startIdx + 1}–${Math.min(endIdx, totalObjects)} of ${totalObjects} tables`}
+              <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text)' }}>
+                {searchResults !== null
+                  ? `${displayObjects.length} result${displayObjects.length !== 1 ? 's' : ''}`
+                  : `${totalObjects} table${totalObjects !== 1 ? 's' : ''}`}
+              </span>
+              {searchResults === null && (
+                <span style={{ fontSize: 12, color: 'var(--text-faint)' }}>
+                  {`Showing ${startIdx + 1}–${Math.min(endIdx, totalObjects)}`}
+                </span>
+              )}
             </div>
 
             {/* Card grid */}
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))',
+                gridTemplateColumns: 'repeat(2, 1fr)',
                 gap: '14px',
                 marginBottom: 24,
               }}
@@ -1317,6 +1366,7 @@ function TableBrowserView({
                 <TableCard
                   key={`${obj.type}-${obj.name}`}
                   obj={obj}
+                  onClick={() => onTableSelected(obj)}
                 />
               ))}
             </div>
@@ -1427,13 +1477,406 @@ function TableBrowserView({
   );
 }
 
+/* ─── Table Annotation View ─── */
+
+function TableAnnotationView({
+  source,
+  table,
+  schema,
+  onBack,
+}: {
+  source: DatasourceRecord;
+  table: SchemaObject;
+  schema: string;
+  onBack: () => void;
+}) {
+  const [activeTab, setActiveTab] = useState<'columns' | 'relationships'>('columns');
+  const [columnMeta, setColumnMeta] = useState<ColumnMeta[]>([]);
+  const [annotationDrafts, setAnnotationDrafts] = useState<Record<string, string>>({});
+  const [tableDesc, setTableDesc] = useState('');
+  const [metaLoading, setMetaLoading] = useState(true);
+  const [metaError, setMetaError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [savedOk, setSavedOk] = useState(false);
+  const [relationships, setRelationships] = useState<Relationship[]>([]);
+  const [relsLoading, setRelsLoading] = useState(true);
+  const [addingRel, setAddingRel] = useState(false);
+  const [relSaving, setRelSaving] = useState(false);
+  const [newRel, setNewRel] = useState<RelationshipCreatePayload>({
+    from_table: table.name,
+    from_column: '',
+    to_table: '',
+    to_column: '',
+    relationship_type: 'many-to-one',
+  });
+
+  useEffect(() => {
+    setMetaLoading(true);
+    setMetaError(null);
+    setRelsLoading(true);
+
+    Promise.all([
+      get<ColumnMetaListResult>(getDatasourceColumns(source.id, schema, table.name)),
+      get<TableAnnotationResult>(getTableAnnotations(source.id, schema, table.name)),
+      get<RelationshipListResult>(getSchemaRelationships(source.id, schema)),
+    ])
+      .then(([metaRes, annotRes, relRes]) => {
+        setColumnMeta(metaRes.columns);
+        setTableDesc(annotRes.description ?? '');
+        const drafts: Record<string, string> = {};
+        annotRes.column_annotations.forEach((a) => {
+          drafts[a.column_name] = a.annotation ?? '';
+        });
+        setAnnotationDrafts(drafts);
+        setRelationships(relRes.relationships);
+      })
+      .catch((err) => {
+        setMetaError(err instanceof Error ? err.message : 'Failed to load table data');
+      })
+      .finally(() => {
+        setMetaLoading(false);
+        setRelsLoading(false);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [source.id, schema, table.name]);
+
+  const tableRelationships = relationships.filter(
+    (r) => r.from_table === table.name || r.to_table === table.name,
+  );
+
+  async function handleSave() {
+    setSaving(true);
+    setSaveError(null);
+    setSavedOk(false);
+    try {
+      const payload: TableAnnotationPutPayload = {
+        description: tableDesc.trim() || null,
+        annotations: columnMeta.map((col) => ({
+          column_name: col.name,
+          annotation: annotationDrafts[col.name]?.trim() || null,
+        })),
+      };
+      await put<TableAnnotationResult, TableAnnotationPutPayload>(
+        putTableAnnotations(source.id, schema, table.name),
+        payload,
+      );
+      setSavedOk(true);
+      setTimeout(() => setSavedOk(false), 2500);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Save failed');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleAddRelationship() {
+    if (!newRel.from_column.trim() || !newRel.to_table.trim() || !newRel.to_column.trim()) return;
+    setRelSaving(true);
+    try {
+      const created = await post<Relationship, RelationshipCreatePayload>(
+        postSchemaRelationship(source.id, schema),
+        newRel,
+      );
+      setRelationships((prev) => [...prev, created]);
+      setAddingRel(false);
+      setNewRel({ from_table: table.name, from_column: '', to_table: '', to_column: '', relationship_type: 'many-to-one' });
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Failed to add relationship');
+    } finally {
+      setRelSaving(false);
+    }
+  }
+
+  async function handleDeleteRelationship(id: string) {
+    try {
+      await del(deleteSchemaRelationship(source.id, schema, id));
+      setRelationships((prev) => prev.filter((r) => r.id !== id));
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Failed to delete relationship');
+    }
+  }
+
+  const rowsLabel = table.row_count > 0 ? table.row_count.toLocaleString() : '—';
+
+  return (
+    <div className="page-inner fade-up">
+      {/* Back link */}
+      <button className="back-link" onClick={onBack}>
+        <Icon name="chevronL" /> {source.name}
+      </button>
+
+      {/* Header */}
+      <div className="between" style={{ margin: '6px 0 22px', alignItems: 'flex-start' }}>
+        <div className="row" style={{ alignItems: 'center', gap: 12 }}>
+          <div>
+            <h1 className="section-title mono" style={{ marginBottom: 2 }}>{table.name}</h1>
+            <span className="faint" style={{ fontSize: 12.5 }}>
+              {rowsLabel} rows · <span className="mono">{schema}</span>
+            </span>
+          </div>
+        </div>
+        <div className="row" style={{ gap: 8 }}>
+          {savedOk && (
+            <span className="pill pill-green" style={{ padding: '6px 12px' }}>
+              <Icon name="check" size={13} /> Saved
+            </span>
+          )}
+          {saveError && (
+            <span className="pill pill-red" style={{ padding: '6px 12px', maxWidth: 260 }}>
+              ⚠ {saveError}
+            </span>
+          )}
+          <button
+            className="btn btn-primary"
+            onClick={handleSave}
+            disabled={saving || metaLoading}
+          >
+            <Icon name="check" size={14} />
+            {saving ? 'Saving…' : 'Save annotations'}
+          </button>
+        </div>
+      </div>
+
+      {/* Table description */}
+      <div className="card card-pad" style={{ marginBottom: 20 }}>
+        <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text-faint)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 10 }}>
+          Table description
+        </div>
+        <textarea
+          className="input"
+          rows={3}
+          placeholder="Describe this table in plain language. This helps the AI understand the table's purpose…"
+          value={tableDesc}
+          onChange={(e) => setTableDesc(e.target.value)}
+          style={{ width: '100%', resize: 'vertical', fontSize: 13 }}
+        />
+      </div>
+
+      {/* Tabs */}
+      <div className="tabs">
+        <button
+          className={`tab${activeTab === 'columns' ? ' active' : ''}`}
+          onClick={() => setActiveTab('columns')}
+        >
+          Columns{columnMeta.length ? ` (${columnMeta.length})` : ''}
+        </button>
+        <button
+          className={`tab${activeTab === 'relationships' ? ' active' : ''}`}
+          onClick={() => setActiveTab('relationships')}
+        >
+          Relationships ({tableRelationships.length})
+        </button>
+      </div>
+
+      {/* ── Columns tab ── */}
+      {activeTab === 'columns' && (
+        <>
+          {metaLoading && (
+            <div className="card card-pad" style={{ color: 'var(--text-faint)', textAlign: 'center' }}>
+              Loading columns…
+            </div>
+          )}
+          {metaError && !metaLoading && (
+            <div className="card card-pad" style={{ color: 'var(--danger)' }}>⚠ {metaError}</div>
+          )}
+          {!metaLoading && !metaError && columnMeta.length === 0 && (
+            <div className="empty-state">
+              <div className="es-ic"><Icon name="table" size={22} /></div>
+              <h3>No columns found</h3>
+              <p>The table may be empty or the credentials may have limited permissions.</p>
+            </div>
+          )}
+          {!metaLoading && !metaError && columnMeta.length > 0 && (
+            <div className="card" style={{ overflow: 'hidden' }}>
+              <table className="annot-table">
+                <thead>
+                  <tr>
+                    <th style={{ width: '28%' }}>Column</th>
+                    <th style={{ width: '18%' }}>Type</th>
+                    <th>Annotation</th>
+                    <th style={{ width: 80, textAlign: 'center' }}>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {columnMeta.map((col) => {
+                    const val = annotationDrafts[col.name] ?? '';
+                    return (
+                      <tr key={col.name}>
+                        <td>
+                          <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                            <span className="mono" style={{ fontSize: 13, fontWeight: 600 }}>{col.name}</span>
+                            {col.is_primary_key && <span className="col-key pk">PK</span>}
+                            {col.is_foreign_key && <span className="col-key fk">FK</span>}
+                          </div>
+                        </td>
+                        <td className="mono" style={{ color: 'var(--text-faint)', fontSize: 12 }}>{col.type}</td>
+                        <td>
+                          <input
+                            className="annot-input"
+                            value={val}
+                            placeholder="Describe this column…"
+                            onChange={(e) =>
+                              setAnnotationDrafts((p) => ({ ...p, [col.name]: e.target.value }))
+                            }
+                          />
+                        </td>
+                        <td style={{ textAlign: 'center' }}>
+                          {val.trim() ? (
+                            <Icon name="check" size={15} style={{ color: 'var(--success)' }} />
+                          ) : (
+                            <span className="pill pill-amber" style={{ fontSize: 10.5 }}>Empty</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* ── Relationships tab ── */}
+      {activeTab === 'relationships' && (
+        <div className="card card-pad">
+          <div className="between" style={{ marginBottom: 16 }}>
+            <span style={{ fontSize: 13, fontWeight: 600 }}>
+              Relationships involving <span className="mono">{table.name}</span>
+            </span>
+            <button className="btn btn-ghost btn-sm" onClick={() => setAddingRel(true)}>
+              + Add
+            </button>
+          </div>
+
+          {relsLoading && (
+            <div style={{ color: 'var(--text-faint)', fontSize: 13 }}>Loading…</div>
+          )}
+
+          {!relsLoading && tableRelationships.length === 0 && !addingRel && (
+            <div style={{ color: 'var(--text-faint)', fontSize: 13 }}>
+              No relationships defined for this table yet.
+            </div>
+          )}
+
+          {tableRelationships.map((r) => (
+            <div key={r.id} className="rel-row">
+              <span className="mono" style={{ flex: 1 }}>
+                {r.from_table}<span style={{ color: 'var(--text-faint)' }}>.</span>{r.from_column}
+                <span className="rel-arrow"> → </span>
+                {r.to_table}<span style={{ color: 'var(--text-faint)' }}>.</span>{r.to_column}
+              </span>
+              <span className="pill">{r.relationship_type}</span>
+              {r.is_discovered ? (
+                <span className="pill pill-blue" style={{ fontSize: 10.5 }} title="Discovered automatically from FK constraints">
+                  auto
+                </span>
+              ) : (
+                <button
+                  className="icon-btn"
+                  title="Delete relationship"
+                  onClick={() => handleDeleteRelationship(r.id)}
+                  style={{ color: 'var(--text-faint)', padding: '3px 6px', borderRadius: 5, border: '1px solid transparent', background: 'none', cursor: 'pointer' }}
+                  onMouseEnter={(e) => { const b = e.currentTarget as HTMLButtonElement; b.style.color = 'var(--danger)'; b.style.borderColor = 'var(--danger)'; }}
+                  onMouseLeave={(e) => { const b = e.currentTarget as HTMLButtonElement; b.style.color = 'var(--text-faint)'; b.style.borderColor = 'transparent'; }}
+                >
+                  <Icon name="x" size={13} />
+                </button>
+              )}
+            </div>
+          ))}
+
+          {addingRel && (
+            <div style={{ borderTop: tableRelationships.length > 0 ? '1px solid var(--border-soft)' : 'none', paddingTop: tableRelationships.length > 0 ? 16 : 0, marginTop: tableRelationships.length > 0 ? 4 : 0 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-faint)', marginBottom: 12, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                New relationship
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: 10, alignItems: 'end', marginBottom: 12 }}>
+                <div className="field" style={{ margin: 0 }}>
+                  <label style={{ fontSize: 11.5 }}>From table · column</label>
+                  <div className="row" style={{ gap: 6 }}>
+                    <input
+                      className="input mono"
+                      style={{ flex: 1, fontSize: 12 }}
+                      placeholder="table"
+                      value={newRel.from_table}
+                      onChange={(e) => setNewRel((p) => ({ ...p, from_table: e.target.value }))}
+                    />
+                    <input
+                      className="input mono"
+                      style={{ flex: 1, fontSize: 12 }}
+                      placeholder="column"
+                      value={newRel.from_column}
+                      onChange={(e) => setNewRel((p) => ({ ...p, from_column: e.target.value }))}
+                    />
+                  </div>
+                </div>
+                <div style={{ color: 'var(--text-faint)', fontSize: 18, paddingBottom: 6 }}>→</div>
+                <div className="field" style={{ margin: 0 }}>
+                  <label style={{ fontSize: 11.5 }}>To table · column</label>
+                  <div className="row" style={{ gap: 6 }}>
+                    <input
+                      className="input mono"
+                      style={{ flex: 1, fontSize: 12 }}
+                      placeholder="table"
+                      value={newRel.to_table}
+                      onChange={(e) => setNewRel((p) => ({ ...p, to_table: e.target.value }))}
+                    />
+                    <input
+                      className="input mono"
+                      style={{ flex: 1, fontSize: 12 }}
+                      placeholder="column"
+                      value={newRel.to_column}
+                      onChange={(e) => setNewRel((p) => ({ ...p, to_column: e.target.value }))}
+                    />
+                  </div>
+                </div>
+              </div>
+              <div className="between">
+                <div className="field" style={{ margin: 0 }}>
+                  <label style={{ fontSize: 11.5 }}>Relationship type</label>
+                  <select
+                    className="select"
+                    value={newRel.relationship_type}
+                    onChange={(e) => setNewRel((p) => ({ ...p, relationship_type: e.target.value as RelationshipType }))}
+                  >
+                    <option value="many-to-one">Many-to-one</option>
+                    <option value="one-to-one">One-to-one</option>
+                    <option value="many-to-many">Many-to-many</option>
+                  </select>
+                </div>
+                <div className="row" style={{ gap: 8, alignSelf: 'flex-end' }}>
+                  <button className="btn btn-ghost btn-sm" onClick={() => setAddingRel(false)}>
+                    Cancel
+                  </button>
+                  <button
+                    className="btn btn-primary btn-sm"
+                    onClick={handleAddRelationship}
+                    disabled={relSaving || !newRel.from_column.trim() || !newRel.to_table.trim() || !newRel.to_column.trim()}
+                  >
+                    {relSaving ? 'Saving…' : 'Add'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* ─── Main Data Source page ─── */
 
 export default function DataSourcePage() {
   const [credDb, setCredDb] = useState<DbType | null>(null);
   const [selectedSource, setSelectedSource] =
     useState<DatasourceRecord | null>(null);
+  const [selectedTable, setSelectedTable] = useState<SchemaObject | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deactivatingId, setDeactivatingId] = useState<string | null>(null);
+  const [retestingId, setRetestingId] = useState<string | null>(null);
 
   // List (GET) — declarative read via useSWR using the common `get` fetcher.
   // The endpoint wraps rows in { data, count }; unwrap to the array.
@@ -1455,6 +1898,18 @@ export default function DataSourcePage() {
     (_key: string, { arg }: { arg: string }) => del(deleteDatasourceUrl(arg)),
   );
 
+  const { trigger: triggerDeactivate } = useSWRMutation(
+    'datasource-deactivate',
+    (_key: string, { arg }: { arg: string }) =>
+      patch<DatasourceRecord>(patchDatasourceDeactivate(arg)),
+  );
+
+  const { trigger: triggerRetestList } = useSWRMutation(
+    'datasource-retest-list',
+    (_key: string, { arg }: { arg: string }) =>
+      post<{ success: boolean }>(postDatasourceRetest(arg)),
+  );
+
   function handleRetested(updated: DatasourceRecord) {
     // Optimistic cache update (no refetch) — matches the previous local update.
     mutateDatasources(
@@ -1462,6 +1917,51 @@ export default function DataSourcePage() {
       { revalidate: false },
     );
     if (selectedSource?.id === updated.id) setSelectedSource(updated);
+  }
+
+  async function handleDeactivate(e: React.MouseEvent, source: DatasourceRecord) {
+    e.stopPropagation();
+    setDeactivatingId(source.id);
+    try {
+      await triggerDeactivate(source.id);
+      mutateDatasources(
+        (prev) => (prev ?? []).map((s) =>
+          s.id === source.id ? { ...s, is_active: false } : s,
+        ),
+        { revalidate: false },
+      );
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Failed to deactivate connection');
+    } finally {
+      setDeactivatingId(null);
+    }
+  }
+
+  async function handleRetestFromList(e: React.MouseEvent, source: DatasourceRecord) {
+    e.stopPropagation();
+    setRetestingId(source.id);
+    try {
+      await triggerRetestList(source.id);
+      mutateDatasources(
+        (prev) => (prev ?? []).map((s) =>
+          s.id === source.id
+            ? { ...s, is_active: true, last_test_status: 'success', last_tested_at: new Date().toISOString() }
+            : s,
+        ),
+        { revalidate: false },
+      );
+    } catch {
+      mutateDatasources(
+        (prev) => (prev ?? []).map((s) =>
+          s.id === source.id
+            ? { ...s, last_test_status: 'failed', last_tested_at: new Date().toISOString() }
+            : s,
+        ),
+        { revalidate: false },
+      );
+    } finally {
+      setRetestingId(null);
+    }
   }
 
   async function handleDelete(
@@ -1492,12 +1992,24 @@ export default function DataSourcePage() {
     }
   }
 
+  if (selectedSource && selectedTable) {
+    return (
+      <TableAnnotationView
+        source={selectedSource}
+        table={selectedTable}
+        schema={selectedSource.default_schema}
+        onBack={() => setSelectedTable(null)}
+      />
+    );
+  }
+
   if (selectedSource) {
     return (
       <TableBrowserView
         source={selectedSource}
         onBack={() => setSelectedSource(null)}
         onRetested={handleRetested}
+        onTableSelected={(obj) => setSelectedTable(obj)}
       />
     );
   }
@@ -1598,34 +2110,42 @@ export default function DataSourcePage() {
                 color: '#888',
                 label: source.engine,
               };
-            const statusClass =
-              source.last_test_status === 'success'
+            const isActive = source.is_active !== false;
+            const statusClass = !isActive
+              ? 'pill-amber dot'
+              : source.last_test_status === 'success'
                 ? 'pill-green dot'
                 : source.last_test_status === 'failed'
                   ? 'pill-red dot'
                   : '';
-            const statusLabel =
-              source.last_test_status === 'success'
+            const statusLabel = !isActive
+              ? 'Inactive'
+              : source.last_test_status === 'success'
                 ? 'Connected'
                 : source.last_test_status === 'failed'
                   ? 'Failed'
                   : 'Not tested';
             const isDeleting = deletingId === source.id;
+            const isDeactivating = deactivatingId === source.id;
+            const isRetesting = retestingId === source.id;
+            const isBusy = isDeleting || isDeactivating || isRetesting;
 
             return (
               <div
                 className="connected-row"
                 key={source.id}
-                onClick={() => setSelectedSource(source)}
+                onClick={() => !isBusy && setSelectedSource(source)}
                 style={{ opacity: isDeleting ? 0.5 : 1 }}
               >
-                <DBLogo
-                  slug={m.slug}
-                  size={38}
-                  radius={10}
-                  letter={m.letter}
-                  color={m.color}
-                />
+                <div style={!isActive ? { filter: 'grayscale(0.6)', opacity: 0.7 } : undefined}>
+                  <DBLogo
+                    slug={m.slug}
+                    size={38}
+                    radius={10}
+                    letter={m.letter}
+                    color={m.color}
+                  />
+                </div>
                 <div className="connected-meta">
                   <b>{source.name}</b>
                   <div className="host">
@@ -1650,19 +2170,41 @@ export default function DataSourcePage() {
                       className="faint"
                       style={{ fontSize: 11, marginTop: 2 }}
                     >
-                      {new Date(
-                        source.last_tested_at,
-                      ).toLocaleDateString()}
+                      {new Date(source.last_tested_at).toLocaleDateString()}
                     </div>
                   )}
                 </div>
                 <span className={`pill ${statusClass}`}>
                   {statusLabel}
                 </span>
+                {/* Re-test button — reactivates inactive connections on success */}
+                <button
+                  className="btn btn-ghost btn-sm"
+                  title="Re-test connection"
+                  disabled={isBusy}
+                  onClick={(e) => handleRetestFromList(e, source)}
+                  style={{ flexShrink: 0 }}
+                >
+                  <Icon name="refresh" size={13} />
+                  {isRetesting ? 'Testing…' : 'Re-test'}
+                </button>
+                {/* Deactivate — only shown when connection is active */}
+                {isActive && (
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    title="Deactivate connection"
+                    disabled={isBusy}
+                    onClick={(e) => handleDeactivate(e, source)}
+                    style={{ flexShrink: 0, color: 'var(--text-faint)' }}
+                  >
+                    <Icon name="pause" size={13} />
+                    {isDeactivating ? '…' : 'Deactivate'}
+                  </button>
+                )}
                 <button
                   className="icon-btn"
                   title="Remove connection"
-                  disabled={isDeleting}
+                  disabled={isBusy}
                   onClick={(e) => handleDelete(e, source)}
                   style={{
                     color: 'var(--text-faint)',
@@ -1672,18 +2214,15 @@ export default function DataSourcePage() {
                     background: 'none',
                     cursor: 'pointer',
                     flexShrink: 0,
-                    transition:
-                      'color 0.15s, border-color 0.15s',
+                    transition: 'color 0.15s, border-color 0.15s',
                   }}
                   onMouseEnter={(e) => {
-                    const btn =
-                      e.currentTarget as HTMLButtonElement;
+                    const btn = e.currentTarget as HTMLButtonElement;
                     btn.style.color = 'var(--danger)';
                     btn.style.borderColor = 'var(--danger)';
                   }}
                   onMouseLeave={(e) => {
-                    const btn =
-                      e.currentTarget as HTMLButtonElement;
+                    const btn = e.currentTarget as HTMLButtonElement;
                     btn.style.color = 'var(--text-faint)';
                     btn.style.borderColor = 'transparent';
                   }}

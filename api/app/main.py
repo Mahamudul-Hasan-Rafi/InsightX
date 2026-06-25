@@ -24,6 +24,8 @@ from app.db.base import Base
 from app.core.engines_config import ENGINES
 from app.modules.datasources.router import router as datasources_router
 from app.modules.datasources.schemas import EngineType
+from app.modules.annotations.router import router as annotations_router
+import app.db.models.annotation  # noqa: F401 — registers models with Base.metadata
 
 
 @asynccontextmanager
@@ -54,6 +56,8 @@ async def lifespan(app: FastAPI):
     # BEGIN/COMMIT block.
     _new_columns = [
         "ALTER TABLE datasources ADD COLUMN default_schema VARCHAR(255)",
+        "ALTER TABLE datasources ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT TRUE",
+        "ALTER TABLE table_relationships ADD COLUMN is_discovered BOOLEAN NOT NULL DEFAULT FALSE",
     ]
     for stmt in _new_columns:
         try:
@@ -111,6 +115,11 @@ def create_app() -> FastAPI:
         datasources_router,
         prefix="/api/v1/datasources",
         tags=["M1 — Data Sources"],
+    )
+    app.include_router(
+        annotations_router,
+        prefix="/api/v1/annotations",
+        tags=["M2 — Annotations"],
     )
 
     return app

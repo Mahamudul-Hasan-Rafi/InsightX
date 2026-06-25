@@ -70,6 +70,10 @@ CREATE TABLE IF NOT EXISTS datasources (
     last_tested_at        TIMESTAMPTZ,
     last_test_status      VARCHAR(20)  CHECK (last_test_status IN ('success', 'failed')),
 
+    -- Active flag — deactivated connections are preserved but blocked from schema access
+    -- Re-test re-activates a deactivated connection if it succeeds
+    is_active             BOOLEAN      NOT NULL DEFAULT TRUE,
+
     -- Enforce uniqueness: two datasources in the same tenant cannot share a name
     CONSTRAINT uq_datasource_name_per_tenant UNIQUE (tenant_id, name)
 );

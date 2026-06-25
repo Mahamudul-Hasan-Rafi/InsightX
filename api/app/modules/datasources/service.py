@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models.datasource import Datasource
 from app.modules.datasources.credential_encryptor import encrypt, decrypt
 from app.modules.datasources.connection_tester import test_connection
-from app.modules.datasources.schema_inspector import discover_schema, browse_schema_tables as _browse_tables, search_schema_tables as _search_tables
+from app.modules.datasources.schema_inspector import discover_schema, browse_schema_tables as _browse_tables, search_schema_tables as _search_tables, inspect_table_columns as _inspect_columns
 from app.modules.datasources.schemas import DatasourcePayload
 
 
@@ -180,9 +180,11 @@ async def retest_saved_datasource(
 
     test_result = await test_connection(config)
 
-    # Update the last_tested_at / last_test_status audit fields
+    # Update audit fields; a successful re-test reactivates a deactivated connection
     ds.last_tested_at   = datetime.now(timezone.utc)
     ds.last_test_status = "success" if test_result["success"] else "failed"
+    if test_result["success"]:
+        ds.is_active = True
     await db.flush()
 
     return test_result
@@ -267,6 +269,33 @@ async def browse_datasource_tables(
     }
 
 
+async def get_table_columns(
+    datasource_id: str,
+    schema_name:   str,
+    table_name:    str,
+    tenant_id:     str,
+    db:            AsyncSession,
+) -> dict:
+    if not schema_name or not schema_name.strip():
+        raise ValueError("schema_name must not be empty")
+    if not table_name or not table_name.strip():
+        raise ValueError("table_name must not be empty")
+
+    ds = await _get_datasource(datasource_id, tenant_id, db)
+    config = _datasource_runtime_config(ds)
+
+    columns = await _inspect_columns(config, schema_name.strip(), table_name.strip())
+
+    return {
+        "datasource_id":   datasource_id,
+        "datasource_name": ds.name,
+        "engine":          ds.engine,
+        "schema_name":     schema_name.strip(),
+        "table_name":      table_name.strip(),
+        "columns":         columns,
+    }
+
+
 async def search_datasource_tables(
     datasource_id: str,
     schema_name:   str,
@@ -309,6 +338,41 @@ async def search_datasource_tables(
     }
 
 
+async def deactivate_datasource(
+    datasource_id: str,
+    tenant_id:     str,
+    db:            AsyncSession,
+) -> dict:
+    """
+    Deactivates a saved datasource without deleting it.
+    Sets is_active=False, preventing schema/table browsing until re-tested successfully.
+
+    Raises:
+        ValueError: If the datasource is not found or doesn't belong to this tenant
+    """
+    ds = await _get_datasource(datasource_id, tenant_id, db)
+    ds.is_active = False
+    await db.flush()
+    await db.refresh(ds)
+    return _mask_sensitive_fields(ds)
+
+
+async def get_datasource_runtime_config(
+    datasource_id: str,
+    tenant_id:     str,
+    db:            AsyncSession,
+) -> dict:
+    """
+    Returns the runtime connection config (with decrypted credentials) for a datasource.
+    Used by other modules that need to open a connection without needing the ORM object.
+
+    Raises:
+        ValueError: If the datasource is not found or doesn't belong to this tenant
+    """
+    ds = await _get_datasource(datasource_id, tenant_id, db)
+    return _datasource_runtime_config(ds)
+
+
 async def delete_datasource(
     datasource_id: str,
     tenant_id:     str,
@@ -316,6 +380,8 @@ async def delete_datasource(
 ) -> None:
     """
     Permanently deletes a saved datasource and its encrypted credentials.
+    Also cascades deletion to all annotation data (table/column annotations and
+    relationships) since those tables have no FK constraint to datasources.
 
     Args:
         datasource_id: UUID of the datasource to delete
@@ -325,7 +391,12 @@ async def delete_datasource(
     Raises:
         ValueError: If the datasource is not found or doesn't belong to this tenant
     """
+    from app.modules.annotations.service import delete_datasource_annotations
+
     ds = await _get_datasource(datasource_id, tenant_id, db)
+
+    # Remove all M2 annotation data for this datasource before deleting the record.
+    await delete_datasource_annotations(datasource_id, db)
 
     await db.delete(ds)
     await db.flush()
@@ -407,6 +478,7 @@ def _mask_sensitive_fields(datasource: Datasource) -> dict:
         "last_tested_at":         datasource.last_tested_at.isoformat() if datasource.last_tested_at else None,
         "last_test_status":       datasource.last_test_status,
         "default_schema":         datasource.default_schema,
+        "is_active":              datasource.is_active,
         # Presence flags only — never the actual values
         "has_credentials":        bool(datasource.encrypted_credentials),
         "has_ca_cert":            bool(datasource.tls_ca_cert_path),

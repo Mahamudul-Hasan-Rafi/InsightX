@@ -273,6 +273,8 @@ class DatasourceResponse(BaseModel):
 
     default_schema: Optional[str] = None
 
+    is_active: bool = True
+
     # Presence flags — indicate "something is configured" without revealing what
     has_credentials: bool = False
     has_ca_cert:     bool = False
@@ -355,3 +357,24 @@ class SearchTableResponse(BaseModel):
     schema_name:     str
     objects:         list[SchemaObject]
     total:           int
+
+
+class ColumnMetaResponse(BaseModel):
+    """Single column's metadata, returned as part of ColumnMetaListResponse."""
+    name:           str
+    type:           str
+    nullable:       bool
+    is_primary_key: bool
+    is_foreign_key: bool
+    fk_table:       Optional[str] = None
+    fk_column:      Optional[str] = None
+
+
+class ColumnMetaListResponse(BaseModel):
+    """Response from GET /datasources/{id}/columns?schema_name=X&table_name=Y."""
+    datasource_id:   str
+    datasource_name: str
+    engine:          str
+    schema_name:     str
+    table_name:      str
+    columns:         list[ColumnMetaResponse]

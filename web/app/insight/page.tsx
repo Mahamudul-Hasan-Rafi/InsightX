@@ -6,8 +6,16 @@ import Icon from '@/app/component/Icon';
 import BarChart from '@/app/component/BarChart';
 import LineChart from '@/app/component/LineChart';
 import SqlBlock from '@/app/component/SqlBlock';
+import { useAuth } from '@/app/component/AuthProvider';
 import { SAMPLE_CHAT, SUGGESTIONS } from '@/lib/dummy-data';
 import type { Message, InsightData } from '@/lib/types';
+
+function timeGreeting(): string {
+  const h = new Date().getHours();
+  if (h < 12) return 'Good morning';
+  if (h < 17) return 'Good afternoon';
+  return 'Good evening';
+}
 
 /* ── inline rich text: **bold** → <strong> ── */
 function RichText({ text }: { text: string }) {
@@ -107,6 +115,8 @@ function InsightResult({ insight, onFollowup }: { insight: InsightData; onFollow
 function InsightChat() {
   const searchParams = useSearchParams();
   const router = useRouter();
+  const { user } = useAuth();
+  const displayName = user?.name ?? user?.username ?? 'User';
   const chatId = searchParams.get('chat');
 
   const [messages, setMessages] = useState<Message[]>([]);
@@ -167,7 +177,7 @@ function InsightChat() {
             <div className="hi">
               <div className="spark"><Icon name="sparkle" size={22} /></div>
               <div>
-                <h2>Good morning, Farhana</h2>
+                <h2>{timeGreeting()}, {displayName}</h2>
               </div>
             </div>
             <p className="lead">

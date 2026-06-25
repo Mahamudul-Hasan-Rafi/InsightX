@@ -15,25 +15,25 @@
 #   GET   /{id}/schema   Discover schema objects for a saved datasource (US 107151)
 #
 # AUTHENTICATION:
-#   get_current_user is a placeholder returning a hardcoded dev user.
-#   Replace with real JWT/session extraction in M10 (Authentication & Authorization).
+#   CurrentUser dependency from app.core.security resolves the caller from the
+#   access_token HttpOnly cookie (BFF flow) or an Authorization: Bearer header.
 #
 # NOTE ON /test RESPONSE CODE:
 #   Both test endpoints always return HTTP 200 — even when the DB connection fails.
 #   A failed DB connection is a valid, expected result, not an HTTP error.
 #   Using HTTP 5xx here would confuse error-handling middleware.
 
-import os
 import time
 import secrets
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import Annotated, TypeAlias
 
 import aiofiles
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.guards import require_role
 from app.db.session import get_db
 from app.modules.datasources import service
 from app.modules.datasources.schemas import (
@@ -46,7 +46,6 @@ from app.modules.datasources.schemas import (
     SearchTableResponse,
     TableBrowseResponse,
     TestConnectionResponse,
-    SchemaObject,
 )
 
 router = APIRouter()
@@ -71,33 +70,7 @@ _upload_dir = Path(settings.secure_files_dir)
 _upload_dir.mkdir(parents=True, exist_ok=True)
 
 
-# ---------------------------------------------------------------------------
-# Auth dependency (placeholder — replace with real JWT auth in M10)
-# ---------------------------------------------------------------------------
-
-async def get_current_user() -> dict:
-    """
-    Placeholder auth dependency.
-    Returns a hardcoded dev user for development and testing.
-
-    In M10 (Authentication & Authorization), replace this with:
-      1. Extract the JWT from the Authorization: Bearer <token> header
-      2. Validate and decode the JWT (signature, expiry, issuer)
-      3. Return the user's id and tenant_id from the token claims
-
-    The hardcoded tenant_id ensures tenant isolation works correctly
-    even without real auth — all dev records are scoped to 'dev-tenant-001'.
-    """
-    # TODO (M10): Replace with real JWT extraction and validation
-    return {
-        "id":        "dev-user-001",
-        "tenant_id": "dev-tenant-001",
-    }
-
-
-# Type aliases for cleaner route signatures
-CurrentUser = Annotated[dict, Depends(get_current_user)]
-DB          = Annotated[AsyncSession, Depends(get_db)]
+DB: TypeAlias = Annotated[AsyncSession, Depends(get_db)]
 
 
 # ---------------------------------------------------------------------------
@@ -116,7 +89,7 @@ DB          = Annotated[AsyncSession, Depends(get_db)]
 )
 async def test_connection(
     payload:      DatasourcePayload,
-    current_user: CurrentUser,
+    current_user: dict = Depends(require_role("feat:datasource:view")),
 ) -> TestConnectionResponse:
     """
     Pre-save connection test. Called by the wizard's 'Test Connection' button.
@@ -138,7 +111,7 @@ async def test_connection(
     ),
 )
 async def upload_secure_file(
-    current_user: CurrentUser,
+    current_user: dict = Depends(require_role("feat:datasource:create")),
     file: UploadFile = File(..., description="The file to upload"),
     type: str        = Form(..., description="ca_cert | client_cert | client_key | wallet | keytab"),
 ) -> FileUploadResponse:
@@ -194,7 +167,7 @@ async def upload_secure_file(
 
 
 @router.post(
-    "/",
+    "",
     response_model=DatasourceResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Create and save a new datasource",
@@ -204,10 +177,11 @@ async def upload_secure_file(
         "Credentials are never stored in plaintext."
     ),
 )
+@router.post("/", response_model=DatasourceResponse, status_code=status.HTTP_201_CREATED, include_in_schema=False)
 async def create_datasource(
     payload:      DatasourcePayload,
-    current_user: CurrentUser,
     db:           DB,
+    current_user: dict = Depends(require_role("api:datasource:create")),
 ) -> DatasourceResponse:
     """
     Saves a new datasource. The wizard should only call this after a successful /test.
@@ -231,7 +205,7 @@ async def create_datasource(
 
 
 @router.get(
-    "/",
+    "",
     response_model=DatasourceListResponse,
     summary="List all datasources for the current tenant",
     description=(
@@ -240,14 +214,16 @@ async def create_datasource(
         "Datasources persist across app restarts."
     ),
 )
+@router.get("/", response_model=DatasourceListResponse, include_in_schema=False)
 async def list_datasources(
-    current_user: CurrentUser,
     db:           DB,
+    current_user: dict = Depends(require_role("feat:datasource:view")),
 ) -> DatasourceListResponse:
     """
     Lists all saved datasources for the tenant. Safe to call after app restart —
     all registered connections are persisted in the metadata DB.
     """
+    print(f"list_datasources called for tenant_id={current_user['tenant_id']}")
     sources = await service.list_datasources(
         tenant_id = current_user["tenant_id"],
         db        = db,
@@ -271,8 +247,8 @@ async def list_datasources(
 )
 async def retest_saved_datasource(
     datasource_id: str,
-    current_user:  CurrentUser,
     db:            DB,
+    current_user:  dict = Depends(require_role("feat:datasource:view")),
 ) -> TestConnectionResponse:
     """
     Post-save re-test. Called from the datasource list page to check connectivity.
@@ -310,8 +286,8 @@ async def retest_saved_datasource(
 )
 async def get_datasource_schema(
     datasource_id: str,
-    current_user:  CurrentUser,
     db:            DB,
+    current_user:  dict = Depends(require_role("api:datasource:read")),
 ) -> SchemaDiscoveryResponse:
     """
     Permission-scoped object browser for a saved datasource.
@@ -347,8 +323,8 @@ async def get_datasource_schema(
 )
 async def browse_schema_tables(
     datasource_id: str,
-    current_user:  CurrentUser,
     db:            DB,
+    current_user:  dict = Depends(require_role("api:datasource:read")),
     schema_name:   str           = Query(..., min_length=1, description="Schema/owner name to browse"),
     offset:        int           = Query(0,   ge=0,         description="Objects to skip"),
     limit:         int           = Query(10,  ge=1, le=200, description="Max objects per page"),
@@ -389,8 +365,8 @@ async def browse_schema_tables(
 )
 async def search_datasource_tables(
     datasource_id: str,
-    current_user:  CurrentUser,
     db:            DB,
+    current_user:  dict = Depends(require_role("api:datasource:read")),
     schema_name:   str = Query(..., min_length=1, description="Schema/owner name to search in"),
     query:         str = Query(..., min_length=1, description="Table name search term (partial, case-insensitive)"),
 ) -> SearchTableResponse:
@@ -531,8 +507,8 @@ async def deactivate_datasource(
 )
 async def delete_datasource(
     datasource_id: str,
-    current_user:  CurrentUser,
     db:            DB,
+    current_user:  dict = Depends(require_role("api:datasource:delete")),
 ) -> None:
     """
     Deletes a saved datasource. Returns 204 No Content on success.

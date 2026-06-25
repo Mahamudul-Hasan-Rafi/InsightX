@@ -3,18 +3,63 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import Icon from './Icon';
+import { useAuth } from './AuthProvider';
 import { NAV, HISTORY } from '@/lib/dummy-data';
 
 interface SidebarProps {
   onOpenModal: (modal: 'settings' | 'notifications' | 'profile') => void;
 }
 
+/**
+ * Parse a role string like "feat:insight:view" into its three segments.
+ * Returns null for roles that don't follow the feat:<feature>:<permission> pattern.
+ */
+function parseRole(role: string): { prefix: string; feature: string; permission: string } | null {
+  const parts = role.split(':');
+  if (parts.length !== 3) return null;
+  return { prefix: parts[0], feature: parts[1], permission: parts[2] };
+}
+
+/**
+ * Derive the set of features a user may VIEW from their Keycloak roles.
+ * Only roles matching "feat:<feature>:view" are considered.
+ * Admins (insightx-admin role) can view everything.
+ */
+function getAllowedFeatures(roles: string[]): Set<string> | 'all' {
+  if (roles.includes('insightx-admin')) return 'all';
+
+  const features = new Set<string>();
+  for (const role of roles) {
+    const parsed = parseRole(role);
+    if (parsed?.prefix === 'feat' && parsed.permission === 'view') {
+      features.add(parsed.feature);
+    }
+  }
+  return features;
+}
+
+function initials(name?: string, email?: string): string {
+  const source = (name ?? email ?? '?').trim();
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  return source.slice(0, 2).toUpperCase();
+}
+
 export default function Sidebar({ onOpenModal }: SidebarProps) {
   const pathname = usePathname();
   const router = useRouter();
+  const { user } = useAuth();
 
   const page = pathname.replace('/', '').split('?')[0] || 'insight';
   const isInsight = page === 'insight';
+
+  const allowed = getAllowedFeatures(user.roles ?? []);
+  const visibleNav = NAV.filter(n =>
+    !n.feature || allowed === 'all' || allowed.has(n.feature),
+  );
+
+  const displayName = user.name ?? user.username ?? user.email ?? 'User';
+  const avatarText  = initials(user.name, user.email);
 
   return (
     <aside className="sidebar">
@@ -30,7 +75,7 @@ export default function Sidebar({ onOpenModal }: SidebarProps) {
 
       <div className="sb-section-label">Workspace</div>
       <nav className="sb-nav">
-        {NAV.map(n => (
+        {visibleNav.map(n => (
           <Link
             key={n.id}
             href={`/${n.id}`}
@@ -80,10 +125,10 @@ export default function Sidebar({ onOpenModal }: SidebarProps) {
 
       <div className="sb-footer">
         <button className="sb-profile" onClick={() => onOpenModal('profile')}>
-          <div className="avatar">FR</div>
+          <div className="avatar">{avatarText}</div>
           <div className="who">
-            <b>Farhana R.</b>
-            <small>Administrator</small>
+            <b>{displayName}</b>
+            <small>{user.email ?? ''}</small>
           </div>
         </button>
         <div className="sb-foot-actions">

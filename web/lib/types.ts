@@ -2,6 +2,11 @@ export interface NavItem {
   id: string;
   label: string;
   icon: string;
+  /**
+   * The feature segment from Keycloak roles: `feat:<feature>:view`.
+   * Omit to show the item to all authenticated users.
+   */
+  feature?: string;
 }
 
 export interface HistoryItem {

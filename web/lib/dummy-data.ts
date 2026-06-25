@@ -5,13 +5,14 @@ import type {
   DashStat, ApiKey, ApiEndpoint, ModelOption, AppNotification,
 } from './types';
 
+// feature must match the middle segment of a Keycloak role: feat:<feature>:view
 export const NAV: NavItem[] = [
-  { id: 'insight',    label: 'Insight',     icon: 'insight' },
-  { id: 'dashboard',  label: 'Dashboard',   icon: 'dashboard' },
-  { id: 'datasource', label: 'Data Source', icon: 'database' },
-  { id: 'users',      label: 'Users',       icon: 'users' },
-  { id: 'glossary',   label: 'Glossary',    icon: 'glossary' },
-  { id: 'developers', label: 'Developers',  icon: 'developers' },
+  { id: 'insight',    label: 'Insight',     icon: 'insight',    feature: 'insight' },
+  { id: 'dashboard',  label: 'Dashboard',   icon: 'dashboard',  feature: 'dashboard' },
+  { id: 'datasource', label: 'Data Source', icon: 'database',   feature: 'datasource' },
+  { id: 'users',      label: 'Users',       icon: 'users',      feature: 'users' },
+  { id: 'glossary',   label: 'Glossary',    icon: 'glossary',   feature: 'glossary' },
+  { id: 'developers', label: 'Developers',  icon: 'developers', feature: 'developer' },
 ];
 
 export const HISTORY: HistoryGroup[] = [

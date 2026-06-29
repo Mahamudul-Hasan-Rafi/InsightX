@@ -22,7 +22,7 @@ export default function GlossaryPage() {
           <Icon name="glossary" size={22} />
         </div>
         <h3>No keywords yet</h3>
-        <p>Add your first keyword to control how InsightX interprets banking terms.</p>
+        <p>Add your first keyword to control how InsightX interprets banking terms and ensures consistent insights across all officers.</p>
       </div>
     </div>
   );

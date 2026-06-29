@@ -14,6 +14,8 @@ stages:
           - task: InstallSSHKey@0
             inputs:
               sshKeySecureFile: 'id_rsa'
+              hostName: '10.11.200.99'
+              
 
           - script: |
               mkdir -p ~/.ssh
@@ -23,8 +25,13 @@ stages:
               set -euo pipefail
               cd /home/era/insightX/InsightX
 
-              git fetch --all --prune
-              git checkout $(Build.SourceBranchName) --ff
+              hostname
+              pwd
+              whoami
+
+              git remote show origin
+              git fetch --all
+              git checkout $(Build.SourceBranchName)
               git reset --hard origin/$(Build.SourceBranchName)
               git clean -fd
 

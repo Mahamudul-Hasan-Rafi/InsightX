@@ -25,7 +25,12 @@ stages:
               set -euo pipefail
               cd /home/era/insightX/InsightX
 
-              git fetch --all --prune
+              hostname
+              pwd
+              whoami
+
+              git remote show origin
+              git fetch --all
               git checkout $(Build.SourceBranchName)
               git reset --hard origin/$(Build.SourceBranchName)
               git clean -fd

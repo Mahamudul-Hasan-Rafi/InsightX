@@ -101,7 +101,7 @@ def create_app() -> FastAPI:
     # -------------------------------------------------------------------------
     _cors_origins = list({
         settings.frontend_url,          # e.g. http://10.11.200.109:3000
-        "http://localhost:3000",        # Next.js dev (default port)
+        "http://localhost:5500",        # Next.js dev (default port)
         "http://localhost:8091",        # Next.js dev (project-specific port)
     } - {""})                           # drop any empty string from unset vars
 

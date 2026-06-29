@@ -2,7 +2,7 @@
 #
 # Services:
 #   backend   — FastAPI on :8091
-#   frontend  — Next.js on :3000
+#   frontend  — Next.js on :5500
 #
 # External dependencies (NOT managed here):
 #   PostgreSQL  — configured via DATABASE_URL in api/.env
@@ -45,8 +45,8 @@ services:
         # Point at the Next.js server (port 3000) so /api/* goes through the
         # built-in proxy → no cross-origin/CORS issues.
         # For LAN/remote access set NEXT_PUBLIC_BASE_URL in a root .env, e.g.:
-        #   NEXT_PUBLIC_BASE_URL=http://10.11.200.109:3000
-        NEXT_PUBLIC_BASE_URL: ${NEXT_PUBLIC_BASE_URL:-http://10.11.200.99:3000}
+        #   NEXT_PUBLIC_BASE_URL=http://10.11.200.109:5500
+        NEXT_PUBLIC_BASE_URL: ${NEXT_PUBLIC_BASE_URL:-http://10.11.200.99:5500}
 
         # Keycloak values — fall back to the known server addresses if no root .env.
         NEXT_PUBLIC_KEYCLOAK_URL:       ${KEYCLOAK_URL:-http://10.11.200.99:8083}
@@ -65,7 +65,7 @@ services:
     depends_on:
       - backend
     ports:
-      - "3000:3000"
+      - "5500:5500"
 
 # ── Volumes ────────────────────────────────────────────────────────────────
 volumes:

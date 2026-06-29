@@ -61,7 +61,7 @@ FROM node:22-slim AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production
-ENV PORT=3000
+ENV PORT=5500
 ENV HOSTNAME="0.0.0.0"
 
 RUN groupadd --gid 1001 --system nodejs \
@@ -74,7 +74,7 @@ COPY --from=builder --chown=nextjs:nodejs /app/.next/static     ./.next/static
 
 USER nextjs
 
-EXPOSE 3000
+EXPOSE 5500
 
 # BACKEND_URL is a server-side env var consumed by next.config.ts rewrites.
 # Set it at runtime via docker-compose environment: or -e flag.

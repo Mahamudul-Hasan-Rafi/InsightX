@@ -33,6 +33,7 @@ export const baseURL = requireEnv(
   process.env.NEXT_PUBLIC_BASE_URL,
 );
 
+console.log(`Using backend base URL: ${baseURL}`);
 // ---------------------------------------------------------------------------
 // Auth BFF — browser redirects and identity endpoints
 // All served by the backend; tokens live in HttpOnly cookies only.

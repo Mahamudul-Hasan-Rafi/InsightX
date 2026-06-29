@@ -406,7 +406,7 @@ async def search_datasource_tables(
 async def get_table_columns(
     datasource_id: str, 
     db:        DB,
-    current_user: dict = Depends(require_role("feat:datasource:create")),
+    current_user: dict = Depends(require_role("api:datasource:read")),
     schema_name:   str = Query(..., min_length=1, description="Schema/owner name"),
     table_name:    str = Query(..., min_length=1, description="Table or view name"),
 ) -> ColumnMetaListResponse:
@@ -445,8 +445,7 @@ async def sync_relationships(
     datasource_id:    str,
     background_tasks: BackgroundTasks,
      db:               DB,
-    current_user:     dict = Depends(require_role("feat:datasource:create")),
-   
+    current_user:     dict = Depends(require_role("api:datasource:read")),
     schema_name:      str = Query(..., min_length=1, description="Schema to discover FK relationships in"),
 ) -> dict:
     try:

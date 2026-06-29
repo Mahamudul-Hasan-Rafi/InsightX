@@ -9,6 +9,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.guards import require_role
 from app.db.session import get_db
 from app.modules.annotations import service
 from app.modules.annotations.schemas import (
@@ -20,15 +21,7 @@ from app.modules.annotations.schemas import (
 )
 
 
-async def get_current_user() -> dict:
-    """Placeholder auth dependency — returns a hardcoded dev user."""
-    return {
-        "id":        "dev-user-001",
-        "tenant_id": "dev-tenant-001",
-    }
-
-
-CurrentUser = Annotated[dict, Depends(get_current_user)]
+CurrentUser = Annotated[dict, Depends(require_role("api:datasource:read"))]
 DB          = Annotated[AsyncSession, Depends(get_db)]
 
 router = APIRouter()

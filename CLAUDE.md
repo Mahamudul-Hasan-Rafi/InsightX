@@ -8,6 +8,8 @@ InsightX is a full-stack agentic reporting platform. Users register enterprise d
 browse permission-scoped schema metadata, and later query data in natural language to build
 shareable insights.
 
+Havily comment the generated code for explainability.
+
 Only `web/` and `api/` are active today. `infra/`, `job/`, and `mcp/` are placeholders.
 
 ---
@@ -25,9 +27,11 @@ npm run lint      # ESLint with Next.js/TS configs
 ```
 
 ### Frontend `web/.env` (required before first run)
+
 ```
 NEXT_PUBLIC_BASE_URL=http://localhost:8091
 ```
+
 This is the only required frontend env var. It is read **only** in `web/config/url.config.ts`. All auth and API endpoints are derived from it — no Keycloak env vars are needed on the frontend (the backend handles all Keycloak communication).
 
 ### Backend (`api/`)
@@ -90,11 +94,11 @@ Browser (Next.js :8091)
 
 **Two distinct database concepts — never confuse them:**
 
-| | Metadata DB | Target Datasource |
-|---|---|---|
-| Purpose | Stores registrations + encrypted creds | The user's Oracle / PG / MSSQL |
-| How configured | `DATABASE_URL` env var | Runtime user input |
-| Sensitive? | No | Yes — encrypted at rest |
+|                | Metadata DB                            | Target Datasource              |
+| -------------- | -------------------------------------- | ------------------------------ |
+| Purpose        | Stores registrations + encrypted creds | The user's Oracle / PG / MSSQL |
+| How configured | `DATABASE_URL` env var                 | Runtime user input             |
+| Sensitive?     | No                                     | Yes — encrypted at rest        |
 
 ---
 
@@ -105,6 +109,7 @@ Browser (Next.js :8091)
 **Important:** This is Next.js 16, which has breaking changes from earlier versions. Read `node_modules/next/dist/docs/` before writing any Next.js-specific code. This is a hard rule from `web/AGENTS.md`.
 
 **Key patterns:**
+
 - All routes live under `web/app/` (App Router — not Pages Router).
 - **URL config** — every backend endpoint string lives in `web/config/url.config.ts`. Never hardcode a host or read `process.env` for an API URL anywhere else. Only `NEXT_PUBLIC_BASE_URL` is required.
 - **HTTP layer** — all API calls go through `web/lib/utils/fetch.utils.ts` (`get`, `post`, `put`, `del`, `patch`). It wraps `authFetch` from `web/lib/utils/auth-fetch.utils.ts`, which adds `credentials: 'include'` (sends HttpOnly auth cookies) and redirects to `/api/auth/login` on 401.
@@ -116,6 +121,7 @@ Browser (Next.js :8091)
 **Stack:** FastAPI · SQLAlchemy 2.0 async ORM · Pydantic v2 · asyncpg · python-oracledb · pyodbc · Cryptography (AES-256-GCM) · httpx · PyJWT
 
 **Feature-module layout** — every module owns its own slice:
+
 ```
 api/app/modules/<module>/
   router.py      ← FastAPI APIRouter (HTTP only, no logic)
@@ -136,15 +142,16 @@ The backend drives the full OAuth dance so JavaScript never touches raw tokens.
 
 **Endpoints** (mounted at `/api/auth`, no version prefix):
 
-| Method | Path | Purpose |
-|--------|------|---------|
-| GET | `/login` | Redirect browser to Keycloak (generates state + PKCE S256 cookies) |
-| GET | `/callback` | Exchange code + PKCE verifier for tokens; set HttpOnly cookies |
-| GET | `/me` | Return caller identity decoded from cookies |
-| POST | `/refresh` | Rotate access_token using refresh_token cookie |
-| GET | `/logout` | Revoke Keycloak session, clear all auth cookies, redirect to `/login` |
+| Method | Path        | Purpose                                                               |
+| ------ | ----------- | --------------------------------------------------------------------- |
+| GET    | `/login`    | Redirect browser to Keycloak (generates state + PKCE S256 cookies)    |
+| GET    | `/callback` | Exchange code + PKCE verifier for tokens; set HttpOnly cookies        |
+| GET    | `/me`       | Return caller identity decoded from cookies                           |
+| POST   | `/refresh`  | Rotate access_token using refresh_token cookie                        |
+| GET    | `/logout`   | Revoke Keycloak session, clear all auth cookies, redirect to `/login` |
 
 **Key files:**
+
 - `api/app/modules/auth/router.py` — all five endpoints, PKCE generation, cookie management
 - `api/app/core/security.py` — `get_current_user` dependency (JWKS cache, RS256/ES256 verification via PyJWT)
 - `api/app/core/guards.py` — `require_role(role)` factory
@@ -162,14 +169,14 @@ The backend drives the full OAuth dance so JavaScript never touches raw tokens.
 
 Six REST endpoints under `/api/v1/datasources`:
 
-| Method | Path | Purpose |
-|--------|------|---------|
-| POST | `/test` | Pre-save connection test (plaintext creds, not persisted) |
-| POST | `/upload` | Upload TLS cert / Oracle Wallet / Kerberos keytab |
-| POST | `/` | Create and persist datasource (encrypts creds) |
-| GET | `/` | List all datasources (creds stripped from response) |
-| POST | `/{id}/test` | Re-test a saved datasource (decrypts creds at runtime) |
-| GET | `/{id}/schema` | Discover accessible schema objects |
+| Method | Path           | Purpose                                                   |
+| ------ | -------------- | --------------------------------------------------------- |
+| POST   | `/test`        | Pre-save connection test (plaintext creds, not persisted) |
+| POST   | `/upload`      | Upload TLS cert / Oracle Wallet / Kerberos keytab         |
+| POST   | `/`            | Create and persist datasource (encrypts creds)            |
+| GET    | `/`            | List all datasources (creds stripped from response)       |
+| POST   | `/{id}/test`   | Re-test a saved datasource (decrypts creds at runtime)    |
+| GET    | `/{id}/schema` | Discover accessible schema objects                        |
 
 The frontend is a single consolidated page at `web/app/datasource/page.tsx`. It uses SWR for data fetching and includes the credential modal, schema browser, and pagination inline.
 

@@ -37,7 +37,7 @@ const nextConfig: NextConfig = {
   output: "standalone",
 
   // Allow local-network access to the dev server (e.g. from a VM or phone)
-  allowedDevOrigins: ["10.11.200.109", "10.11.200.99"],
+  allowedDevOrigins: ["10.11.200.109", "localhost", "10.11.200.99"],
 
   // Forward /api/* → FastAPI backend
   // In Docker: proxies to the internal backend service via BACKEND_URL.

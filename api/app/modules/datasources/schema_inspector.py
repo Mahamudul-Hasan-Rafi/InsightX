@@ -623,7 +623,7 @@ class OracleDriver(EngineDriver):
                           AND ac.owner           = acc.owner
                          WHERE ac.constraint_type = 'P'
                            AND acc.owner          = UPPER(:schema_name)
-                           AND acc.table_name      = UPPER(:table_name)
+                           AND acc.table_name      = :table_name
                            AND acc.column_name     = atc.column_name
                         ) AS is_primary_key,
                         (SELECT COUNT(*)
@@ -633,7 +633,7 @@ class OracleDriver(EngineDriver):
                           AND ac.owner           = acc.owner
                          WHERE ac.constraint_type = 'R'
                            AND acc.owner          = UPPER(:schema_name)
-                           AND acc.table_name      = UPPER(:table_name)
+                           AND acc.table_name      = :table_name
                            AND acc.column_name     = atc.column_name
                         ) AS is_foreign_key,
                         (SELECT ac2.table_name
@@ -647,7 +647,7 @@ class OracleDriver(EngineDriver):
                           AND ac2.position        = acc.position
                          WHERE ac.constraint_type = 'R'
                            AND acc.owner          = UPPER(:schema_name)
-                           AND acc.table_name      = UPPER(:table_name)
+                           AND acc.table_name      = :table_name
                            AND acc.column_name     = atc.column_name
                            AND ROWNUM = 1
                         ) AS fk_table,
@@ -662,13 +662,13 @@ class OracleDriver(EngineDriver):
                           AND ac2.position        = acc.position
                          WHERE ac.constraint_type = 'R'
                            AND acc.owner          = UPPER(:schema_name)
-                           AND acc.table_name      = UPPER(:table_name)
+                           AND acc.table_name      = :table_name
                            AND acc.column_name     = atc.column_name
                            AND ROWNUM = 1
                         ) AS fk_column
                     FROM all_tab_columns atc
                     WHERE atc.owner      = UPPER(:schema_name)
-                      AND atc.table_name = UPPER(:table_name)
+                      AND atc.table_name = :table_name
                     ORDER BY atc.column_id
                 """, schema_name=schema_name, table_name=table_name)
                 rows = await cursor.fetchall()
@@ -1169,6 +1169,7 @@ async def inspect_table_columns(
     table_name: str,
 ) -> list[dict]:
     driver = _get_driver(config)
+    
     return await asyncio.wait_for(
         driver.columns(schema_name, table_name),
         timeout=_SCHEMA_TIMEOUT,
@@ -1191,6 +1192,7 @@ def _get_driver(config: dict) -> EngineDriver:
     engine = _engine_value(config.get("engine", ""))
     driver_cls = _DRIVERS.get(engine)
     if driver_cls is None:
+        print(f"Schema inspection not supported for engine: '{engine}'")
         raise ValueError(f"Schema inspection not supported for engine: '{engine}'")
     return driver_cls(config)
 

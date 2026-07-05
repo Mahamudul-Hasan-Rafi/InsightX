@@ -83,6 +83,59 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
     )
 
+
+    # ── ─────────────────────────────────────────────────────────────────────
+    #    M3 — Local Ollama LLM configuration
+    # ── ─────────────────────────────────────────────────────────────────────
+        # Pull the required models with:
+    #   ollama pull nomic-embed-text     # embeddings
+    #   ollama pull sqlcoder:7b          # SQL generation (best for text-to-SQL)
+    #   ollama pull llama3.1:8b          # narrative generation
+    #
+    # Fallback SQL models (if sqlcoder is not available):
+    #   ollama pull codellama:13b-instruct
+    #   ollama pull mistral:7b-instruct
+    #
+    # nomic-embed-text produces 768-dimensional vectors.
+    # The m3_table_embeddings.embedding column is vector(768).
+    # If you change to a model with different dimensions you MUST drop and
+    # recreate the m3_table_embeddings table.
+    # ─────────────────────────────────────────────────────────────────────────
+
+    # URL of the local Ollama server.
+    ollama_base_url: str = "http://10.11.200.99:11434"
+
+    # Model for generating vector embeddings of table descriptions.
+    # nomic-embed-text: 768-dim, fast on CPU, purpose-built for retrieval.
+    ollama_embed_model: str = "nomic-embed-text"
+
+    # Model for SQL generation (text-to-SQL).
+    # sqlcoder:7b is the best local SQL model available on Ollama.
+    # Benchmarks: Spider 83.7%, WikiSQL 93.1% (defog/sqlcoder-7b-2).
+    # Fallback: codellama:13b-instruct
+    ollama_sql_model: str = "sqlcoder:7b"
+
+    # Model for generating plain-English narrative of query results.
+    ollama_narrative_model: str = "llama3.1:8b"
+
+    # HTTP timeout for Ollama calls (seconds).
+    # Local 7B models on consumer GPUs take ~10-30s.
+    # 13B models may need 60-120s on CPU.
+    ollama_timeout_seconds: int = 120
+
+    # ── M3 query execution safety limits ─────────────────────────────────────
+    #
+    # These protect production databases from runaway queries.
+
+    # Max rows returned to the frontend from any single NL query.
+    nl_query_max_result_rows: int = 2000
+
+    # PostgreSQL statement_timeout for NL query execution (seconds).
+    nl_query_statement_timeout_seconds: int = 30
+
+    # asyncpg connection timeout (seconds).
+    nl_query_connection_timeout_seconds: int = 10
+
 @lru_cache()
 def get_settings() -> Settings:
     """

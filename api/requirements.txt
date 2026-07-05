@@ -39,3 +39,6 @@ PyJWT[crypto]==2.10.1          # JWT decode + RS256/ES256 signature verification
 # --- File I/O ---
 aiofiles==25.1.0               # Async file writes for secure cert/wallet/keytab uploads
 python-multipart==0.0.32       # Required by FastAPI for multipart/form-data (file uploads)
+
+sqlglot==30.12.0
+psycopg2-binary==2.9.12

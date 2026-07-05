@@ -22,7 +22,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, update as sql_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.datasource import Datasource
@@ -30,6 +30,18 @@ from app.modules.datasources.credential_encryptor import encrypt, decrypt
 from app.modules.datasources.connection_tester import test_connection
 from app.modules.datasources.schema_inspector import discover_schema, browse_schema_tables as _browse_tables, search_schema_tables as _search_tables, inspect_table_columns as _inspect_columns
 from app.modules.datasources.schemas import DatasourcePayload
+
+
+# =============================================================================
+# Exceptions
+# =============================================================================
+
+class DatasourceInactiveError(ValueError):
+    """
+    Raised when a runtime operation is attempted on a deactivated datasource.
+    The single raise site is _datasource_runtime_config — every caller inherits
+    this check automatically without needing explicit guards.
+    """
 
 
 # =============================================================================
@@ -176,16 +188,38 @@ async def retest_saved_datasource(
         ValueError: If the datasource is not found or doesn't belong to this tenant
     """
     ds = await _get_datasource(datasource_id, tenant_id, db)
-    config = _datasource_runtime_config(ds)
+    # check_active=False: re-test is the intended path to reactivate a deactivated
+    # datasource, so it must bypass the active-check that guards all other callers.
+    config = _datasource_runtime_config(ds, check_active=False)
 
-    test_result = await test_connection(config)
+    try:
+        test_result = await test_connection(config)
+    except Exception as exc:
+        test_result = {
+            "success":    False,
+            "latency_ms": 0,
+            "category":   "UNKNOWN",
+            "message":    str(exc),
+        }
 
-    # Update audit fields; a successful re-test reactivates a deactivated connection
-    ds.last_tested_at   = datetime.now(timezone.utc)
-    ds.last_test_status = "success" if test_result["success"] else "failed"
+    # Persist audit fields using a Core SQL UPDATE — avoids ORM attribute expiry
+    # and server-default refresh issues (onupdate=func.now() on updated_at) that
+    # cause MissingGreenlet errors when doing ORM flush after a long async operation.
+    values: dict = {
+        "last_tested_at":   datetime.now(timezone.utc).replace(tzinfo=None),
+        "last_test_status": "success" if test_result["success"] else "failed",
+    }
     if test_result["success"]:
-        ds.is_active = True
-    await db.flush()
+        values["is_active"] = True
+
+    await db.execute(
+        sql_update(Datasource)
+        .where(
+            Datasource.id        == uuid.UUID(datasource_id),
+            Datasource.tenant_id == tenant_id,
+        )
+        .values(**values)
+    )
 
     return test_result
 
@@ -419,7 +453,19 @@ async def _get_datasource(datasource_id: str, tenant_id: str, db: AsyncSession) 
     return ds
 
 
-def _datasource_runtime_config(datasource: Datasource) -> dict:
+def _datasource_runtime_config(datasource: Datasource, *, check_active: bool = True) -> dict:
+    """
+    Builds the runtime connection config dict for a datasource.
+
+    check_active=True (default): raises DatasourceInactiveError if the datasource is
+    deactivated — this is the single enforcement point for all runtime DB operations.
+    Pass check_active=False ONLY from retest_saved_datasource, which is the intended
+    path to reactivate a deactivated connection.
+    """
+    if check_active and not datasource.is_active:
+        raise DatasourceInactiveError(
+            "Datasource is inactive. Reactivate or re-test the datasource before using it."
+        )
     plaintext_credentials = decrypt(datasource.encrypted_credentials)
 
     return {

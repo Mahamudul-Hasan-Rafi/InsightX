@@ -36,6 +36,7 @@ from app.core.config import settings
 from app.core.guards import require_role
 from app.db.session import get_db
 from app.modules.datasources import service
+from app.modules.datasources.service import DatasourceInactiveError
 from app.modules.datasources.schemas import (
     ColumnMetaListResponse,
     DatasourceListResponse,
@@ -301,6 +302,9 @@ async def get_datasource_schema(
         )
         return SchemaDiscoveryResponse(**result)
 
+    except DatasourceInactiveError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
@@ -344,6 +348,9 @@ async def browse_schema_tables(
         )
         return TableBrowseResponse(**result)
 
+    except DatasourceInactiveError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
@@ -384,6 +391,9 @@ async def search_datasource_tables(
         )
         return SearchTableResponse(**result)
 
+    except DatasourceInactiveError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
@@ -420,6 +430,9 @@ async def get_table_columns(
         )
         return ColumnMetaListResponse(**result)
 
+    except DatasourceInactiveError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
@@ -454,6 +467,9 @@ async def sync_relationships(
             tenant_id     = current_user["tenant_id"],
             db            = db,
         )
+    except DatasourceInactiveError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 

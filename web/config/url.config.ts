@@ -51,7 +51,6 @@ export const getAuthLogout = `${baseURL}/api/auth/logout`;
 /** POST — exchanges the refresh_token cookie for a fresh access_token. */
 export const postAuthRefresh = `${baseURL}/api/auth/refresh`;
 
-
 // ---------------------------------------------------------------------------
 // Datasources (Module 1) — every endpoint under /api/v1/datasources
 // ---------------------------------------------------------------------------
@@ -85,7 +84,11 @@ export const getDatasourceTables = (
   `?schema_name=${encodeURIComponent(schemaName)}&offset=${offset}&limit=${limit}`;
 
 /** GET search tables/views by name within a schema. */
-export const getDatasourceSearch = (id: string, schemaName: string, query: string) =>
+export const getDatasourceSearch = (
+  id: string,
+  schemaName: string,
+  query: string,
+) =>
   `${baseURL}/api/v1/datasources/${id}/search` +
   `?schema_name=${encodeURIComponent(schemaName)}&query=${encodeURIComponent(query)}`;
 
@@ -106,16 +109,28 @@ export const postSyncRelationships = (id: string, schemaName: string) =>
   `${baseURL}/api/v1/datasources/${id}/sync-relationships?schema_name=${encodeURIComponent(schemaName)}`;
 
 /** GET column metadata (names, types, PK/FK flags) for a single table. */
-export const getDatasourceColumns = (id: string, schemaName: string, tableName: string) =>
+export const getDatasourceColumns = (
+  id: string,
+  schemaName: string,
+  tableName: string,
+) =>
   `${baseURL}/api/v1/datasources/${id}/columns` +
   `?schema_name=${encodeURIComponent(schemaName)}&table_name=${encodeURIComponent(tableName)}`;
 
 /** GET existing annotations for a table (description + per-column text). */
-export const getTableAnnotations = (id: string, schemaName: string, tableName: string) =>
+export const getTableAnnotations = (
+  id: string,
+  schemaName: string,
+  tableName: string,
+) =>
   `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/${encodeURIComponent(tableName)}`;
 
 /** PUT save annotations for a table (upserts description + column annotations). */
-export const putTableAnnotations = (id: string, schemaName: string, tableName: string) =>
+export const putTableAnnotations = (
+  id: string,
+  schemaName: string,
+  tableName: string,
+) =>
   `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/${encodeURIComponent(tableName)}`;
 
 /** GET all relationships defined for a schema. */
@@ -127,5 +142,65 @@ export const postSchemaRelationship = (id: string, schemaName: string) =>
   `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/relationships`;
 
 /** DELETE a specific relationship by id. */
-export const deleteSchemaRelationship = (id: string, schemaName: string, relId: string) =>
+export const deleteSchemaRelationship = (
+  id: string,
+  schemaName: string,
+  relId: string,
+) =>
   `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/relationships/${relId}`;
+
+// ---------------------------------------------------------------------------
+// NL-to-SQL (M3) — natural language querying
+// ---------------------------------------------------------------------------
+/**
+ * POST run a full NL-to-SQL pipeline (generate + execute) in one request.
+ * Body: { schema_name: string, question: string }
+ * Response: NLQueryResponse (sql, columns, rows, narrative, ...)
+ */
+export const postNLQuery = (datasourceId: string) =>
+  `${baseURL}/api/v1/nl-query/${datasourceId}/query`;
+
+/**
+ * POST generate SQL from a question WITHOUT executing it (preview step).
+ * Body: { schema_name: string, question: string }
+ * Response: GenerateSQLResponse (query_id, sql, tables_used, ...)
+ */
+export const postGenerateSQL = (datasourceId: string) =>
+  `${baseURL}/api/v1/nl-query/${datasourceId}/generate`;
+
+/**
+ * POST execute a previously-generated (and optionally user-edited) SQL.
+ * Body: { query_id: string, sql: string }
+ * Response: ExecuteSQLResponse (columns, rows, row_count, exec_ms, narrative)
+ */
+export const postExecuteSQL = (datasourceId: string) =>
+  `${baseURL}/api/v1/nl-query/${datasourceId}/execute`;
+
+/**
+ * POST build pgvector embeddings + AGE graph for a schema.
+ * Body: { schema_name: string }
+ * Must be called once per schema before /query will work.
+ * Response: IndexSchemaResponse (indexed_tables, age_graph)
+ */
+export const postIndexSchema = (datasourceId: string) =>
+  `${baseURL}/api/v1/nl-query/${datasourceId}/index`;
+
+/**
+ * GET list recent NL query history for a datasource.
+ * Query params: limit (1-100, default 20)
+ */
+export const getNLQueryHistory = (datasourceId: string, limit = 20) =>
+  `${baseURL}/api/v1/nl-query/${datasourceId}/history?limit=${limit}`;
+
+/**
+ * POST record thumbs-up/thumbs-down on a query result.
+ * Body: { is_correct: boolean }
+ */
+export const postNLQueryFeedback = (datasourceId: string, queryId: string) =>
+  `${baseURL}/api/v1/nl-query/${datasourceId}/feedback/${queryId}`;
+
+/**
+ * GET Ollama health check — shows which models are available.
+ * No auth required.
+ */
+export const getNLQueryHealth = () => `${baseURL}/api/v1/nl-query/health`;

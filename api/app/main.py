@@ -27,8 +27,11 @@ from app.modules.auth.router import router as auth_router
 from app.modules.datasources.router import router as datasources_router
 from app.modules.datasources.schemas import EngineType
 from app.modules.annotations.router import router as annotations_router
-import app.db.models.annotation  # noqa: F401 — registers models with Base.metadata
+from app.modules.nl_query.router import router as nl_query_router 
 
+# Register all ORM models with Base.metadata (import side-effects)
+import app.db.models.annotation  # noqa: F401 — registers models with Base.metadata
+import app.db.models.nl_query    # noqa: F401  ← M3
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -57,8 +60,10 @@ async def lifespan(app: FastAPI):
     # whole transaction after any statement error, so each shim gets its own
     # BEGIN/COMMIT block.
     _new_columns = [
+        # M1 additions
         "ALTER TABLE datasources ADD COLUMN default_schema VARCHAR(255)",
         "ALTER TABLE datasources ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT TRUE",
+        # M2 additions
         "ALTER TABLE table_relationships ADD COLUMN is_discovered BOOLEAN NOT NULL DEFAULT FALSE",
     ]
     for stmt in _new_columns:
@@ -68,8 +73,20 @@ async def lifespan(app: FastAPI):
         except Exception:
             pass  # Column already exists — expected on every run after the first
 
-    yield
+    # M3: ensure pgvector and AGE extensions + M3 tables exist.
+    # The migration SQL handles this properly, but we add a safety net here
+    # in case 003_create_nl_query.sql was not run manually.
+    _m3_init = [
+        "CREATE EXTENSION IF NOT EXISTS vector",
+    ]
+    for stmt in _m3_init:
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text(stmt))
+        except Exception:
+            pass  # Extension already exists or insufficient privilege — non-fatal
 
+    yield
     # --- Shutdown ---
     await engine.dispose()
 
@@ -121,22 +138,11 @@ def create_app() -> FastAPI:
     # through the Next.js proxy rewrite (/api/* → :8000/api/*).
     # The redirect_uri registered in Keycloak points at localhost:3000/api/auth/callback,
     # which Next.js proxies here — keeping all token cookies first-party.
-    app.include_router(
-        auth_router,
-        prefix="/api/auth",
-        tags=["Auth"],
-    )
+    app.include_router(auth_router, prefix="/api/auth", tags=["Auth"])
+    app.include_router(datasources_router, prefix="/api/v1/datasources", tags=["M1 — Data Sources"])
+    app.include_router(annotations_router, prefix="/api/v1/annotations", tags=["M2 — Annotations"])
+    app.include_router(nl_query_router, prefix="/api/v1/nl-query", tags=["M3 — NL to SQL"]) 
 
-    app.include_router(
-        datasources_router,
-        prefix="/api/v1/datasources",
-        tags=["M1 — Data Sources"],
-    )
-    app.include_router(
-        annotations_router,
-        prefix="/api/v1/annotations",
-        tags=["M2 — Annotations"],
-    )
 
     return app
 

@@ -1,171 +1,626 @@
-'use client';
+"use client";
+/**
+ * web/app/insight/page.tsx
+ * ─────────────────────────
+ * M3: NL-to-SQL chat interface.
+ *
+ * CHANGES from placeholder:
+ *   - Replaced the 1500ms setTimeout TODO with real API calls to the M3 backend.
+ *   - Added datasource + schema selector (the "source chip" is now functional).
+ *   - SQL preview is toggled by SqlBlock (already in the codebase).
+ *   - Confidence indicator shows row count + execution time.
+ *   - Thumbs up / thumbs down feedback buttons.
+ *   - Error messages surface inline.
+ *
+ * FLOW:
+ *   1.  User opens the page → LoadSourceModal asks them to pick a datasource + schema.
+ *   2.  On first use for a schema → calls POST /nl-query/{id}/index (background).
+ *   3.  User types question → POST /nl-query/{id}/query → get SQL + results + narrative.
+ *   4.  Results rendered: narrative text, result table, collapsible SQL block.
+ *   5.  Feedback buttons record is_correct via POST /nl-query/{id}/feedback/{qid}.
+ */
 
-import { useState, useEffect, useRef, Suspense } from 'react';
-import { useSearchParams, useRouter } from 'next/navigation';
-import Icon from '@/app/component/Icon';
-import BarChart from '@/app/component/BarChart';
-import LineChart from '@/app/component/LineChart';
-import SqlBlock from '@/app/component/SqlBlock';
-import { useAuth } from '@/app/component/AuthProvider';
-import { SAMPLE_CHAT, SUGGESTIONS } from '@/lib/dummy-data';
-import type { Message, InsightData } from '@/lib/types';
+import { useState, useEffect, useRef, Suspense, useCallback } from "react";
+import { useSearchParams, useRouter } from "next/navigation";
+import Icon from "@/app/component/Icon";
+import BarChart from "@/app/component/BarChart";
+import LineChart from "@/app/component/LineChart";
+import SqlBlock from "@/app/component/SqlBlock";
+import { get, post } from "@/lib/utils/fetch.utils";
+import {
+  getDatasources,
+  getDatasourceSchema,
+  postNLQuery,
+  postIndexSchema,
+  postNLQueryFeedback,
+} from "@/config/url.config";
 
-function timeGreeting(): string {
-  const h = new Date().getHours();
-  if (h < 12) return 'Good morning';
-  if (h < 17) return 'Good afternoon';
-  return 'Good evening';
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+interface Datasource {
+  id: string;
+  name: string;
+  engine: string;
+  host: string;
+  port: number;
+  database_name: string;
+  default_schema: string | null;
+  last_test_status: string | null;
 }
 
-/* ── inline rich text: **bold** → <strong> ── */
-function RichText({ text }: { text: string }) {
-  const parts = text.split(/(\*\*[^*]+\*\*)/g).filter(Boolean);
-  return (
-    <span>
-      {parts.map((p, i) =>
-        p.startsWith('**') && p.endsWith('**')
-          ? <strong key={i}>{p.slice(2, -2)}</strong>
-          : <span key={i}>{p}</span>
-      )}
-    </span>
-  );
+interface SchemaInfo {
+  name: string;
 }
 
-/* ── a single AI response card ── */
-function InsightResult({ insight, onFollowup }: { insight: InsightData; onFollowup: (t: string) => void }) {
-  return (
-    <div className="insight-body fade-up">
-      <div className="insight-narrative">
-        <RichText text={insight.narrative} />
-      </div>
+interface NLQueryResponse {
+  query_id: string;
+  question: string;
+  sql: string;
+  columns: string[];
+  rows: unknown[][];
+  row_count: number;
+  exec_ms: number;
+  narrative: string;
+  tables_used: string[];
+  model_used: string | null;
+}
 
-      {insight.chart && (
-        <div className="insight-card">
-          <div className="insight-card-head">
-            <Icon name={insight.chartType === 'line' ? 'line' : 'chart'} />
-            {insight.chartTitle}
-            <div className="toolbar">
-              <button className="icon-btn" title="Download"><Icon name="download" size={15} /></button>
-            </div>
-          </div>
-          {insight.chartType === 'line'
-            ? <div style={{ padding: '14px 8px 4px' }}>
-                <LineChart data={insight.chart.map(c => ({ v: c.value }))} height={150} />
-              </div>
-            : <BarChart data={insight.chart} unit="%" />
-          }
-        </div>
-      )}
+interface Message {
+  role: "user" | "assistant";
+  text: string;
+  queryResult?: NLQueryResponse;
+  error?: string;
+}
 
-      {insight.table && (
-        <div className="insight-card">
-          <div className="insight-card-head">
-            <Icon name="table" /> Result set
-            <span className="pill" style={{ marginLeft: 8 }}>{insight.table.rows.length} rows</span>
-            <div className="toolbar">
-              <button className="icon-btn" title="Export"><Icon name="download" size={15} /></button>
-            </div>
-          </div>
-          <div className="insight-table">
-            <table>
-              <thead>
-                <tr>{insight.table.cols.map((c, i) => <th key={i}>{c}</th>)}</tr>
-              </thead>
-              <tbody>
-                {insight.table.rows.map((row, i) => (
-                  <tr key={i}>{row.map((cell, j) => <td key={j}>{cell}</td>)}</tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
+// ---------------------------------------------------------------------------
+// Source selector modal
+// ---------------------------------------------------------------------------
 
-      {insight.sql && <SqlBlock sql={insight.sql} />}
+interface SourceSelectorProps {
+  onSelect: (ds: Datasource, schema: string) => void;
+}
 
-      {insight.meta && (
-        <div className="insight-meta">
-          <span><Icon name="table" /> {insight.meta.rows} rows</span>
-          <span><Icon name="clock" /> {(insight.meta.ms / 1000).toFixed(1)}s</span>
-          <span><Icon name="coins" /> {insight.meta.tokens.toLocaleString()} tokens</span>
-          <span style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
-            <button className="btn btn-subtle btn-sm"><Icon name="pin" size={13} /> Save</button>
-            <button className="btn btn-subtle btn-sm"><Icon name="refresh" size={13} /> Re-run</button>
+function SourceSelector({ onSelect }: SourceSelectorProps) {
+  const [datasources, setDatasources] = useState<Datasource[]>([]);
+  const [selected, setSelected] = useState<Datasource | null>(null);
+  const [schemas, setSchemas] = useState<string[]>([]);
+  const [schema, setSchema] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [schemaLoading, setSchemaLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    get<{ data: Datasource[] }>(getDatasources)
+      .then((r) => {
+        const active = r.data.filter((d) => d.last_test_status === "success");
+        setDatasources(active);
+        if (active.length === 1) setSelected(active[0]);
+      })
+      .catch((e) => setError(e?.message ?? "Failed to load datasources"))
+      .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => {
+    if (!selected) return;
+    setSchemaLoading(true);
+    setSchema(selected.default_schema ?? "");
+    get<{ schemas: { name: string }[] }>(getDatasourceSchema(selected.id))
+      .then((r) => setSchemas(r.schemas?.map((s) => s.name) ?? []))
+      .catch(() =>
+        setSchemas(selected.default_schema ? [selected.default_schema] : []),
+      )
+      .finally(() => setSchemaLoading(false));
+  }, [selected]);
+
+  if (loading) {
+    return (
+      <div className="chat-empty fade-up" style={{ textAlign: "center" }}>
+        <div className="thinking">
+          Loading data sources{" "}
+          <span className="dots">
+            <i />
+            <i />
+            <i />
           </span>
         </div>
-      )}
+      </div>
+    );
+  }
 
-      {insight.followups && (
-        <div className="followups">
-          <div className="fu-label">Suggested follow-ups</div>
-          <div className="fu-chips">
-            {insight.followups.map((f, i) => (
-              <button className="fu-chip" key={i} onClick={() => onFollowup(f)}>
-                <Icon name="sparkle" /> {f}
-              </button>
-            ))}
-          </div>
+  if (error) {
+    return (
+      <div className="chat-empty fade-up">
+        <div className="es-ic">
+          <Icon name="warning" size={22} />
         </div>
-      )}
+        <h3>Could not load data sources</h3>
+        <p>{error}</p>
+      </div>
+    );
+  }
+
+  if (datasources.length === 0) {
+    return (
+      <div className="chat-empty fade-up">
+        <div className="es-ic">
+          <Icon name="db" size={22} />
+        </div>
+        <h3>No active data sources</h3>
+        <p>
+          Go to <strong>Data Source</strong> in the sidebar, connect a database,
+          and test it before returning here.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="chat-empty fade-up">
+      <div className="hi">
+        <div className="spark">
+          <Icon name="sparkle" size={22} />
+        </div>
+        <div>
+          <h2>Pick a data source</h2>
+          <p className="lead" style={{ marginTop: 4 }}>
+            Select which connected database to query.
+          </p>
+        </div>
+      </div>
+
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          gap: 10,
+          width: "100%",
+          maxWidth: 480,
+          margin: "0 auto",
+        }}
+      >
+        {/* Datasource list */}
+        <div
+          style={{
+            fontSize: 12,
+            fontWeight: 600,
+            color: "var(--text-faint)",
+            textTransform: "uppercase",
+            letterSpacing: "0.06em",
+          }}
+        >
+          Database
+        </div>
+        {datasources.map((ds) => (
+          <button
+            key={ds.id}
+            className={
+              "card card-pad" + (selected?.id === ds.id ? " border-accent" : "")
+            }
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 12,
+              cursor: "pointer",
+              textAlign: "left",
+              border:
+                selected?.id === ds.id ? "2px solid var(--accent)" : undefined,
+              background:
+                selected?.id === ds.id ? "var(--accent-soft)" : undefined,
+            }}
+            onClick={() => setSelected(ds)}
+          >
+            <div
+              style={{
+                width: 36,
+                height: 36,
+                borderRadius: 8,
+                background: "var(--surface-3)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <Icon name="db" size={18} />
+            </div>
+            <div>
+              <div style={{ fontWeight: 600, fontSize: 14 }}>{ds.name}</div>
+              <div
+                style={{
+                  fontSize: 12,
+                  color: "var(--text-faint)",
+                  fontFamily: "var(--font-mono)",
+                }}
+              >
+                {ds.engine} · {ds.host}/{ds.database_name}
+              </div>
+            </div>
+            {selected?.id === ds.id && (
+              <Icon
+                name="check"
+                size={16}
+                style={{ marginLeft: "auto", color: "var(--accent)" }}
+              />
+            )}
+          </button>
+        ))}
+
+        {/* Schema selector */}
+        {selected && (
+          <>
+            <div
+              style={{
+                fontSize: 12,
+                fontWeight: 600,
+                color: "var(--text-faint)",
+                textTransform: "uppercase",
+                letterSpacing: "0.06em",
+                marginTop: 8,
+              }}
+            >
+              Schema
+            </div>
+            {schemaLoading ? (
+              <div style={{ fontSize: 13, color: "var(--text-faint)" }}>
+                Loading schemas…
+              </div>
+            ) : (
+              <select
+                className="input"
+                value={schema}
+                onChange={(e) => setSchema(e.target.value)}
+                style={{ fontSize: 14 }}
+              >
+                <option value="">— choose schema —</option>
+                {schemas.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            )}
+          </>
+        )}
+
+        <button
+          className="btn btn-primary"
+          disabled={!selected || !schema}
+          onClick={() => selected && schema && onSelect(selected, schema)}
+          style={{ marginTop: 8 }}
+        >
+          <Icon name="sparkle" size={14} /> Start querying
+        </button>
+      </div>
     </div>
   );
 }
 
-/* ── chat view (reads ?chat= search param) ── */
+// ---------------------------------------------------------------------------
+// Query result card
+// ---------------------------------------------------------------------------
+
+function QueryResultCard({
+  result,
+  onFeedback,
+}: {
+  result: NLQueryResponse;
+  onFeedback: (queryId: string, isCorrect: boolean) => void;
+}) {
+  const [feedbackGiven, setFeedbackGiven] = useState<boolean | null>(null);
+
+  const handleFeedback = (isCorrect: boolean) => {
+    setFeedbackGiven(isCorrect);
+    onFeedback(result.query_id, isCorrect);
+  };
+
+  return (
+    <div className="insight-body fade-up">
+      {/* Narrative */}
+      <div className="insight-narrative">{result.narrative}</div>
+
+      {/* Result table */}
+      {result.columns.length > 0 && (
+        <div className="insight-card">
+          <div className="insight-card-head">
+            <Icon name="table" />
+            Result set
+            <span className="pill" style={{ marginLeft: 8 }}>
+              {result.row_count.toLocaleString()} rows
+            </span>
+            <div className="toolbar" style={{ marginLeft: "auto" }}>
+              <button
+                className="icon-btn"
+                title="Download CSV"
+                onClick={() => downloadCSV(result)}
+              >
+                <Icon name="download" size={15} />
+              </button>
+            </div>
+          </div>
+          <div
+            className="insight-table"
+            style={{ maxHeight: 380, overflowY: "auto" }}
+          >
+            <table>
+              <thead>
+                <tr>
+                  {result.columns.map((c, i) => (
+                    <th key={i}>{c}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {result.rows.slice(0, 200).map((row, i) => (
+                  <tr key={i}>
+                    {(row as unknown[]).map((cell, j) => (
+                      <td key={j}>{cell == null ? "—" : String(cell)}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {result.rows.length > 200 && (
+              <div
+                style={{
+                  padding: "8px 12px",
+                  fontSize: 12,
+                  color: "var(--text-faint)",
+                }}
+              >
+                Showing first 200 of {result.row_count.toLocaleString()} rows.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SQL block */}
+      <SqlBlock sql={result.sql} />
+
+      {/* Meta row */}
+      <div className="insight-meta">
+        <span>
+          <Icon name="table" /> {result.row_count.toLocaleString()} rows
+        </span>
+        <span>
+          <Icon name="clock" /> {(result.exec_ms / 1000).toFixed(2)}s
+        </span>
+        {result.model_used && (
+          <span style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>
+            {result.model_used}
+          </span>
+        )}
+        {/* Feedback */}
+        {feedbackGiven === null ? (
+          <span
+            style={{
+              marginLeft: "auto",
+              display: "flex",
+              gap: 6,
+              alignItems: "center",
+            }}
+          >
+            <span style={{ fontSize: 12, color: "var(--text-faint)" }}>
+              Was this correct?
+            </span>
+            <button
+              className="btn btn-subtle btn-sm"
+              onClick={() => handleFeedback(true)}
+              title="Correct answer"
+            >
+              <Icon name="check" size={13} /> Yes
+            </button>
+            <button
+              className="btn btn-subtle btn-sm"
+              onClick={() => handleFeedback(false)}
+              title="Incorrect answer"
+            >
+              <Icon name="x" size={13} /> No
+            </button>
+          </span>
+        ) : (
+          <span
+            style={{
+              marginLeft: "auto",
+              fontSize: 12,
+              color: feedbackGiven ? "var(--success)" : "var(--text-faint)",
+            }}
+          >
+            {feedbackGiven ? "✓ Marked as correct" : "✗ Marked as incorrect"}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// CSV download helper
+// ---------------------------------------------------------------------------
+
+function downloadCSV(result: NLQueryResponse) {
+  const header = result.columns.join(",");
+  const body = result.rows
+    .map((row) =>
+      (row as unknown[])
+        .map((cell) => {
+          const s = cell == null ? "" : String(cell);
+          return s.includes(",") || s.includes('"')
+            ? `"${s.replace(/"/g, '""')}"`
+            : s;
+        })
+        .join(","),
+    )
+    .join("\n");
+  const blob = new Blob([header + "\n" + body], { type: "text/csv" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `insightx_${Date.now()}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+// ---------------------------------------------------------------------------
+// Main chat component
+// ---------------------------------------------------------------------------
+
 function InsightChat() {
   const searchParams = useSearchParams();
   const router = useRouter();
-  const { user } = useAuth();
-  const displayName = user?.name ?? user?.username ?? 'User';
-  const chatId = searchParams.get('chat');
 
+  const [datasource, setDatasource] = useState<Datasource | null>(null);
+  const [schema, setSchema] = useState<string>("");
   const [messages, setMessages] = useState<Message[]>([]);
-  const [input, setInput] = useState('');
+  const [input, setInput] = useState("");
   const [thinking, setThinking] = useState(false);
+  const [indexing, setIndexing] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
 
-  useEffect(() => {
-    // TODO: replace with getConversation(chatId) API call
-    setMessages(chatId === 'c1' ? SAMPLE_CHAT.messages : []);
-    setThinking(false);
-  }, [chatId]);
-
+  // Scroll to bottom whenever messages or thinking state changes.
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, [messages, thinking]);
 
-  const send = (text?: string) => {
-    const q = (text ?? input).trim();
-    if (!q || thinking) return;
+  // ── Source selection ──────────────────────────────────────────────────────
 
-    if (!chatId) router.push('/insight?chat=new-1', { scroll: false });
+  const handleSourceSelect = useCallback(
+    async (ds: Datasource, schemaName: string) => {
+      setDatasource(ds);
+      setSchema(schemaName);
+      setMessages([]);
 
-    setMessages(m => [...m, { role: 'user', text: q }]);
-    setInput('');
-    if (taRef.current) taRef.current.style.height = 'auto';
-    setThinking(true);
-
-    // TODO: replace with sendInsightQuery() API call
-    setTimeout(() => {
-      setThinking(false);
-      const aiMsg = SAMPLE_CHAT.messages.find(m => m.role === 'assistant');
-      if (aiMsg?.role === 'assistant') {
-        setMessages(m => [...m, aiMsg]);
+      // Trigger background indexing for this schema so /query works immediately.
+      // Fire-and-forget: the user doesn't need to wait for indexing to complete.
+      setIndexing(true);
+      try {
+        await post(postIndexSchema(ds.id), { schema_name: schemaName });
+      } catch (e) {
+        // Indexing failure is non-fatal — /query will fall back to un-indexed mode.
+        console.warn("[InsightX] Schema indexing failed:", e);
+      } finally {
+        setIndexing(false);
       }
-    }, 1500);
-  };
+    },
+    [],
+  );
+
+  // ── Send a query ──────────────────────────────────────────────────────────
+
+  const send = useCallback(
+    async (text?: string) => {
+      const q = (text ?? input).trim();
+      if (!q || thinking || !datasource || !schema) return;
+
+      setMessages((m) => [...m, { role: "user", text: q }]);
+      setInput("");
+      if (taRef.current) taRef.current.style.height = "auto";
+      setThinking(true);
+
+      try {
+        const result = await post<NLQueryResponse>(postNLQuery(datasource.id), {
+          schema_name: schema,
+          question: q,
+        });
+        setMessages((m) => [
+          ...m,
+          {
+            role: "assistant",
+            text: result.narrative,
+            queryResult: result,
+          },
+        ]);
+      } catch (err: unknown) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : typeof err === "object" && err !== null && "detail" in err
+              ? String((err as { detail: unknown }).detail)
+              : "An unexpected error occurred.";
+
+        setMessages((m) => [
+          ...m,
+          {
+            role: "assistant",
+            text: "",
+            error: message,
+          },
+        ]);
+      } finally {
+        setThinking(false);
+      }
+    },
+    [input, thinking, datasource, schema],
+  );
 
   const handleKey = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      send();
+    }
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setInput(e.target.value);
-    e.target.style.height = 'auto';
-    e.target.style.height = Math.min(e.target.scrollHeight, 160) + 'px';
+    e.target.style.height = "auto";
+    e.target.style.height = Math.min(e.target.scrollHeight, 160) + "px";
   };
+
+  const handleFeedback = async (queryId: string, isCorrect: boolean) => {
+    if (!datasource) return;
+    try {
+      await post(postNLQueryFeedback(datasource.id, queryId), {
+        is_correct: isCorrect,
+      });
+    } catch (e) {
+      console.warn("[InsightX] Feedback failed:", e);
+    }
+  };
+
+  const handleChangeSource = () => {
+    setDatasource(null);
+    setSchema("");
+    setMessages([]);
+  };
+
+  // ── Render ────────────────────────────────────────────────────────────────
+
+  if (!datasource || !schema) {
+    return (
+      <div className="insight-page">
+        <div className="chat-scroll" ref={scrollRef}>
+          <SourceSelector onSelect={handleSourceSelect} />
+        </div>
+        <div
+          className="composer-wrap"
+          style={{ opacity: 0.4, pointerEvents: "none" }}
+        >
+          <div className="composer">
+            <div className="composer-box">
+              <textarea
+                rows={1}
+                placeholder="Select a data source first…"
+                disabled
+              />
+              <div className="composer-bar">
+                <button className="source-chip" disabled>
+                  <span className="dot-g" /> Select a data source
+                  <Icon name="chevronD" />
+                </button>
+              </div>
+            </div>
+            <p className="composer-hint">
+              InsightX reads your annotated schema &amp; glossary. Always verify
+              figures before reporting.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const empty = messages.length === 0 && !thinking;
 
@@ -175,19 +630,61 @@ function InsightChat() {
         {empty ? (
           <div className="chat-empty fade-up">
             <div className="hi">
-              <div className="spark"><Icon name="sparkle" size={22} /></div>
+              <div className="spark">
+                <Icon name="sparkle" size={22} />
+              </div>
               <div>
-                <h2>{timeGreeting()}, {displayName}</h2>
+                <h2>Ask your data</h2>
+                {indexing && (
+                  <p
+                    style={{
+                      fontSize: 13,
+                      color: "var(--text-faint)",
+                      marginTop: 4,
+                    }}
+                  >
+                    Indexing schema <strong>{schema}</strong>…
+                    <span className="dots">
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                  </p>
+                )}
               </div>
             </div>
             <p className="lead">
-              Ask anything about your connected banking data in plain language.
-              InsightX writes the query, runs it, and explains the result.
+              Query <strong>{datasource.name}</strong> / <code>{schema}</code>{" "}
+              in plain language. InsightX writes the SQL, runs it, and explains
+              the result.
             </p>
             <div className="suggest-grid">
-              {SUGGESTIONS.map((s, i) => (
-                <button className="suggest-card" key={i} onClick={() => send(s.text)}>
-                  <span className="si"><Icon name={s.icon} /></span>
+              {[
+                {
+                  icon: "chart",
+                  text: "Show total deposits by branch this month",
+                },
+                {
+                  icon: "table",
+                  text: "List top 10 customers by loan balance",
+                },
+                {
+                  icon: "coins",
+                  text: "What are the NPL ratios by sector this quarter?",
+                },
+                {
+                  icon: "trend",
+                  text: "Show me monthly transaction volume for the last 6 months",
+                },
+              ].map((s, i) => (
+                <button
+                  className="suggest-card"
+                  key={i}
+                  onClick={() => send(s.text)}
+                >
+                  <span className="si">
+                    <Icon name={s.icon as never} />
+                  </span>
                   {s.text}
                 </button>
               ))}
@@ -196,23 +693,53 @@ function InsightChat() {
         ) : (
           <div className="chat-col">
             {messages.map((m, i) =>
-              m.role === 'user' ? (
+              m.role === "user" ? (
                 <div className="msg-user fade-up" key={i}>
                   <div className="bubble">{m.text}</div>
                 </div>
               ) : (
                 <div className="msg-assistant" key={i}>
-                  <div className="msg-avatar"><Icon name="sparkle" size={17} /></div>
-                  <InsightResult insight={m.insight} onFollowup={send} />
+                  <div className="msg-avatar">
+                    <Icon name="sparkle" size={17} />
+                  </div>
+                  {m.error ? (
+                    <div className="insight-body fade-up">
+                      <div
+                        className="insight-narrative"
+                        style={{
+                          color: "var(--danger)",
+                          background: "var(--danger-soft)",
+                          padding: "12px 16px",
+                          borderRadius: 8,
+                          fontSize: 13,
+                        }}
+                      >
+                        ⚠ {m.error}
+                      </div>
+                    </div>
+                  ) : m.queryResult ? (
+                    <QueryResultCard
+                      result={m.queryResult}
+                      onFeedback={handleFeedback}
+                    />
+                  ) : (
+                    <div className="insight-narrative fade-up">{m.text}</div>
+                  )}
                 </div>
-              )
+              ),
             )}
             {thinking && (
               <div className="msg-assistant fade-in">
-                <div className="msg-avatar"><Icon name="sparkle" size={17} /></div>
+                <div className="msg-avatar">
+                  <Icon name="sparkle" size={17} />
+                </div>
                 <div className="thinking">
-                  Analyzing your data
-                  <span className="dots"><i /><i /><i /></span>
+                  Generating SQL &amp; querying data
+                  <span className="dots">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
                 </div>
               </div>
             )}
@@ -220,6 +747,7 @@ function InsightChat() {
         )}
       </div>
 
+      {/* Composer */}
       <div className="composer-wrap">
         <div className="composer">
           <div className="composer-box">
@@ -229,12 +757,18 @@ function InsightChat() {
               onChange={handleChange}
               onKeyDown={handleKey}
               rows={1}
-              placeholder="Ask about deposits, loans, customers, transactions…"
+              placeholder={`Ask about ${datasource.name} / ${schema}…`}
+              disabled={thinking}
             />
             <div className="composer-bar">
-              <button className="source-chip">
+              {/* Functional source chip */}
+              <button
+                className="source-chip"
+                onClick={handleChangeSource}
+                title="Change data source"
+              >
                 <span className="dot-g" />
-                Core Banking · Oracle
+                {datasource.name} · {schema}
                 <Icon name="chevronD" />
               </button>
               <button
@@ -247,7 +781,8 @@ function InsightChat() {
             </div>
           </div>
           <p className="composer-hint">
-            InsightX reads your annotated schema &amp; glossary. Always verify figures before reporting.
+            InsightX reads your annotated schema &amp; glossary. Always verify
+            figures before reporting.
           </p>
         </div>
       </div>
@@ -255,9 +790,19 @@ function InsightChat() {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Page export
+// ---------------------------------------------------------------------------
+
 export default function InsightPage() {
   return (
-    <Suspense fallback={<div className="insight-page"><div className="chat-scroll" /></div>}>
+    <Suspense
+      fallback={
+        <div className="insight-page">
+          <div className="chat-scroll" />
+        </div>
+      }
+    >
       <InsightChat />
     </Suspense>
   );

@@ -294,3 +294,55 @@ def validate_sql(raw_sql: str, engine: str = "postgresql") -> ValidationResult:
 
     logger.debug("SQL validation passed.  First 120 chars: %s", clean_sql[:120])
     return ValidationResult(is_valid=True, sql=clean_sql)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Oracle schema qualification
+# ─────────────────────────────────────────────────────────────────────────────
+
+def qualify_oracle_tables(
+    sql:         str,
+    schema_name: str,
+    table_names: list[str],
+) -> str:
+    """
+    AST-based safety net: add Oracle schema prefix to unqualified table refs.
+
+    The primary fix is in context_builder (DDL now shows SCHEMA.table) so the
+    LLM generates schema-qualified SQL directly. This function catches any
+    remaining unqualified references the model still produces.
+
+    Lives here (not in service.py) so graph nodes can import it without
+    creating a circular dependency through service.py → graph.py → node → service.py.
+    """
+    if not table_names or not schema_name:
+        return sql
+    try:
+        known_tables = {t.lower() for t in table_names}
+        parsed = sqlglot.parse_one(sql, dialect="oracle")
+        if parsed is None:
+            return sql
+
+        added = False
+        for tbl in parsed.find_all(exp.Table):
+            name = tbl.name
+            if not name or name.lower() not in known_tables:
+                continue
+            if tbl.args.get("db"):
+                continue
+            tbl.set("db", exp.to_identifier(schema_name, quoted=False))
+            added = True
+
+        if not added:
+            return sql
+
+        qualified = parsed.sql(dialect="oracle", pretty=True)
+        if qualified and qualified.strip():
+            logger.warning(
+                "Oracle safety net: added '%s.' prefix.\n  Before: %s\n  After:  %s",
+                schema_name, sql[:120], qualified[:120],
+            )
+            return qualified
+    except Exception as exc:
+        logger.debug("Oracle qualification skipped (%s).", exc)
+    return sql

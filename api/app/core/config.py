@@ -59,7 +59,7 @@ class Settings(BaseSettings):
 
     # --- Keycloak / token introspection ---
     keycloak_url: str = ""
-    keycloak_realm: str = "InsightX"
+    keycloak_realm: str = "InsigthX"
     keycloak_client_id: str = "InsightX"
     keycloak_client_secret: str = ""
     # --- Token Introspection Cache ---
@@ -113,7 +113,7 @@ class Settings(BaseSettings):
     # sqlcoder:7b is the best local SQL model available on Ollama.
     # Benchmarks: Spider 83.7%, WikiSQL 93.1% (defog/sqlcoder-7b-2).
     # Fallback: codellama:13b-instruct
-    ollama_sql_model: str = "sqlcoder:7b"
+    ollama_sql_model: str = "qwen3-coder:30b"
 
     # Model for generating plain-English narrative of query results.
     ollama_narrative_model: str = "llama3.1:8b"

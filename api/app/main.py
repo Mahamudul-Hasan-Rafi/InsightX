@@ -27,11 +27,13 @@ from app.modules.auth.router import router as auth_router
 from app.modules.datasources.router import router as datasources_router
 from app.modules.datasources.schemas import EngineType
 from app.modules.annotations.router import router as annotations_router
-from app.modules.nl_query.router import router as nl_query_router 
+from app.modules.nl_query.router import router as nl_query_router
+from app.modules.chat.router import router as chat_router
 
 # Register all ORM models with Base.metadata (import side-effects)
 import app.db.models.annotation  # noqa: F401 — registers models with Base.metadata
 import app.db.models.nl_query    # noqa: F401  ← M3
+import app.db.models.chat        # noqa: F401  ← M3 chat sessions
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -141,8 +143,8 @@ def create_app() -> FastAPI:
     app.include_router(auth_router, prefix="/api/auth", tags=["Auth"])
     app.include_router(datasources_router, prefix="/api/v1/datasources", tags=["M1 — Data Sources"])
     app.include_router(annotations_router, prefix="/api/v1/annotations", tags=["M2 — Annotations"])
-    app.include_router(nl_query_router, prefix="/api/v1/nl-query", tags=["M3 — NL to SQL"]) 
-
+    app.include_router(nl_query_router, prefix="/api/v1/nl-query", tags=["M3 — NL to SQL"])
+    app.include_router(chat_router,     prefix="/api/v1/chat",     tags=["M3 — Chat Sessions"])
 
     return app
 

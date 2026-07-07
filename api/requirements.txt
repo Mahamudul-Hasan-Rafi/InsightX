@@ -1,44 +1,43 @@
-# =============================================================================
-# InsightX API — Backend Dependencies
-# =============================================================================
-# Install with:  pip install -r requirements.txt
-#
-# PYTHON REQUIREMENT: 3.11+
-#
-# Split into sections so it's clear what each group is for.
-# Pin exact versions so the build is reproducible across environments.
-# =============================================================================
-
-# --- Web Framework ---
-fastapi==0.115.5           # FastAPI: HTTP framework, OpenAPI docs, dependency injection
-uvicorn[standard]==0.32.1  # ASGI server; [standard] adds websockets + uvloop
-
-# --- ORM + Database ---
-sqlalchemy[asyncio]==2.0.50    # SQLAlchemy 2.0 with async support (Mapped, mapped_column)
-asyncpg==0.31.0                # Async PostgreSQL driver (used by SQLAlchemy + direct test)
-aiosqlite==0.22.1              # Async SQLite driver (development-only fallback)
-
-# --- Target Database Drivers (for testing user connections) ---
-pyodbc>=5.0.0                    # MSSQL via ODBC; requires Microsoft ODBC Driver on host OS
-oracledb==4.0.1        # Oracle 12c+ (Thin Mode — no Oracle Client needed)
-
-# --- Security ---
-cryptography==49.0.0           # AES-256-GCM for credential encryption at rest
-
-# --- Configuration ---
-# Pydantic v2 — validation and settings management (replaces Joi)
-pydantic>=2.4.0
-pydantic-settings==2.14.1     # Typed settings from .env files (wraps pydantic v2)
-
-# --- HTTP client (Keycloak token exchange, JWKS fetch) ---
-httpx==0.28.1                  # Async HTTP client used by the auth module
-
-# --- JWT verification ---
-PyJWT[crypto]==2.10.1          # JWT decode + RS256/ES256 signature verification via cryptography
-
-# --- File I/O ---
-aiofiles==25.1.0               # Async file writes for secure cert/wallet/keytab uploads
-python-multipart==0.0.32       # Required by FastAPI for multipart/form-data (file uploads)
-
-sqlglot==30.12.0
+# ── LangChain / LangGraph (M3 NL2SQL agent) ──────────────────────────────────
+langchain-core>=0.3.0
+langchain>=0.3.0
+langchain-community>=0.3.0
+langchain-ollama>=0.3.0
+langgraph>=0.2.28
+# ─────────────────────────────────────────────────────────────────────────────
+aiofiles==25.1.0
+aiosqlite==0.22.1
+annotated-types==0.7.0
+anyio==4.13.0
+asyncpg==0.31.0
+certifi==2026.5.20
+cffi==2.0.0
+click==8.4.1
+colorama==0.4.6
+cryptography==49.0.0
+fastapi==0.115.5
+greenlet==3.5.1
+h11==0.16.0
+httpcore==1.0.9
+httptools==0.8.0
+httpx==0.28.1
+idna==3.18
+oracledb==4.0.1
 psycopg2-binary==2.9.12
+pycparser==3.0
+pydantic==2.13.4
+pydantic-settings==2.14.1
+pydantic_core==2.46.4
+PyJWT==2.10.1
+pyodbc==5.3.0
+python-dotenv==1.2.2
+python-multipart==0.0.32
+PyYAML==6.0.3
+SQLAlchemy==2.0.50
+sqlglot==30.12.0
+starlette==0.41.3
+typing-inspection==0.4.2
+typing_extensions==4.15.0
+uvicorn==0.32.1
+watchfiles==1.2.0
+websockets==16.0

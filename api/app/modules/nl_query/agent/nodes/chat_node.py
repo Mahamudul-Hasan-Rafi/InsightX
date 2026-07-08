@@ -122,6 +122,7 @@ async def _handle_schema_exploration(
         f"\"Show all {tables[0]['table_name']} records from last month\" "
         "or \"Total count by status\"."
     )
+    
     return "\n".join(lines)
 
 

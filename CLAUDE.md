@@ -1,5 +1,7 @@
 # CLAUDE.md
 
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
 AI assistant guide for the InsightX repository. Read this before touching any file.
 
 ## What Is InsightX
@@ -8,7 +10,7 @@ InsightX is a full-stack agentic reporting platform. Users register enterprise d
 browse permission-scoped schema metadata, and later query data in natural language to build
 shareable insights.
 
-Havily comment the generated code for explainability.
+Heavily comment the generated code for explainability.
 
 Only `web/` and `api/` are active today. `infra/`, `job/`, and `mcp/` are placeholders.
 
@@ -62,7 +64,7 @@ MAX_UPLOAD_SIZE_MB=5
 DATABASE_POOL_SIZE=10
 DATABASE_MAX_OVERFLOW=20
 
-# M10 auth — backend routes still use a dev user placeholder today
+# Leave KEYCLOAK_URL empty for dev mode (no Keycloak required — hardcoded dev user is returned)
 KEYCLOAK_URL=
 KEYCLOAK_REALM=InsightX
 KEYCLOAK_CLIENT_ID=InsightX
@@ -73,6 +75,14 @@ REDIRECT_URI=http://localhost:8091/api/auth/callback
 FRONTEND_URL=http://localhost:8091
 
 INTROSPECT_CACHE_TTL_SECONDS=30
+
+# M3 NL-to-SQL — Ollama local LLM (must be running and models pulled before using M3)
+# Pull: ollama pull nomic-embed-text && ollama pull sqlcoder:7b && ollama pull llama3.1:8b
+OLLAMA_BASE_URL=http://10.11.200.99:11434
+OLLAMA_EMBED_MODEL=nomic-embed-text
+OLLAMA_SQL_MODEL=sqlcoder:7b
+OLLAMA_NARRATIVE_MODEL=llama3.1:8b
+OLLAMA_TIMEOUT_SECONDS=120
 ```
 
 ---
@@ -82,10 +92,12 @@ INTROSPECT_CACHE_TTL_SECONDS=30
 ```
 Browser (Next.js :8091)
   └─ /api/* rewritten → FastAPI :8000 (next.config.ts proxy)
-        ├─ /api/auth/*     BFF OAuth (Keycloak PKCE S256 flow, HttpOnly cookies)
-        ├─ /api/v1/*       Feature APIs (datasources, future modules)
-        ├─ Metadata DB (SQLite in dev, PostgreSQL in prod)
-        │    └─ datasources table — configs + AES-256-GCM encrypted creds
+        ├─ /api/auth/*           BFF OAuth (Keycloak PKCE S256 flow, HttpOnly cookies)
+        ├─ /api/v1/datasources   M1 — register + test database connections
+        ├─ /api/v1/annotations   M2 — table/column annotations + FK relationships
+        ├─ /api/v1/nl-query      M3 — NL-to-SQL via local Ollama LLM
+        ├─ /api/v1/chat          M3 — SSE streaming chat sessions
+        ├─ Metadata DB (PostgreSQL — datasources, annotations, query history, conversations)
         └─ Target DBs (runtime connections from user registrations)
               ├─ PostgreSQL via asyncpg
               ├─ Oracle via python-oracledb
@@ -94,11 +106,11 @@ Browser (Next.js :8091)
 
 **Two distinct database concepts — never confuse them:**
 
-|                | Metadata DB                            | Target Datasource              |
-| -------------- | -------------------------------------- | ------------------------------ |
-| Purpose        | Stores registrations + encrypted creds | The user's Oracle / PG / MSSQL |
-| How configured | `DATABASE_URL` env var                 | Runtime user input             |
-| Sensitive?     | No                                     | Yes — encrypted at rest        |
+|                | Metadata DB                                       | Target Datasource              |
+| -------------- | ------------------------------------------------- | ------------------------------ |
+| Purpose        | Stores registrations, annotations, chat history   | The user's Oracle / PG / MSSQL |
+| How configured | `DATABASE_URL` env var                            | Runtime user input             |
+| Sensitive?     | No                                                | Yes — encrypted at rest        |
 
 ---
 
@@ -115,6 +127,8 @@ Browser (Next.js :8091)
 - **HTTP layer** — all API calls go through `web/lib/utils/fetch.utils.ts` (`get`, `post`, `put`, `del`, `patch`). It wraps `authFetch` from `web/lib/utils/auth-fetch.utils.ts`, which adds `credentials: 'include'` (sends HttpOnly auth cookies) and redirects to `/api/auth/login` on 401.
 - **TypeScript types** live in `web/lib/types/interface/features/` (e.g. `datasource.interface.ts`, `auth.interface.ts`). These mirror the backend Pydantic models — keep them in sync when changing schemas.
 - **Engine metadata** (`web/config/engines.ts`) is mirrored in `api/app/config/engines_config.py` — update **both** when adding a new engine.
+
+---
 
 ## Backend (`api/`)
 
@@ -136,6 +150,10 @@ api/app/modules/<module>/
 
 **Credential security:** credentials are encrypted with AES-256-GCM in `credential_encryptor.py` before any DB write, and decrypted only at connection-test time. The format stored in the DB is `iv:tag:ciphertext` (all hex).
 
+**Startup:** `redirect_slashes=False` is set on the FastAPI app — trailing-slash mismatches return 404 instead of 307. Routes that must accept both forms register dual-path decorators (`""` and `"/"`).
+
+---
+
 ## Auth — BFF Authorization Code + PKCE Flow
 
 The backend drives the full OAuth dance so JavaScript never touches raw tokens.
@@ -150,20 +168,15 @@ The backend drives the full OAuth dance so JavaScript never touches raw tokens.
 | POST   | `/refresh`  | Rotate access_token using refresh_token cookie                        |
 | GET    | `/logout`   | Revoke Keycloak session, clear all auth cookies, redirect to `/login` |
 
-**Key files:**
-
-- `api/app/modules/auth/router.py` — all five endpoints, PKCE generation, cookie management
-- `api/app/core/security.py` — `get_current_user` dependency (JWKS cache, RS256/ES256 verification via PyJWT)
-- `api/app/core/guards.py` — `require_role(role)` factory
-- `api/app/core/config.py` — `redirect_uri`, `frontend_url`, `cookie_secure`, `cookie_samesite`
-- `web/app/component/AuthProvider.tsx` — calls `/api/auth/me` on mount; redirects to `/api/auth/login` on 401
-- `web/lib/utils/auth-fetch.utils.ts` — adds `credentials: 'include'`; on 401 redirects to `getAuthLogin`
+Key files: `api/app/modules/auth/router.py`, `api/app/core/security.py`, `api/app/core/guards.py`, `api/app/core/config.py`, `web/app/component/AuthProvider.tsx`, `web/lib/utils/auth-fetch.utils.ts`.
 
 **Dev mode:** set `KEYCLOAK_URL=` (empty) — `/login` skips Keycloak and sets a placeholder cookie; `/me` returns a hardcoded dev identity; `require_role` passes all requests through.
 
-**Cookie path scoping:** `oauth_state` and `pkce_verifier` are scoped to `path="/api/auth"` so they are not sent with every API request — only to the `/api/auth/callback` endpoint where they are needed.
+**Cookie path scoping:** `oauth_state` and `pkce_verifier` are scoped to `path="/api/auth"` so they are not sent with every API request — only to `/api/auth/callback` where they are needed.
 
 **Keycloak registration requirement:** `REDIRECT_URI` must be added to the Keycloak client's valid Redirect URIs. Default dev value: `http://localhost:8091/api/auth/callback`.
+
+---
 
 ## Module 1 — Datasource Onboarding (complete)
 
@@ -178,11 +191,68 @@ Six REST endpoints under `/api/v1/datasources`:
 | POST   | `/{id}/test`   | Re-test a saved datasource (decrypts creds at runtime)    |
 | GET    | `/{id}/schema` | Discover accessible schema objects                        |
 
-The frontend is a single consolidated page at `web/app/datasource/page.tsx`. It uses SWR for data fetching and includes the credential modal, schema browser, and pagination inline.
+The frontend is a single consolidated page at `web/app/datasource/page.tsx` using SWR.
 
-FastAPI is started with `redirect_slashes=False` (set in `main.py`) so trailing-slash mismatches return 404 instead of a 307 redirect. Endpoints that must respond to both forms register dual-path decorators (`""` and `"/"`) — the datasource collection routes do this so `/api/v1/datasources` and `/api/v1/datasources/` both work without a redirect round-trip.
+---
 
-## Adding a New Module (M2+)
+## Module 2 — Annotations (complete)
+
+Five REST endpoints under `/api/v1/annotations`:
+
+| Method | Path                                       | Purpose                                              |
+| ------ | ------------------------------------------ | ---------------------------------------------------- |
+| GET    | `/{ds_id}/{schema}/{table}`                | Get table + column annotations                       |
+| PUT    | `/{ds_id}/{schema}/{table}`                | Save annotations (triggers background M3 re-embed)   |
+| GET    | `/{ds_id}/{schema}/relationships`          | List FK relationships for a schema                   |
+| POST   | `/{ds_id}/{schema}/relationships`          | Create a relationship                                |
+| DELETE | `/{ds_id}/{schema}/relationships/{rel_id}` | Delete a relationship                                |
+
+**Route order matters:** `/relationships` routes are registered before `/{table_name}` routes in the router to prevent FastAPI matching the literal string "relationships" as a table name.
+
+**Auto-reindex:** `PUT` on a table annotation fires a `BackgroundTask` after the 200 response that re-embeds only that table into the M3 pgvector index. It uses `AsyncSessionLocal()` directly because the request DB session closes before background tasks execute.
+
+---
+
+## Module 3 — NL-to-SQL + Chat (complete)
+
+### NL-to-SQL  (`/api/v1/nl-query`)
+
+| Method | Path                      | Purpose                                                  |
+| ------ | ------------------------- | -------------------------------------------------------- |
+| POST   | `/{ds_id}/query`          | Combined generate + execute (main flow)                  |
+| POST   | `/{ds_id}/generate`       | Generate SQL preview only (no execution)                 |
+| POST   | `/{ds_id}/execute`        | Execute a previously-generated (optionally edited) SQL   |
+| POST   | `/{ds_id}/index`          | Build pgvector embeddings + Apache AGE graph for schema  |
+| GET    | `/{ds_id}/history`        | List recent NL queries                                   |
+| POST   | `/{ds_id}/feedback/{qid}` | Record thumbs-up/down on a result                        |
+| GET    | `/health`                 | Check Ollama connectivity and model availability         |
+
+**Pipeline:** question → pgvector semantic table selection (M2 annotations) → Ollama LLM SQL generation → sqlglot validation → target DB execution → Ollama narrative.
+
+**Prerequisite:** run `POST /{ds_id}/index` at least once per schema before using `/query`. Re-run after bulk annotation changes (single-table saves auto-reindex via M2 background task).
+
+**Ollama models required** (pull before using M3):
+```bash
+ollama pull nomic-embed-text   # embeddings
+ollama pull sqlcoder:7b        # SQL generation
+ollama pull llama3.1:8b        # narrative generation
+```
+
+### Chat Sessions  (`/api/v1/chat`)
+
+| Method | Path                          | Purpose                                   |
+| ------ | ----------------------------- | ----------------------------------------- |
+| POST   | `/conversations`              | Create a new chat session                 |
+| GET    | `/conversations`              | List the caller's conversations           |
+| GET    | `/conversations/{id}`         | Fetch conversation + all messages         |
+| DELETE | `/conversations/{id}`         | Delete a conversation                     |
+| POST   | `/conversations/{id}/messages`| Send a message — **SSE stream response**  |
+
+The message endpoint uses `StreamingResponse` with `media_type="text/event-stream"`. The frontend reads with `fetch()` + `ReadableStream` (not `EventSource`) because a JSON body is required. Include `X-Accel-Buffering: no` when behind Nginx to prevent response buffering.
+
+---
+
+## Adding a New Module (M4+)
 
 1. Create `api/app/modules/<name>/` with `router.py`, `schemas.py`, `service.py`.
 2. Register the router in `api/app/main.py`.

@@ -59,7 +59,7 @@ class Settings(BaseSettings):
 
     # --- Keycloak / token introspection ---
     keycloak_url: str = ""
-    keycloak_realm: str = "InsigthX"
+    keycloak_realm: str = "InsightX"
     keycloak_client_id: str = "InsightX"
     keycloak_client_secret: str = ""
     # --- Token Introspection Cache ---

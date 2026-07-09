@@ -1,7 +1,7 @@
 trigger:
   branches:
     include:
-      - main
+      - release/*
 
 stages:
   - stage: Deploy
@@ -23,7 +23,7 @@ stages:
 
               ssh era@10.11.200.99 bash <<'EOF'
               set -euo pipefail
-              cd /home/era/insightX/InsightX
+              cd /home/era/insightX/AI_Reporting/InsightX
 
               hostname
               pwd

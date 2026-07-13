@@ -2,7 +2,7 @@
 
 import { Provider } from "react-redux";
 import { store } from "@/lib/redux/store";
-import AuthProvider from "./component/AuthProvider";
+import AuthProvider from "./component/auth/AuthProvider";
 import { ToastContainer } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
 

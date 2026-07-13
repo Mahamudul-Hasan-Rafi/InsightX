@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import Icon from './Icon';
+import Icon from '@/app/component/common/Icon';
 
 const PAGE_META: Record<string, { title: string; crumb: string }> = {
   insight:    { title: 'Insight',     crumb: 'Ask your data' },

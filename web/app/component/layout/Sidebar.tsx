@@ -2,8 +2,8 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import Icon from './Icon';
-import { useAuth } from './AuthProvider';
+import Icon from '@/app/component/common/Icon';
+import { useAuth } from '@/app/component/auth/AuthProvider';
 import { NAV, HISTORY } from '@/lib/dummy-data';
 
 interface SidebarProps {

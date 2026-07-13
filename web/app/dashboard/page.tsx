@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import Icon from '@/app/component/Icon';
+import Icon from '@/app/component/common/Icon';
 
 export default function DashboardPage() {
   return (

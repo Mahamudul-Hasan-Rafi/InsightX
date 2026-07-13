@@ -3,8 +3,8 @@
 import { useState, useEffect } from 'react';
 import useSWR from 'swr';
 import useSWRMutation from 'swr/mutation';
-import Icon from '@/app/component/Icon';
-import DBLogo from '@/app/component/DBLogo';
+import Icon from '@/app/component/common/Icon';
+import DBLogo from '@/app/component/datasource/DBLogo';
 import { DB_TYPES } from '@/lib/dummy-data';
 import type { DbType } from '@/lib/types';
 import {

@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import Icon from './Icon';
+import Icon from '@/app/component/common/Icon';
 
 interface SqlBlockProps {
   sql: string;

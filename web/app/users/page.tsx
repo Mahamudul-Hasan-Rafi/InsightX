@@ -1,4 +1,4 @@
-import Icon from '@/app/component/Icon';
+import Icon from '@/app/component/common/Icon';
 
 export default function UsersPage() {
   return (

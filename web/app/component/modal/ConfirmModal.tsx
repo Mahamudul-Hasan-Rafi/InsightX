@@ -2,7 +2,7 @@
 
 import { useState, useEffect, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import Icon from '@/app/component/Icon';
+import Icon from '@/app/component/common/Icon';
 
 interface ConfirmModalProps {
   title: string;

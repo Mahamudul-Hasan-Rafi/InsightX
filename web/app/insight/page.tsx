@@ -22,10 +22,10 @@
 
 import { useState, useEffect, useRef, Suspense, useCallback } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
-import Icon from "@/app/component/Icon";
-import BarChart from "@/app/component/BarChart";
-import LineChart from "@/app/component/LineChart";
-import SqlBlock from "@/app/component/SqlBlock";
+import Icon from "@/app/component/common/Icon";
+import BarChart from "@/app/component/insight/BarChart";
+import LineChart from "@/app/component/insight/LineChart";
+import SqlBlock from "@/app/component/insight/SqlBlock";
 import { get, post } from "@/lib/utils/fetch.utils";
 import {
   getDatasources,

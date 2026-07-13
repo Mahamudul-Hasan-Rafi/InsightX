@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 import "./design.css";
 import Providers from "./providers";
-import AppShell from "./component/AppShell";
+import AppShell from "./component/layout/AppShell";
 
 export const metadata: Metadata = {
   title: "InsightX — Bank Intelligence",

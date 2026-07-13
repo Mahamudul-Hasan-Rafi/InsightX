@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import Sidebar from './Sidebar';
 import Topbar from './Topbar';
-import { SettingsModal, NotificationsDrawer, ProfileDrawer } from './Modals';
+import { SettingsModal, NotificationsDrawer, ProfileDrawer } from '@/app/component/modal/Modals';
 
 type ModalType = 'settings' | 'notifications' | 'profile' | null;
 

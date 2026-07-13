@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import Icon from '@/app/component/Icon';
+import Icon from '@/app/component/common/Icon';
 import { API_KEYS, API_ENDPOINTS } from '@/lib/dummy-data';
 
 export default function DevelopersPage() {

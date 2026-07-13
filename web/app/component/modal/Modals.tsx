@@ -1,9 +1,9 @@
 'use client';
 
 import { useState } from 'react';
-import Icon from './Icon';
+import Icon from '@/app/component/common/Icon';
 import { MODELS, NOTIFICATIONS } from '@/lib/dummy-data';
-import { useAuth } from './AuthProvider';
+import { useAuth } from '@/app/component/auth/AuthProvider';
 
 function initials(name?: string, email?: string): string {
   const source = (name ?? email ?? '?').trim();

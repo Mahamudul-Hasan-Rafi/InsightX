@@ -36,7 +36,7 @@ _PKCE_COOKIE    = "pkce_verifier"
 _ACCESS_COOKIE  = "access_token"
 _ID_COOKIE      = "id_token"
 _REFRESH_COOKIE = "refresh_token"
-_STATE_TTL      = 300   # state + PKCE cookies live 5 min — long enough for a login
+_STATE_TTL      = 900   # state + PKCE cookies live 15 min — covers slow logins, 2FA, etc.
 
 
 # ---------------------------------------------------------------------------
@@ -68,7 +68,7 @@ def _set_token_cookies(response: Response, tokens: dict) -> None:
     response.set_cookie(
         _ACCESS_COOKIE,
         tokens["access_token"],
-        max_age=tokens.get("expires_in", 300),
+        max_age=tokens.get("expires_in", 30),
         **_auth_cookie_kwargs(),
     )
     if "id_token" in tokens:

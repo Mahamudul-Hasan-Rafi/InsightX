@@ -40,6 +40,7 @@ class MessageResponse(BaseModel):
     exec_ms:       Optional[int]          = None
     tables_used:   Optional[list[str]]    = None
     error_message: Optional[str]          = None
+    visualization: Optional[dict[str, Any]] = None   # envelope per VISUALIZATION_SPEC.md
     created_at:    str
 
     @classmethod
@@ -62,6 +63,7 @@ class MessageResponse(BaseModel):
             exec_ms=msg.exec_ms,
             tables_used=msg.tables_used,
             error_message=msg.error_message,
+            visualization=msg.visualization,
             created_at=msg.created_at.isoformat(),
         )
 

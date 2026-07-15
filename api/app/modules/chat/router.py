@@ -1,33 +1,25 @@
 """
 api/app/modules/chat/router.py
 ───────────────────────────────
-FastAPI router for the SSE chat API.
+FastAPI router for chat conversation CRUD (plain REST).
 
 Endpoints
 ─────────
-  POST /conversations                         Create a new chat session
-  GET  /conversations                         List the caller's conversations
-  GET  /conversations/{id}                    Fetch conversation + all messages
-  DELETE /conversations/{id}                  Delete a conversation
-  POST /conversations/{id}/messages           Send a message — SSE stream response
+  POST   /conversations             Create a new chat session
+  GET    /conversations             List the caller's conversations
+  GET    /conversations/{id}        Fetch conversation + all messages
+  DELETE /conversations/{id}        Delete a conversation
 
-Why POST for SSE?
-  EventSource (browser) only supports GET with no custom body.  We need to
-  pass a JSON body (question, schema_name) so we use regular fetch() on the
-  frontend with a ReadableStream reader instead of EventSource.  The server
-  uses FastAPI's StreamingResponse with media_type="text/event-stream".
-
-X-Accel-Buffering: no
-  Tells Nginx (and proxies) not to buffer the response so events reach the
-  browser immediately rather than in one flush at the end.
+Sending a message is NOT here — it moved to Socket.IO
+(api/app/modules/chat/socket_handlers.py, "send_message" event) for realtime
+delivery with automatic long-polling → WebSocket upgrade. These simple,
+one-shot CRUD operations gain nothing from a persistent socket connection,
+so they stay plain REST.
 """
 
 from __future__ import annotations
 
-import uuid
-
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import get_current_user
@@ -37,7 +29,7 @@ from app.modules.chat.schemas import (
     ConversationDetail,
     ConversationSummary,
     CreateConversationRequest,
-    SendMessageRequest,
+    MessageResponse,
 )
 
 router = APIRouter()
@@ -81,9 +73,34 @@ async def list_conversations(
 @router.get("/conversations/{conversation_id}")
 async def get_conversation(
     conversation_id: str,
+    limit:           int | None = Query(
+        None, ge=1, le=50,
+        description=(
+            "If set, only return the most recent N messages instead of the "
+            "full thread. Used by the frontend's reconnect-reconciliation "
+            "fetch, which only needs to check whether one stranded turn "
+            "resolved, not replay the whole conversation."
+        ),
+    ),
     current_user:    dict         = Depends(get_current_user),
     db:              AsyncSession = Depends(get_db),
 ):
+    if limit is not None:
+        result = await service.get_conversation_tail(
+            conversation_id=conversation_id,
+            tenant_id=current_user["tenant_id"],
+            limit=limit,
+            db=db,
+        )
+        if not result:
+            raise HTTPException(status_code=404, detail="Conversation not found.")
+        conv, recent_messages = result
+        base = ConversationSummary.from_orm(conv)
+        return ConversationDetail(
+            **base.model_dump(),
+            messages=[MessageResponse.from_orm(m) for m in recent_messages],
+        )
+
     conv = await service.get_conversation_with_messages(
         conversation_id=conversation_id,
         tenant_id=current_user["tenant_id"],
@@ -108,47 +125,3 @@ async def delete_conversation(
     if not deleted:
         raise HTTPException(status_code=404, detail="Conversation not found.")
     await db.commit()
-
-
-# ── SSE message stream ────────────────────────────────────────────────────────
-
-@router.post("/conversations/{conversation_id}/messages")
-async def send_message(
-    conversation_id: str,
-    req:             SendMessageRequest,
-    current_user:    dict         = Depends(get_current_user),
-    db:              AsyncSession = Depends(get_db),
-):
-    """
-    Send a user message and stream the pipeline response as Server-Sent Events.
-
-    The route handler looks up the conversation synchronously (using the
-    request-scoped db session) to validate ownership, then delegates streaming
-    to service.stream_message() which opens its own long-lived session.
-    """
-    from app.db.models.chat import Conversation
-
-    try:
-        conv = await db.get(Conversation, uuid.UUID(conversation_id))
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid conversation ID.")
-
-    if not conv or conv.tenant_id != current_user["tenant_id"]:
-        raise HTTPException(status_code=404, detail="Conversation not found.")
-
-    return StreamingResponse(
-        service.stream_message(
-            conversation_id=conversation_id,
-            question=req.question,
-            datasource_id=str(conv.datasource_id),
-            schema_name=conv.schema_name,
-            tenant_id=current_user["tenant_id"],
-            user_id=current_user["id"],
-        ),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control":      "no-cache",
-            "X-Accel-Buffering":  "no",      # disable Nginx buffering
-            "Connection":         "keep-alive",
-        },
-    )

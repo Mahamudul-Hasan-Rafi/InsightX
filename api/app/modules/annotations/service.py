@@ -5,13 +5,19 @@
 # All DB writes use db.flush(), never db.commit().
 # Every query filters by tenant_id for isolation.
 
+import json
 import logging
 import uuid
+from typing import Any, AsyncGenerator
 
+from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_ollama import ChatOllama
 from sqlalchemy import delete as sa_delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.db.models.annotation import ColumnAnnotation, TableAnnotation, TableRelationship
+from app.db.session import AsyncSessionLocal
 from app.modules.annotations.schemas import (
     ColumnAnnotationItem,
     RelationshipCreatePayload,
@@ -131,6 +137,251 @@ async def put_table_annotations(
     return await get_table_annotations(
         datasource_id, schema_name, table_name, tenant_id, db
     )
+
+
+_ANNOTATION_SYSTEM_PROMPT = """\
+You are a senior data engineer writing precise documentation for a database \
+schema that feeds an AI-powered natural-language-to-SQL system.
+
+CRITICAL RULE — avoid collisions with other tables:
+The "Other tables already documented in this schema" section below lists \
+tables that already have descriptions. If this table's purpose could be \
+confused with any of them (similar name, overlapping subject matter), your \
+description MUST explicitly state what makes THIS table different and when \
+to use it instead of the similar one. A vague or generic description that \
+could equally apply to more than one table is a failure: the downstream \
+system uses these exact descriptions to pick the RIGHT table for a user's \
+question, and ambiguous wording makes it pick the wrong one.
+
+Write descriptions that are:
+  - Specific about what real-world entity or event this table/column represents.
+  - Explicit about scale or frequency where it disambiguates (e.g. "one row \
+per customer" vs. "a log of every API call, much higher volume than X").
+  - Free of restating the column list in the table description (columns are \
+documented separately).
+  - Concise: 1-3 sentences for the table, 1 short sentence per column.
+
+Respond with ONLY valid JSON, no markdown fences, no prose outside the JSON, \
+in exactly this shape:
+{"table_description": "...", "columns": {"column_name": "description", ...}}
+"""
+
+
+def _build_annotation_prompt(
+    table_name:        str,
+    schema_name:       str,
+    columns_needed:    list[dict],
+    other_tables:      list[dict],
+    existing_table_desc: str | None,
+) -> str:
+    other_block = (
+        "\n".join(f'- {t["table_name"]}: {t["description"]}' for t in other_tables)
+        if other_tables else "(none documented yet)"
+    )
+
+    col_lines = []
+    for col in columns_needed:
+        flags = []
+        if col.get("is_primary_key"):
+            flags.append("primary key")
+        if col.get("is_foreign_key"):
+            fk = f'{col.get("fk_table")}.{col.get("fk_column")}' if col.get("fk_table") else "another table"
+            flags.append(f"foreign key -> {fk}")
+        flag_str = f" ({', '.join(flags)})" if flags else ""
+        col_lines.append(f'- {col["name"]}: {col["type"]}{flag_str}')
+    col_block = "\n".join(col_lines) if col_lines else "(none — table description only)"
+
+    existing_block = (
+        f"\nExisting draft description to refine (keep if already good): {existing_table_desc}\n"
+        if existing_table_desc else ""
+    )
+
+    return (
+        f"Table: {table_name}\n"
+        f"Schema: {schema_name}\n\n"
+        f"Other tables already documented in this schema (avoid collisions with these):\n"
+        f"{other_block}\n"
+        f"{existing_block}\n"
+        f"Columns needing descriptions:\n"
+        f"{col_block}\n"
+    )
+
+
+async def generate_annotations(
+    datasource_id: str,
+    schema_name:   str,
+    table_name:    str,
+    tenant_id:     str,
+    overwrite:     bool,
+    column_name:   str | None = None,
+) -> AsyncGenerator[tuple[str, dict], None]:
+    """
+    AI-generates a table description + per-column annotations via a bigger,
+    general-purpose Ollama model (settings.ollama_annotation_model — not the
+    SQL-specialised model), explicitly steered to avoid wording that could be
+    confused with OTHER tables already documented in the same schema (the
+    exact ambiguity that caused table_selector to pick the wrong table in
+    past runs — see nl_query's fetch_few_shot_examples/table_selector work).
+
+    Columns that already have a manual annotation are skipped unless
+    overwrite=True. Persists via put_table_annotations() (the same function
+    the manual "Save annotations" PUT endpoint uses) so there is exactly one
+    write path, then re-embeds the table for M3 exactly like a manual save does.
+
+    column_name: scopes generation to exactly this one column (the per-row
+    "regenerate" icon in the UI) instead of every empty column on the table.
+    Always regenerates it regardless of `overwrite` — clicking a specific
+    column's icon IS the overwrite signal — and never touches the table
+    description or any other column's text.
+
+    Yields (event_name, data) tuples — transport-agnostic, same pattern as
+    chat's run_message_pipeline() — the router formats these as SSE.
+      ("table_description", {"description": str})
+      ("column",            {"column_name": str, "annotation": str})
+      ("skipped",           {"column_name": str})
+      ("done",              {"generated_count": int, "skipped_count": int})
+      ("error",             {"message": str})
+    """
+    from app.modules.datasources.service import get_table_columns
+    from app.modules.nl_query.context_builder import index_single_table
+
+    async with AsyncSessionLocal() as db:
+        try:
+            cols_result = await get_table_columns(
+                datasource_id=datasource_id,
+                schema_name=schema_name,
+                table_name=table_name,
+                tenant_id=tenant_id,
+                db=db,
+            )
+            column_meta: list[dict] = cols_result["columns"]
+
+            existing = await get_table_annotations(
+                datasource_id=datasource_id,
+                schema_name=schema_name,
+                table_name=table_name,
+                tenant_id=tenant_id,
+                db=db,
+            )
+            existing_col_text = {
+                c["column_name"]: (c["annotation"] or "").strip()
+                for c in existing["column_annotations"]
+            }
+            existing_table_desc = (existing["description"] or "").strip()
+
+            ds_uuid = _parse_uuid(datasource_id)
+            other_result = await db.execute(
+                select(TableAnnotation.table_name, TableAnnotation.description).where(
+                    TableAnnotation.datasource_id == ds_uuid,
+                    TableAnnotation.schema_name   == schema_name,
+                    TableAnnotation.tenant_id     == tenant_id,
+                    TableAnnotation.table_name    != table_name,
+                    TableAnnotation.description.is_not(None),
+                )
+            )
+            other_tables = [
+                {"table_name": r[0], "description": r[1]}
+                for r in other_result.all() if r[1] and r[1].strip()
+            ]
+
+            # ── Decide what actually needs generation ──────────────────────────
+            final_col_text: dict[str, str] = dict(existing_col_text)
+            generated_count = 0
+            skipped_count = 0
+
+            if column_name is not None:
+                need_table_desc = False
+                target = next((c for c in column_meta if c["name"] == column_name), None)
+                if target is None:
+                    yield ("error", {"message": f"Column '{column_name}' not found on this table."})
+                    return
+                columns_needed = [target]
+            else:
+                need_table_desc = overwrite or not existing_table_desc
+                columns_needed = []
+                for col in column_meta:
+                    name = col["name"]
+                    if existing_col_text.get(name) and not overwrite:
+                        skipped_count += 1
+                        yield ("skipped", {"column_name": name})
+                    else:
+                        columns_needed.append(col)
+
+            if not need_table_desc and not columns_needed:
+                yield ("done", {"generated_count": 0, "skipped_count": skipped_count})
+                return
+
+            # ── Call the LLM once for everything that needs generating ─────────
+            prompt = _build_annotation_prompt(
+                table_name=table_name,
+                schema_name=schema_name,
+                columns_needed=columns_needed,
+                other_tables=other_tables,
+                existing_table_desc=existing_table_desc if not need_table_desc else None,
+            )
+
+            llm = ChatOllama(
+                model=settings.ollama_annotation_model,
+                base_url=settings.ollama_base_url,
+                temperature=0.3,
+                format="json",
+            )
+            response = await llm.ainvoke([
+                SystemMessage(content=_ANNOTATION_SYSTEM_PROMPT),
+                HumanMessage(content=prompt),
+            ])
+            parsed: dict[str, Any] = json.loads(response.content.strip())
+
+            final_table_desc = existing_table_desc
+            if need_table_desc:
+                final_table_desc = str(parsed.get("table_description", "")).strip() or existing_table_desc
+                yield ("table_description", {"description": final_table_desc})
+                generated_count += 1
+
+            generated_cols: dict[str, str] = parsed.get("columns") or {}
+            for col in columns_needed:
+                name = col["name"]
+                text = str(generated_cols.get(name, "")).strip()
+                if text:
+                    final_col_text[name] = text
+                    generated_count += 1
+                    yield ("column", {"column_name": name, "annotation": text})
+                else:
+                    logger.warning("Annotation model returned nothing for column %s.%s", table_name, name)
+
+            # ── Persist via the SAME upsert path manual saves use ───────────────
+            await put_table_annotations(
+                datasource_id=datasource_id,
+                schema_name=schema_name,
+                table_name=table_name,
+                tenant_id=tenant_id,
+                payload=TableAnnotationPutPayload(
+                    description=final_table_desc or None,
+                    annotations=[
+                        ColumnAnnotationItem(column_name=c["name"], annotation=final_col_text.get(c["name"]))
+                        for c in column_meta
+                    ],
+                ),
+                db=db,
+            )
+
+            # Re-embed, matching what the manual-save background task does.
+            try:
+                if await index_single_table(
+                    datasource_id=datasource_id, schema_name=schema_name,
+                    table_name=table_name, tenant_id=tenant_id, db=db,
+                ):
+                    logger.info("Re-indexed %s.%s after AI annotation generation.", schema_name, table_name)
+            except Exception as exc:
+                logger.warning("Re-index after AI generation failed (non-fatal): %s", exc)
+
+            await db.commit()
+            yield ("done", {"generated_count": generated_count, "skipped_count": skipped_count})
+
+        except Exception as exc:
+            await db.rollback()
+            logger.exception("AI annotation generation failed for %s.%s", schema_name, table_name)
+            yield ("error", {"message": str(exc)})
 
 
 async def get_schema_relationships(

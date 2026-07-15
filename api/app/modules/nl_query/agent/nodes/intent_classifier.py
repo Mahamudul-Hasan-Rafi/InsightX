@@ -35,6 +35,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_ollama import ChatOllama
 
 from app.core.config import settings
+from app.modules.nl_query import context_builder
 from app.modules.nl_query.agent.state import NLQueryState
 
 logger = logging.getLogger(__name__)
@@ -151,6 +152,18 @@ async def intent_classifier_node(
     """
     question = state["question"]
 
+    # Short, pronoun-heavy follow-ups ("what about last year", "break that
+    # down by branch") can be misread as ambiguous/conversational if classified
+    # in isolation. Recent conversation turns (empty on the first turn, or for
+    # the stateless one-shot /nl-query/{id}/query endpoint) give the model the
+    # context to recognize them as continuations of a data question instead.
+    history = context_builder.format_conversation_history(state.get("messages") or [])
+    user_content = (
+        f"Conversation so far:\n{history}\n\nQuestion: {question}"
+        if history
+        else f"Question: {question}"
+    )
+
     try:
         llm = ChatOllama(
             model=settings.ollama_narrative_model,
@@ -161,7 +174,7 @@ async def intent_classifier_node(
 
         response = await llm.ainvoke([
             SystemMessage(content=_SYSTEM_PROMPT),
-            HumanMessage(content=f"Question: {question}"),
+            HumanMessage(content=user_content),
         ])
 
         raw = response.content.strip()

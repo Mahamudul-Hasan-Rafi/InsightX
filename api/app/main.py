@@ -13,8 +13,11 @@
 #   module level. This makes testing cleaner (call create_app() with mock
 #   config) and keeps all startup logic explicit in one place.
 
+import asyncio
+import logging
 from contextlib import asynccontextmanager
 
+import socketio
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
@@ -23,17 +26,64 @@ from app.db.session import engine
 from app.db.base import Base
 from app.core.config import settings
 from app.core.engines_config import ENGINES
+from app.core.keycloak_roles import sync_keycloak_roles
 from app.modules.auth.router import router as auth_router
 from app.modules.datasources.router import router as datasources_router
 from app.modules.datasources.schemas import EngineType
 from app.modules.annotations.router import router as annotations_router
 from app.modules.nl_query.router import router as nl_query_router
 from app.modules.chat.router import router as chat_router
+from app.modules.chat.socket_handlers import register_handlers as register_chat_socket_handlers
 
 # Register all ORM models with Base.metadata (import side-effects)
 import app.db.models.annotation  # noqa: F401 — registers models with Base.metadata
 import app.db.models.nl_query    # noqa: F401  ← M3
 import app.db.models.chat        # noqa: F401  ← M3 chat sessions
+
+logger = logging.getLogger(__name__)
+
+
+async def _startup_keycloak_role_sync() -> None:
+    """
+    Fired as a background task (not awaited by lifespan) so a slow or
+    unreachable Keycloak never delays app startup. Errors are logged, never
+    raised — sync_keycloak_roles() itself already treats "not configured"
+    (dev mode, no admin credentials) as a normal skip rather than a failure.
+    """
+    if not settings.keycloak_role_sync_enabled:
+        return
+    try:
+        result = await sync_keycloak_roles(apply=True)
+        if result.skipped_reason:
+            logger.info("Keycloak role sync skipped: %s", result.skipped_reason)
+        else:
+            logger.info(
+                "Keycloak role sync: %d role(s) wanted, %d already existed, %d created%s%s",
+                result.wanted, result.already_existed, len(result.created),
+                f" — collisions: {list(result.collisions)}" if result.collisions else "",
+                f" — failed to introspect: {result.failures}" if result.failures else "",
+            )
+    except Exception:
+        logger.exception("Keycloak role sync failed — continuing startup without it")
+
+
+def _build_cors_origins() -> list[str]:
+    """
+    Origins allowed to send credentialed (cookie-carrying) requests.
+
+    Shared by FastAPI's CORSMiddleware and the Socket.IO server so the two
+    CORS configs can never drift apart — driven by FRONTEND_URL in .env so no
+    code change is needed when the deployment address changes. Localhost
+    variants are always included for local development regardless of the
+    configured FRONTEND_URL.
+    """
+    return list({
+        settings.frontend_url,          # e.g. http://10.11.200.109:3000
+        "http://localhost:3000",        # Next.js dev (Next.js's own default port)
+        "http://localhost:5500",        # Next.js dev (default port)
+        "http://localhost:8091",        # Next.js dev (project-specific port)
+    } - {""})                           # drop any empty string from unset vars
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -67,6 +117,9 @@ async def lifespan(app: FastAPI):
         "ALTER TABLE datasources ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT TRUE",
         # M2 additions
         "ALTER TABLE table_relationships ADD COLUMN is_discovered BOOLEAN NOT NULL DEFAULT FALSE",
+        # M3 additions
+        "ALTER TABLE chat_messages ADD COLUMN narrative_summary TEXT",
+        "ALTER TABLE chat_messages ADD COLUMN visualization JSONB",
     ]
     for stmt in _new_columns:
         try:
@@ -87,6 +140,11 @@ async def lifespan(app: FastAPI):
                 await conn.execute(text(stmt))
         except Exception:
             pass  # Extension already exists or insufficient privilege — non-fatal
+
+    # Fire-and-forget: ensures Keycloak has feat:/table: read roles for every
+    # currently registered datasource. Runs concurrently with the rest of
+    # startup rather than being awaited here — see docstring above.
+    asyncio.create_task(_startup_keycloak_role_sync())
 
     yield
     # --- Shutdown ---
@@ -114,19 +172,12 @@ def create_app() -> FastAPI:
 
     # -------------------------------------------------------------------------
     # CORS — origins that may send credentialed requests (cookies) to the API.
-    # Driven by FRONTEND_URL in .env so no code change is needed when the
-    # deployment address changes. Localhost variants are always included for
-    # local development regardless of the configured FRONTEND_URL.
+    # Shared with the Socket.IO server below (_build_cors_origins()) so the
+    # two CORS configs can never drift apart.
     # -------------------------------------------------------------------------
-    _cors_origins = list({
-        settings.frontend_url,          # e.g. http://10.11.200.109:3000
-        "http://localhost:5500",        # Next.js dev (default port)
-        "http://localhost:8091",        # Next.js dev (project-specific port)
-    } - {""})                           # drop any empty string from unset vars
-
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=_cors_origins,
+        allow_origins=_build_cors_origins(),
         allow_credentials=True,   # Required: HttpOnly auth cookies must travel cross-origin
         allow_methods=["*"],
         allow_headers=["*"],
@@ -149,5 +200,24 @@ def create_app() -> FastAPI:
     return app
 
 
+# -------------------------------------------------------------------------
+# Socket.IO — realtime chat messaging. The client (web/lib/utils/socket.utils.ts)
+# tries WebSocket first and falls back to HTTP long-polling only if the
+# WebSocket upgrade can't be established; the server accepts either transport
+# by default, so no transport restriction is needed here. Wrapped AROUND the
+# FastAPI app rather than mounted as a Starlette sub-application, so
+# `uvicorn app.main:app` (used in .vscode/launch.json and everywhere else)
+# keeps working with no changes — `app` still refers to a single ASGI
+# callable, just one that dispatches Socket.IO's own paths to `sio` and
+# everything else through to FastAPI.
+# -------------------------------------------------------------------------
+sio = socketio.AsyncServer(
+    async_mode="asgi",
+    cors_allowed_origins=_build_cors_origins(),
+)
+register_chat_socket_handlers(sio)
+
+fastapi_app = create_app()
+
 # Module-level app instance — uvicorn points at `app.main:app`
-app = create_app()
+app = socketio.ASGIApp(sio, other_asgi_app=fastapi_app)

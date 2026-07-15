@@ -479,14 +479,27 @@ async def _oracle_connect(
 
 def _transpile_to_oracle(sql: str) -> str:
     """
-    Transpile SQL from PostgreSQL dialect to Oracle dialect using sqlglot.
+    Re-parse and re-render SQL as Oracle dialect using sqlglot.
 
-    Common conversions:
-      LIMIT N          → FETCH FIRST N ROWS ONLY
-      NOW()            → CURRENT_TIMESTAMP
-      ILIKE            → UPPER(x) LIKE UPPER(y)
-      true / false     → 1 / 0
-      ::type casts     → CAST(x AS type)
+    The model already generates genuine Oracle SQL directly (see the Oracle
+    branch of build_sql_prompt() — SYSDATE, FETCH FIRST N ROWS ONLY,
+    double-quoted identifiers, etc. are all part of its own instructions),
+    so this is an Oracle→Oracle round-trip, not a cross-dialect translation.
+    Its real job is the identify=True normalisation pass below. It's still
+    forgiving of an occasional slip — e.g. a stray LIMIT N the model emits
+    despite being told not to — since sqlglot's Oracle reader accepts LIMIT
+    and rewrites it to FETCH FIRST N ROWS ONLY on output.
+
+    BUG THIS FIXES (read="postgres" was used here previously):
+      Parsing Oracle SQL with the POSTGRES reader doesn't recognise SYSDATE
+      as Oracle's argument-less pseudo-column — postgres has no such concept,
+      so its parser treats the bare word as a generic column reference.
+      identify=True then dutifully quotes it like any other identifier,
+      producing TRUNC("SYSDATE", 'DD') — which Oracle rejects with
+      ORA-00904 ("SYSDATE": invalid identifier), because a QUOTED "SYSDATE"
+      is a case-sensitive lookup for a column literally named that, which
+      doesn't exist. Reading with the ORACLE dialect instead recognises
+      SYSDATE as the special pseudo-column it is, so it's left unquoted.
 
     Falls back to the original SQL if transpilation raises an exception.
     """
@@ -511,7 +524,7 @@ def _transpile_to_oracle(sql: str) -> str:
         #   — the star and the aggregate function are unaffected.
         results = sqlglot.transpile(
             sql,
-            read="postgres",
+            read="oracle",
             write="oracle",
             pretty=False,
             identify=True,   # force double-quoting of all identifiers

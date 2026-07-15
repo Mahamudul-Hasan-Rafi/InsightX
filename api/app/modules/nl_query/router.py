@@ -25,7 +25,7 @@ from typing import Annotated, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 
-from app.core.guards import require_role
+from app.core.guards import get_allowed_tables, require_role
 from app.db.session import get_db
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -121,6 +121,7 @@ async def run_nl_query(
             tenant_id=current_user["tenant_id"],
             user_id=current_user["id"],
             db=db,
+            allowed_tables=get_allowed_tables(current_user),
         )
         return NLQueryResponse(**result)
 
@@ -128,6 +129,8 @@ async def run_nl_query(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     except NotImplementedError as exc:
         raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
     except RuntimeError as exc:
         # Surface pipeline errors with 422 so the frontend can display them.
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
@@ -168,6 +171,7 @@ async def generate_sql_preview(
             tenant_id=current_user["tenant_id"],
             user_id=current_user["id"],
             db=db,
+            allowed_tables=get_allowed_tables(current_user),
         )
         return GenerateSQLResponse(**result)
     except PermissionError as exc:
@@ -205,6 +209,7 @@ async def execute_sql(
             tenant_id=current_user["tenant_id"],
             user_id=current_user["id"],
             db=db,
+            allowed_tables=get_allowed_tables(current_user),
         )
         return ExecuteSQLResponse(**result)
     except PermissionError as exc:

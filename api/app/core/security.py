@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import time
 from typing import Annotated
 
@@ -20,6 +21,8 @@ import httpx
 from fastapi import Depends, HTTPException, Request, status
 
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # JWKS cache
@@ -30,9 +33,9 @@ _jwks_fetched_at: float = 0.0
 _JWKS_TTL = 3600.0  # re-fetch public keys once per hour
 
 
-async def _get_jwks() -> list[dict]:
+async def _get_jwks(*, force_refresh: bool = False) -> list[dict]:
     global _jwks_cache, _jwks_fetched_at
-    if _jwks_cache and (time.time() - _jwks_fetched_at) < _JWKS_TTL:
+    if not force_refresh and _jwks_cache and (time.time() - _jwks_fetched_at) < _JWKS_TTL:
         return _jwks_cache
     url = (
         f"{settings.keycloak_url.rstrip('/')}/realms/{settings.keycloak_realm}"
@@ -43,6 +46,8 @@ async def _get_jwks() -> list[dict]:
         resp.raise_for_status()
     _jwks_cache = resp.json().get("keys", [])
     _jwks_fetched_at = time.time()
+    logger.info("Fetched %d JWKS signing key(s) from Keycloak (kids=%s).",
+                len(_jwks_cache), [k.get("kid") for k in _jwks_cache])
     return _jwks_cache
 
 
@@ -79,9 +84,24 @@ async def _verify_token(token: str) -> dict:
         alg = header.get("alg", "RS256")
 
         keys = await _get_jwks()
-        jwk = next((k for k in keys if k.get("kid") == kid), keys[0] if keys else None)
-        if not jwk:
-            raise HTTPException(status_code=401, detail="No signing key available")
+        jwk = next((k for k in keys if k.get("kid") == kid), None)
+        if jwk is None:
+            # kid not in our cached key set — most likely Keycloak rotated its
+            # signing key since we last fetched (or the token predates a
+            # backend restart that reset the in-memory cache). Force a
+            # refresh and retry ONCE before giving up. Previously this fell
+            # back to keys[0] (an arbitrary, possibly wrong-purpose key —
+            # e.g. an "enc" key instead of "sig", or a different algorithm),
+            # which fails signature verification with a misleading generic
+            # error instead of a clear "stale key" message.
+            logger.info("kid=%s not in cached JWKS (%d keys) — forcing refresh.", kid, len(keys))
+            keys = await _get_jwks(force_refresh=True)
+            jwk = next((k for k in keys if k.get("kid") == kid), None)
+            if jwk is None:
+                raise HTTPException(
+                    status_code=401,
+                    detail=f"No signing key found for kid={kid!r} even after refresh.",
+                )
 
         cls = RSAAlgorithm if alg.startswith("RS") else ECAlgorithm
         public_key = cls.from_jwk(jwk)
@@ -91,11 +111,23 @@ async def _verify_token(token: str) -> dict:
             public_key,
             algorithms=[alg],
             options={"verify_aud": False},
+            # Keycloak (10.11.200.99) and this machine's clocks aren't
+            # perfectly synced — PyJWT checks iat/exp/nbf against the LOCAL
+            # clock with zero tolerance by default, so any drift makes a
+            # freshly-issued token look "not yet valid" here
+            # (ImmatureSignatureError). Measured ~170s of local clock drift
+            # during development (this machine's clock was running behind
+            # real time) — 300s leeway gives comfortable margin above that
+            # without meaningfully weakening expiry enforcement. The real
+            # fix is syncing this machine's system clock; this is a
+            # tolerance, not a substitute for that.
+            leeway=300,
         )
         expected_iss = (
             f"{settings.keycloak_url.rstrip('/')}/realms/{settings.keycloak_realm}"
         )
         if claims.get("iss", "").rstrip("/") != expected_iss.rstrip("/"):
+            logger.warning("Token issuer mismatch: got %r, expected %r.", claims.get("iss"), expected_iss)
             raise HTTPException(status_code=401, detail="Invalid token issuer")
         return claims
 
@@ -108,6 +140,10 @@ async def _verify_token(token: str) -> dict:
         except Exception:
             raise HTTPException(status_code=401, detail="Malformed token payload")
     except Exception as exc:
+        # Previously swallowed silently — logged here since "Token
+        # verification failed" alone gives no way to tell an expired token
+        # apart from a JWKS/key mismatch, a decode error, etc.
+        logger.warning("Token verification failed: %s: %s", type(exc).__name__, exc)
         raise HTTPException(status_code=401, detail="Token verification failed") from exc
 
 
@@ -115,13 +151,16 @@ async def _verify_token(token: str) -> dict:
 # FastAPI dependency
 # ---------------------------------------------------------------------------
 
-async def get_current_user(request: Request) -> dict:
+async def resolve_user(token: str | None) -> dict:
     """
-    Returns the authenticated caller as a plain dict with keys:
-      id, tenant_id, email, roles, name, username
+    Transport-agnostic identity resolution — takes a raw bearer/cookie token
+    string and returns the caller as a plain dict with keys:
+      id, tenant_id, email, roles, client_roles, name, username
 
-    Resolves from the access_token HttpOnly cookie (BFF flow) first,
-    then from an Authorization: Bearer header (service-to-service).
+    Extracted from get_current_user() so both the HTTP dependency (which
+    pulls the token from a Request) and the Socket.IO `connect` handler
+    (which has no Request object — it parses the token from the raw ASGI
+    environ's Cookie header instead) share the exact same verification logic.
     """
     if not settings.keycloak_url:
         return {
@@ -132,12 +171,6 @@ async def get_current_user(request: Request) -> dict:
             "name":      "Dev User",
             "username":  "dev",
         }
-
-    token = request.cookies.get("access_token")
-    if not token:
-        auth = request.headers.get("Authorization", "")
-        if auth.startswith("Bearer "):
-            token = auth[7:]
 
     if not token:
         raise HTTPException(
@@ -162,6 +195,23 @@ async def get_current_user(request: Request) -> dict:
         "name":         claims.get("name", ""),
         "username":     claims.get("preferred_username", ""),
     }
+
+
+async def get_current_user(request: Request) -> dict:
+    """
+    Returns the authenticated caller as a plain dict with keys:
+      id, tenant_id, email, roles, name, username
+
+    Resolves from the access_token HttpOnly cookie (BFF flow) first,
+    then from an Authorization: Bearer header (service-to-service).
+    """
+    token = request.cookies.get("access_token")
+    if not token:
+        auth = request.headers.get("Authorization", "")
+        if auth.startswith("Bearer "):
+            token = auth[7:]
+
+    return await resolve_user(token)
 
 
 # Type alias — routes declare `current_user: CurrentUser` instead of the full Annotated form

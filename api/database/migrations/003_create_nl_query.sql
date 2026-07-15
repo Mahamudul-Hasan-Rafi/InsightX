@@ -12,6 +12,26 @@
 --   PostgreSQL 14+  with  pgvector  AND  Apache AGE  extensions installed.
 --   pgvector install:  https://github.com/pgvector/pgvector
 --   Apache AGE install: https://age.apache.org/
+--
+-- CHANGELOG
+-- ─────────
+--   v2 (this version):
+--     - embedding column changed from vector(768) to vector(1024).
+--       The embedding model was switched from nomic-embed-text (768-dim)
+--       to snowflake-arctic-embed2:latest (1024-dim). If you deploy fresh
+--       against this migration, the column dimension now matches the
+--       CURRENT embedding model's output size out of the box — previously
+--       this mismatch caused every single embedding INSERT to fail with
+--       pgvector's "expected 768 dimensions, not 1024" error.
+--       If you switch embedding models again, this column's dimension
+--       MUST be updated to match (see the ALTER COLUMN note below).
+--     - Added best-effort GRANTs so the application's runtime role
+--       (insightx_app) can actually use Apache AGE. Without these, AGE
+--       queries fail at connection time with "access to library 'age' is
+--       not allowed" for any non-superuser role — a hard PostgreSQL
+--       security restriction, not an AGE limitation. These GRANTs alone
+--       are NOT sufficient — see the deployment note further down for the
+--       filesystem step that must also be done manually, once, per server.
 -- =============================================================================
 
 
@@ -20,8 +40,8 @@
 -- ---------------------------------------------------------------------------
 
 -- pgvector: stores and searches high-dimensional float vectors.
--- nomic-embed-text (768-dim) and mxbai-embed-large (1024-dim) both fit here;
--- we default to 768 but the column is created with 768 dims.
+-- Dimension used by this migration: 1024, matching snowflake-arctic-embed2's
+-- output size. See the embedding column definition below for details.
 -- NOTE: requires superuser or pg_extension privilege.
 CREATE EXTENSION IF NOT EXISTS vector;
 
@@ -35,12 +55,32 @@ CREATE EXTENSION IF NOT EXISTS age;
 -- ---------------------------------------------------------------------------
 --
 -- One row per table that has at least one annotation (table description OR
--- at least one column annotation).  Built offline by the /index endpoint
+-- at least one column annotation). Built offline by the /index endpoint
 -- and kept in sync when M2 annotations change.
 --
--- Dimensionality: 768 matches nomic-embed-text output.
--- If you switch to mxbai-embed-large (1024) you must DROP and recreate
--- this table (or use a USING expression to cast).
+-- Dimensionality: 1024 — matches snowflake-arctic-embed2:latest's output.
+--
+-- IMPORTANT — if you change embedding models later:
+--   The column dimension here MUST match the new model's output size, or
+--   every embedding INSERT will fail identically (this happened in
+--   production: switching to a differently-sized model without updating
+--   this column caused indexed_tables=0 on every /index call, with the
+--   real cause masked behind a later, unrelated-looking error until the
+--   per-table transaction SAVEPOINT fix — see context_builder.py — made
+--   the underlying pgvector dimension error visible).
+--
+--   To migrate an EXISTING deployment to a new embedding dimension:
+--     DROP INDEX IF EXISTS idx_m3_emb_hnsw;
+--     ALTER TABLE m3_table_embeddings ALTER COLUMN embedding TYPE vector(N);
+--     CREATE INDEX idx_m3_emb_hnsw ON m3_table_embeddings
+--         USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 128);
+--   Existing rows must be re-embedded afterward — a dimension change
+--   invalidates every previously stored vector.
+--
+-- Known model dimensions (Ollama):
+--   nomic-embed-text          -> 768
+--   snowflake-arctic-embed2   -> 1024   (current default, this migration)
+--   mxbai-embed-large         -> 1024
 -- ---------------------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS m3_table_embeddings (
@@ -52,8 +92,9 @@ CREATE TABLE IF NOT EXISTS m3_table_embeddings (
     -- The exact text that was fed to the embedding model — stored for
     -- debugging and to detect stale embeddings.
     embedded_text   TEXT         NOT NULL,
-    -- The 768-dimensional vector produced by nomic-embed-text.
-    embedding       vector(768)  NOT NULL,
+    -- The 1024-dimensional vector produced by snowflake-arctic-embed2.
+    -- See CHANGELOG and the note above if this ever needs to change again.
+    embedding       vector(1024) NOT NULL,
     indexed_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
 
     CONSTRAINT pk_m3_table_embeddings PRIMARY KEY (id),
@@ -137,19 +178,16 @@ CREATE INDEX IF NOT EXISTS idx_nlq_user
 
 
 -- ---------------------------------------------------------------------------
--- 3.  updated_at trigger helper (reuses the function from 001)
--- ---------------------------------------------------------------------------
--- The nl_query_history table is intentionally append-only — no updated_at.
--- m3_table_embeddings is updated in-place (upsert) so it does not need one
--- either (indexed_at is reset on each upsert).
-
-
--- ---------------------------------------------------------------------------
--- 4.  Apache AGE — create the schema-graph (idempotent)
+-- 3.  Apache AGE — create the schema-graph (idempotent)
 -- ---------------------------------------------------------------------------
 --
 -- The graph stores Table nodes and JOINS_ON edges built from
--- table_relationships.  Built/refreshed by the /index endpoint.
+-- table_relationships. Built/refreshed by the /index endpoint.
+--
+-- This block runs as whatever role executes the migration — normally a
+-- superuser or the database owner, which is why bare LOAD 'age' is used
+-- here rather than the plugins-path form (see section 4 below for why the
+-- APPLICATION's runtime role needs different handling).
 --
 -- If AGE is not installed the DO block catches the error and logs it so
 -- the rest of the migration still succeeds.
@@ -157,22 +195,63 @@ CREATE INDEX IF NOT EXISTS idx_nlq_user
 
 DO $$
 BEGIN
+    -- Load AGE into this session.
     EXECUTE 'LOAD ''age''';
+    -- Set the search path so AGE functions are visible.
     EXECUTE 'SET search_path = ag_catalog, "$user", public';
+    -- create_graph is idempotent — returns NULL if the graph already exists.
+    PERFORM ag_catalog.create_graph('insightx_schema_graph');
+    RAISE NOTICE 'Apache AGE: graph insightx_schema_graph ready.';
+EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE 'Apache AGE not available (%). Schema-graph features disabled.', SQLERRM;
+END;
+$$;
 
-    IF NOT EXISTS (
-        SELECT 1
-        FROM ag_catalog.ag_graph
-        WHERE name = 'insightx_schema_graph'
-    ) THEN
-        PERFORM ag_catalog.create_graph('insightx_schema_graph');
-        RAISE NOTICE 'Created graph insightx_schema_graph';
-    ELSE
-        RAISE NOTICE 'Graph already exists.';
-    END IF;
 
-EXCEPTION
-WHEN OTHERS THEN
-    RAISE NOTICE 'AGE unavailable: %', SQLERRM;
+-- ---------------------------------------------------------------------------
+-- 4.  Apache AGE — allow the application's runtime role to use AGE
+-- ---------------------------------------------------------------------------
+--
+-- PostgreSQL restricts non-superuser LOAD to libraries whose path begins
+-- with exactly "$libdir/plugins/" (https://www.postgresql.org/docs/current/sql-load.html).
+-- insightx_app (the application's runtime connection role, not this
+-- migration's role) is not a superuser, so its own AGE session calls use
+-- LOAD '$libdir/plugins/age' — see api/app/modules/nl_query/schema_graph.py.
+--
+-- Two things are required for that to work, and only ONE of them is SQL:
+--
+--   (a) SQL — GRANTs on ag_catalog, applied automatically below.
+--
+--   (b) FILESYSTEM — a symlink from AGE's installed .so file into
+--       PostgreSQL's $libdir/plugins/ directory. This is an OS-level step
+--       that no SQL migration can perform, and MUST be run once, manually,
+--       by a server administrator, on every PostgreSQL host this
+--       migration is applied to:
+--
+--         PG_LIBDIR=$(pg_config --pkglibdir)
+--         sudo mkdir -p "$PG_LIBDIR/plugins"
+--         sudo ln -sf "$PG_LIBDIR/age.so" "$PG_LIBDIR/plugins/age.so"
+--
+--       Without step (b), insightx_app's AGE calls fail with
+--       "access to library 'age' is not allowed" even after this
+--       migration's GRANTs are applied — the two are independent
+--       requirements, not alternatives.
+--
+-- This block is wrapped in exception handling (matching the style of
+-- section 3) so a fresh deployment where insightx_app doesn't exist yet,
+-- or where AGE isn't installed at all, doesn't fail the whole migration.
+-- ---------------------------------------------------------------------------
+
+DO $$
+BEGIN
+    EXECUTE 'GRANT USAGE ON SCHEMA ag_catalog TO insightx_app';
+    EXECUTE 'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA ag_catalog TO insightx_app';
+    EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA ag_catalog TO insightx_app';
+    RAISE NOTICE 'Apache AGE: ag_catalog grants applied to insightx_app. '
+                 'Remember the filesystem symlink step (see comment above) — '
+                 'GRANTs alone are not sufficient for non-superuser LOAD.';
+EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE 'Apache AGE grants for insightx_app skipped (%). '
+                 'Run manually once insightx_app and the age extension both exist.', SQLERRM;
 END;
 $$;

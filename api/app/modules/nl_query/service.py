@@ -31,6 +31,7 @@ import logging
 import uuid
 from typing import Any
 
+from langchain_core.messages import BaseMessage
 from langchain_core.runnables import RunnableConfig
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,7 +42,7 @@ from app.modules.datasources.service import get_datasource_runtime_config
 from app.modules.nl_query import context_builder
 from app.modules.nl_query.agent.graph import get_graph
 from app.modules.nl_query.executor import execute_sql
-from app.modules.nl_query.sql_validator import qualify_oracle_tables, validate_sql
+from app.modules.nl_query.sql_validator import find_unauthorized_tables, qualify_oracle_tables, validate_sql
 
 logger = logging.getLogger(__name__)
 
@@ -71,19 +72,34 @@ async def _count_embeddings(
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _initial_state(
-    datasource_id: str,
-    schema_name:   str,
-    question:      str,
-    tenant_id:     str,
-    user_id:       str,
+    datasource_id:  str,
+    schema_name:    str,
+    question:       str,
+    tenant_id:      str,
+    user_id:        str,
+    history:        list[BaseMessage] | None = None,
+    allowed_tables: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Return a fully-initialised NLQueryState dict for a fresh graph invocation."""
+    """
+    Return a fully-initialised NLQueryState dict for a fresh graph invocation.
+
+    history: prior turns of the SAME conversation (HumanMessage/AIMessage pairs),
+    used by intent_classifier_node and sql_generator_node so follow-up questions
+    ("give me the count of all", "now break that down by branch") are understood
+    as refinements of the previous turn instead of being classified/generated in
+    isolation. Defaults to [] — the stateless one-shot /nl-query/{id}/query
+    endpoint has no conversation to draw from and is unaffected by this parameter.
+
+    allowed_tables: from guards.get_allowed_tables(current_user) — table:{name}:read
+    client roles. None means unrestricted (admin bypass).
+    """
     return {
         "question":         question,
         "datasource_id":    datasource_id,
         "schema_name":      schema_name,
         "tenant_id":        tenant_id,
         "user_id":          user_id,
+        "allowed_tables":   list(allowed_tables) if allowed_tables is not None else None,
         "db_config":        {},
         "intent":           "",
         "intent_reason":    "",
@@ -102,9 +118,13 @@ def _initial_state(
         "rows":             [],
         "row_count":        0,
         "exec_ms":          0,
-        "narrative":        "",
-        "error_message":    "",
-        "messages":         [],
+        "execution_error":  "",
+        "exec_retry_count": 0,
+        "visualization":    None,
+        "narrative":         "",
+        "narrative_summary": "",
+        "error_message":     "",
+        "messages":          history or [],
     }
 
 
@@ -113,12 +133,13 @@ def _initial_state(
 # ─────────────────────────────────────────────────────────────────────────────
 
 async def run_query(
-    datasource_id: str,
-    schema_name:   str,
-    question:      str,
-    tenant_id:     str,
-    user_id:       str,
-    db:            AsyncSession,
+    datasource_id:  str,
+    schema_name:    str,
+    question:       str,
+    tenant_id:      str,
+    user_id:        str,
+    db:             AsyncSession,
+    allowed_tables: set[str] | None = None,
 ) -> dict[str, Any]:
     """
     Full NL-to-SQL pipeline via LangGraph.
@@ -128,6 +149,9 @@ async def run_query(
     narrative generation.
 
     This function adds history persistence around the graph invocation.
+
+    allowed_tables: from guards.get_allowed_tables(current_user). None means
+    unrestricted (admin bypass).
     """
     ds_uuid  = uuid.UUID(datasource_id)
     history  = NLQueryHistory(
@@ -143,7 +167,10 @@ async def run_query(
 
     try:
         graph  = get_graph()
-        state  = _initial_state(datasource_id, schema_name, question, tenant_id, user_id)
+        state  = _initial_state(
+            datasource_id, schema_name, question, tenant_id, user_id,
+            allowed_tables=allowed_tables,
+        )
         config = RunnableConfig(configurable={"db": db})
         result = await graph.ainvoke(state, config=config)
 
@@ -175,6 +202,7 @@ async def run_query(
             "narrative":   result.get("narrative", ""),
             "tables_used": result.get("selected_tables") or [],
             "model_used":  settings.ollama_sql_model,
+            "visualization": result.get("visualization"),
         }
 
     except RuntimeError:
@@ -186,12 +214,13 @@ async def run_query(
 
 
 async def generate_sql_preview(
-    datasource_id: str,
-    schema_name:   str,
-    question:      str,
-    tenant_id:     str,
-    user_id:       str,
-    db:            AsyncSession,
+    datasource_id:  str,
+    schema_name:    str,
+    question:       str,
+    tenant_id:      str,
+    user_id:        str,
+    db:             AsyncSession,
+    allowed_tables: set[str] | None = None,
 ) -> dict[str, Any]:
     """
     Generate SQL without executing it — for the two-step preview/edit/execute flow.
@@ -199,6 +228,9 @@ async def generate_sql_preview(
     Runs the same graph but the caller decides whether to execute the result.
     Wraps run_query() with a flag that skips the executor node.
     Since the graph always executes, we run it fully but only return the SQL half.
+
+    allowed_tables: from guards.get_allowed_tables(current_user). None means
+    unrestricted (admin bypass).
     """
     ds_uuid  = uuid.UUID(datasource_id)
     history  = NLQueryHistory(
@@ -227,9 +259,16 @@ async def generate_sql_preview(
         engine = config.get("engine", "postgresql")
 
         selected = await context_builder.select_relevant_tables(
-            datasource_id, schema_name, tenant_id, question, db
+            datasource_id, schema_name, tenant_id, question, db,
+            allowed_tables=allowed_tables,
         )
         if not selected:
+            # Deliberately not distinguishing "no annotations at all" from
+            # "annotated tables exist but none are permitted" here — this
+            # preview path isn't the live chat pipeline (table_selector_node
+            # is, and does make that distinction). Keeping this one message
+            # simple; the hard permission gate is enforced downstream either
+            # way (see find_unauthorized_tables in sql_validator.py).
             raise RuntimeError("No annotated tables found.")
 
         schema_ctx, join_paths = await context_builder.build_schema_context(
@@ -259,6 +298,13 @@ async def generate_sql_preview(
 
         if not validation.is_valid:
             warning = f"SQL validation warning: {validation.error}"
+        else:
+            unauthorized = find_unauthorized_tables(validation.sql, allowed_tables, engine=engine)
+            if unauthorized:
+                warning = (
+                    f"You don't have permission to query: {', '.join(unauthorized)}. "
+                    f"This will be blocked at execution time."
+                )
 
         if engine == "oracle" and schema_name and validation.is_valid:
             sql_to_show = qualify_oracle_tables(sql_to_show, schema_name, selected)
@@ -283,21 +329,39 @@ async def generate_sql_preview(
 
 
 async def execute_confirmed_sql(
-    query_id:      str,
-    sql:           str,
-    datasource_id: str,
-    schema_name:   str,
-    tenant_id:     str,
-    user_id:       str,
-    db:            AsyncSession,
+    query_id:       str,
+    sql:            str,
+    datasource_id:  str,
+    schema_name:    str,
+    tenant_id:      str,
+    user_id:        str,
+    db:             AsyncSession,
+    allowed_tables: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Execute pre-generated (and possibly user-edited) SQL."""
+    """
+    Execute pre-generated (and possibly user-edited) SQL.
+
+    allowed_tables: from guards.get_allowed_tables(current_user). This is the
+    ONE path that can bypass table_selector's candidate-filtering entirely —
+    a user can hand-edit the SQL before calling this — so the
+    find_unauthorized_tables() check right below is the actual security
+    boundary for user-edited queries, not just a defense-in-depth extra.
+    """
     config = await get_datasource_runtime_config(datasource_id, tenant_id, db)
     config["schema_name"] = schema_name
 
     validation = validate_sql(sql, engine=config.get("engine", "postgresql"))
     if not validation.is_valid:
         raise ValueError(f"SQL validation failed: {validation.error}")
+
+    unauthorized = find_unauthorized_tables(
+        validation.sql, allowed_tables, engine=config.get("engine", "postgresql"),
+    )
+    if unauthorized:
+        raise PermissionError(
+            f"You don't have permission to query: {', '.join(unauthorized)}. "
+            f"Contact your administrator to request access."
+        )
 
     exec_sql = validation.sql
     if config.get("engine") == "oracle" and schema_name:

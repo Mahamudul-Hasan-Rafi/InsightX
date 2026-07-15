@@ -114,6 +114,7 @@ class NLQueryResponse(BaseModel):
     narrative:   str
     tables_used: List[str]
     model_used:  Optional[str] = None
+    visualization: Optional[dict] = None   # envelope per VISUALIZATION_SPEC.md
 
 
 class GenerateSQLResponse(BaseModel):

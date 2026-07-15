@@ -136,7 +136,11 @@ async def create_datasource(
     return _mask_sensitive_fields(datasource)
 
 
-async def list_datasources(tenant_id: str, db: AsyncSession) -> list[dict]:
+async def list_datasources(
+    tenant_id: str,
+    db: AsyncSession,
+    allowed_datasources: set[str] | None = None,
+) -> list[dict]:
     """
     Returns all datasources registered under a given tenant.
     Credentials and cert paths are ALWAYS stripped from the response.
@@ -146,8 +150,12 @@ async def list_datasources(tenant_id: str, db: AsyncSession) -> list[dict]:
     they are persisted in the metadata DB.
 
     Args:
-        tenant_id: From the authenticated session
-        db:        Injected AsyncSession
+        tenant_id:           From the authenticated session
+        db:                  Injected AsyncSession
+        allowed_datasources: Datasource names to include (from
+                              guards.get_allowed_datasources() — feat:{name}:read
+                              client roles). None means unrestricted (admin
+                              bypass) — every tenant datasource is returned.
 
     Returns:
         List of safe datasource dicts (most recent first)
@@ -158,6 +166,8 @@ async def list_datasources(tenant_id: str, db: AsyncSession) -> list[dict]:
         .order_by(Datasource.created_at.desc())
     )
     datasources = result.scalars().all()
+    if allowed_datasources is not None:
+        datasources = [ds for ds in datasources if ds.name in allowed_datasources]
     return [_mask_sensitive_fields(ds) for ds in datasources]
 
 

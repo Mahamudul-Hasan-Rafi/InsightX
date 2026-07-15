@@ -16,19 +16,22 @@ the HTTP response is sent).  We use AsyncSessionLocal() directly here,
 which is exactly how get_db() creates sessions internally.
 """
 
+import json
 import logging
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.guards import require_role
+from app.core.guards import get_allowed_tables, require_role
 # FIX: import AsyncSessionLocal (the sessionmaker instance), not async_session_factory.
 # AsyncSessionLocal is defined in session.py as:
 #   AsyncSessionLocal = async_sessionmaker(bind=engine, class_=AsyncSession, ...)
 from app.db.session import AsyncSessionLocal, get_db
 from app.modules.annotations import service
 from app.modules.annotations.schemas import (
+    GenerateAnnotationsRequest,
     RelationshipCreatePayload,
     RelationshipListResponse,
     RelationshipResponse,
@@ -42,6 +45,16 @@ CurrentUser = Annotated[dict, Depends(require_role("api:datasource:read"))]
 DB          = Annotated[AsyncSession, Depends(get_db)]
 
 router = APIRouter()
+
+
+def _require_table_access(current_user: dict, table_name: str) -> None:
+    """Raise 403 unless the caller holds table:{table_name}:read (or is unrestricted)."""
+    allowed = get_allowed_tables(current_user)
+    if allowed is not None and table_name not in allowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You don't have permission to access this table.",
+        )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -205,6 +218,7 @@ async def get_table_annotations(
     current_user:  CurrentUser,
     db:            DB,
 ) -> TableAnnotationResponse:
+    _require_table_access(current_user, table_name)
     try:
         result = await service.get_table_annotations(
             datasource_id=datasource_id,
@@ -240,6 +254,7 @@ async def put_table_annotations(
     current_user:     CurrentUser,
     db:               DB,
 ) -> TableAnnotationResponse:
+    _require_table_access(current_user, table_name)
     try:
         result = await service.put_table_annotations(
             datasource_id=datasource_id,
@@ -268,3 +283,63 @@ async def put_table_annotations(
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
                             detail=f"Failed to save annotations: {exc}")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# AI-assisted annotation generation
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _sse(event: str, data: dict) -> str:
+    """Format one Server-Sent Event.  The trailing \\n\\n is the event separator."""
+    return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+
+
+@router.post(
+    "/generate",
+    summary="AI-generate table + column annotations",
+    description=(
+        "Generates a table description and per-column annotations via a local "
+        "Ollama model, explicitly steered to avoid wording that collides with "
+        "other tables already documented in the same schema. Columns that "
+        "already have a manual annotation are left untouched unless "
+        "overwrite=true. Streams progress as Server-Sent Events; results are "
+        "persisted through the same upsert path the manual 'Save annotations' "
+        "PUT endpoint uses, and the table is re-embedded for M3 afterward."
+    ),
+)
+async def generate_table_annotations(
+    payload:      GenerateAnnotationsRequest,
+    current_user: CurrentUser,
+    _generate_perm: dict = Depends(require_role("feat:annotation:generate")),
+) -> StreamingResponse:
+    """
+    Uses its own DB session per event (via service.generate_annotations),
+    NOT the request-scoped `db` dependency — FastAPI tears down `Depends(get_db)`
+    as soon as this endpoint function returns the StreamingResponse object,
+    which happens before the streamed generator has finished running. This is
+    the same reason chat's run_message_pipeline() opens its own session
+    (see api/app/modules/chat/service.py).
+
+    Two separate authorization checks, both required:
+      - feat:annotation:generate (Depends above) — can this user generate AI
+        annotations AT ALL. Unlike table:/feat:{name}:read roles, this one is
+        NOT auto-provisioned by keycloak_roles.py — it must be created and
+        assigned manually in Keycloak.
+      - table:{table_name}:read (_require_table_access below) — even with the
+        generate permission, a user still can't generate (or view) annotations
+        for a specific table they don't otherwise have read access to.
+    """
+    _require_table_access(current_user, payload.table_name)
+
+    async def event_stream():
+        async for event_name, data in service.generate_annotations(
+            datasource_id=payload.datasource_id,
+            schema_name=payload.schema_name,
+            table_name=payload.table_name,
+            tenant_id=current_user["tenant_id"],
+            overwrite=payload.overwrite,
+            column_name=payload.column_name,
+        ):
+            yield _sse(event_name, data)
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")

@@ -31,13 +31,17 @@ Graph topology
     │ route_syntax()                                  │
     │ valid    failed                                 │
     ▼     END                                         │
-  sql_executor                                        │
-    │                                                 │
-    ▼                                                 │
-  result_analyzer                                     │
-    │                                                 │
-    ▼                                                 │
-   END ◄────────────────────────────────────────────-┘
+  sql_executor ──────► sql_generator (retry, ◄─────────┘  same cycle as above)
+    │ route_execution()
+    │ success   failed
+    ▼     END
+  visualization_node
+    │
+    ▼
+  result_analyzer
+    │
+    ▼
+   END
 
 The graph is compiled once at module import and cached as _COMPILED_GRAPH.
 Call get_graph() to retrieve the compiled instance.
@@ -50,6 +54,7 @@ import logging
 from langgraph.graph import END, START, StateGraph
 
 from app.modules.nl_query.agent.edges import (
+    route_execution,
     route_intent,
     route_safety,
     route_syntax,
@@ -64,6 +69,7 @@ from app.modules.nl_query.agent.nodes.sql_executor import sql_executor_node
 from app.modules.nl_query.agent.nodes.sql_generator import sql_generator_node
 from app.modules.nl_query.agent.nodes.syntax_validator import syntax_validator_node
 from app.modules.nl_query.agent.nodes.table_selector import table_selector_node
+from app.modules.nl_query.agent.nodes.visualization_node import visualization_node
 from app.modules.nl_query.agent.state import NLQueryState
 
 logger = logging.getLogger(__name__)
@@ -83,6 +89,7 @@ def _build_graph():
     builder.add_node("safety_validator",  safety_validator_node)
     builder.add_node("syntax_validator",  syntax_validator_node)
     builder.add_node("sql_executor",      sql_executor_node)
+    builder.add_node("visualization",     visualization_node)
     builder.add_node("result_analyzer",   result_analyzer_node)
     builder.add_node("chat_node",         chat_node)
 
@@ -132,7 +139,16 @@ def _build_graph():
         },
     )
 
-    builder.add_edge("sql_executor",    "result_analyzer")
+    builder.add_conditional_edges(
+        "sql_executor",
+        route_execution,
+        {
+            "success": "visualization",
+            "retry":   "sql_generator",   # real-DB error → give the model a chance to self-correct
+            "failed":  END,
+        },
+    )
+    builder.add_edge("visualization",   "result_analyzer")
     builder.add_edge("result_analyzer", END)
     builder.add_edge("chat_node",       END)
 

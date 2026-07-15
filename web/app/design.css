@@ -175,6 +175,18 @@
 .history-item:hover { background: var(--surface-2); color: var(--text); }
 .history-item.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
 
+.history-row { position: relative; display: flex; align-items: center; }
+.history-row .history-item { flex: 1; padding-right: 26px; }
+.history-delete {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  display: flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; border-radius: var(--r-sm); border: none;
+  background: transparent; color: var(--text-faint); cursor: pointer;
+  opacity: 0; transition: opacity .12s, background .12s, color .12s;
+}
+.history-row:hover .history-delete { opacity: 1; }
+.history-delete:hover { background: var(--danger-soft); color: var(--danger); }
+
 .sb-context-empty {
   flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 10px; color: var(--text-faint); padding: 30px; text-align: center;
@@ -247,6 +259,109 @@
 .btn-ghost:hover { background: var(--surface-2); border-color: var(--border-strong); }
 .btn-subtle { background: var(--surface-2); color: var(--text-muted); }
 .btn-subtle:hover { background: var(--surface-3); color: var(--text); }
+
+/* AI Generate button - gradient with sparkle effect */
+.btn-ai-generate {
+  background: linear-gradient(135deg, 
+    oklch(0.65 0.18 280) 0%, 
+    oklch(0.62 0.165 262) 50%, 
+    oklch(0.66 0.14 240) 100%
+  );
+  background-size: 200% 200%;
+  color: white;
+  font-weight: 600;
+  border: none;
+  box-shadow: 
+    0 2px 8px oklch(0.62 0.165 262 / 0.25),
+    0 0 0 1px oklch(1 0 0 / 0.1) inset;
+  transition: all 0.3s var(--ease);
+  position: relative;
+  overflow: hidden;
+}
+
+.btn-ai-generate:hover {
+  background-position: 100% 50%;
+  box-shadow: 
+    0 4px 16px oklch(0.62 0.165 262 / 0.35),
+    0 0 0 1px oklch(1 0 0 / 0.15) inset;
+  transform: translateY(-1px);
+}
+
+.btn-ai-generate:active {
+  transform: translateY(0);
+  box-shadow: 
+    0 2px 6px oklch(0.62 0.165 262 / 0.3),
+    0 0 0 1px oklch(1 0 0 / 0.1) inset;
+}
+
+.btn-ai-generate:disabled {
+  background: var(--surface-3);
+  color: var(--text-faint);
+  box-shadow: none;
+  cursor: not-allowed;
+  animation: none;
+}
+
+/* Shimmer effect when generating */
+.btn-ai-generate.generating {
+  animation: shimmer 2s linear infinite;
+  background: linear-gradient(
+    90deg,
+    oklch(0.65 0.18 280) 0%,
+    oklch(0.72 0.16 260) 25%,
+    oklch(0.65 0.18 280) 50%,
+    oklch(0.72 0.16 260) 75%,
+    oklch(0.65 0.18 280) 100%
+  );
+  background-size: 200% 100%;
+}
+
+/* Animated colorful gradient border for cards during generation */
+.ai-border-wrapper {
+  position: relative;
+  border-radius: var(--r-md);
+  padding: 3px;
+  background: linear-gradient(
+    90deg,
+    oklch(0.65 0.18 280),
+    oklch(0.62 0.165 262),
+    oklch(0.66 0.14 240),
+    oklch(0.68 0.15 320),
+    oklch(0.65 0.18 280)
+  );
+  background-size: 300% 100%;
+  animation: gradientBorder 3s ease infinite;
+  box-shadow: 0 0 20px oklch(0.62 0.165 262 / 0.3);
+}
+
+.ai-border-wrapper::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--r-md);
+  padding: 3px;
+  background: linear-gradient(
+    90deg,
+    oklch(0.65 0.18 280 / 0.6),
+    oklch(0.62 0.165 262 / 0.6),
+    oklch(0.66 0.14 240 / 0.6),
+    oklch(0.68 0.15 320 / 0.6),
+    oklch(0.65 0.18 280 / 0.6)
+  );
+  background-size: 300% 100%;
+  animation: gradientBorder 3s ease infinite reverse;
+  filter: blur(8px);
+  opacity: 0.7;
+  z-index: -1;
+}
+
+.ai-border-wrapper > * {
+  border-radius: calc(var(--r-md) - 3px);
+  background: var(--surface);
+  position: relative;
+  z-index: 1;
+}
+
 .btn-sm { padding: 6px 11px; font-size: 12px; }
 .btn-icon { padding: 8px; }
 .btn-danger { background: var(--danger-soft); color: var(--danger); }
@@ -350,6 +465,27 @@
 @keyframes blink  { 50% { opacity: 0.25; } }
 @keyframes barGrow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 @keyframes slideIn { from { transform: translateX(30px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* Colorful gradient border animation for AI generation */
+@keyframes gradientBorder {
+  0%   { background-position: 0% 50%; }
+  50%  { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+
+@keyframes shimmer {
+  0%   { background-position: -200% center; }
+  100% { background-position: 200% center; }
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.6; }
+}
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0; }
+}
 .fade-up { animation: fadeUp .45s var(--ease) both; }
 .fade-in { animation: fadeIn .3s var(--ease) both; }
 
@@ -472,8 +608,26 @@
 }
 .msg-avatar svg { width: 17px; height: 17px; }
 .insight-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
-.insight-narrative { font-size: 14.5px; line-height: 1.62; color: var(--text); }
-.insight-narrative strong { font-weight: 700; }
+.insight-narrative { 
+  font-size: 14.5px; 
+  line-height: 1.65; 
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 18px 20px;
+  box-shadow: var(--shadow-sm);
+}
+.insight-narrative strong { 
+  font-weight: 700; 
+  color: var(--text);
+}
+.insight-narrative p {
+  margin: 0 0 12px 0;
+}
+.insight-narrative p:last-child {
+  margin-bottom: 0;
+}
 
 .insight-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md); overflow: hidden; }
 .insight-card-head {
@@ -656,6 +810,30 @@
 .annot-input:hover { background: var(--surface-2); }
 .annot-input:focus { outline: none; border-color: var(--accent); background: var(--surface); box-shadow: 0 0 0 3px var(--accent-ring); }
 .annot-input::placeholder { color: var(--text-faint); font-style: italic; }
+
+/* Per-row "regenerate this column with AI" icon — dim by default, bright on row hover */
+.annot-input-wrap { position: relative; display: flex; align-items: center; }
+.annot-input-wrap .annot-input { padding-right: 32px; }
+.annot-row-ai-btn {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  display: flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; border-radius: var(--r-sm); border: none;
+  background: var(--accent-soft); color: var(--accent-text); cursor: pointer;
+  opacity: 0.45; transition: opacity .12s, background .12s, color .12s;
+}
+.annot-table tbody tr:hover .annot-row-ai-btn { opacity: 1; }
+.annot-row-ai-btn:hover { background: var(--accent); color: white; }
+.annot-row-ai-btn:disabled { opacity: 0.3 !important; cursor: default; }
+.annot-row-ai-btn.spinning { opacity: 1; background: var(--accent); color: white; }
+.annot-row-ai-btn.spinning svg { animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Light animated boundary on the row whose column is being AI-regenerated */
+@keyframes rowBoundaryPulse {
+  0%, 100% { box-shadow: inset 0 1px 0 var(--accent-soft), inset 0 -1px 0 var(--accent-soft); }
+  50%      { box-shadow: inset 0 1px 0 var(--accent), inset 0 -1px 0 var(--accent); }
+}
+.annot-row-generating td { animation: rowBoundaryPulse 1.1s ease-in-out infinite; }
 
 .rel-row { display: flex; align-items: center; gap: 12px; padding: 13px 16px; border-bottom: 1px solid var(--border-soft); font-size: 13px; }
 .rel-row:last-child { border-bottom: none; }

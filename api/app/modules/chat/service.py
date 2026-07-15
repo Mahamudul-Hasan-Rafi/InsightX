@@ -1,33 +1,39 @@
 """
 api/app/modules/chat/service.py
 ────────────────────────────────
-SSE streaming service for the chat API.
+Real-time chat message pipeline — transport-agnostic core.
 
 Core idea
 ─────────
 LangGraph's graph.astream(stream_mode="updates") yields one dict per node
 completion:  {node_name: {key: updated_value, ...}}
 
-We translate each node's output into a typed SSE event so the frontend can
-render progressive pipeline state rather than waiting for the full response.
+We translate each node's output into a typed (event_name, data) tuple so any
+transport (Socket.IO, previously SSE) can render progressive pipeline state
+rather than waiting for the full response.
 
-SSE event protocol
-──────────────────
-  event: start      data: {message_id}                    ← user message saved
-  event: intent     data: {intent, reason}                ← intent classified
-  event: tables     data: {tables: [...]}                 ← context selected
-  event: sql        data: {sql}                           ← SQL generated
-  event: result     data: {columns, rows, row_count, exec_ms}
-  event: narrative  data: {narrative}                     ← summary written
-  event: error      data: {message}                       ← pipeline error
-  event: done       data: {message_id}                    ← assistant msg saved
+Event protocol — (event_name, data) tuples yielded by run_message_pipeline()
+──────────────────────────────────────────────────────────────────────────────
+  ("start",     {message_id, question})   ← user message saved
+  ("intent",    {intent, reason})          ← intent classified
+  ("tables",    {tables: [...]})           ← context selected
+  ("sql",       {sql})                     ← SQL generated
+  ("result",    {columns, rows, row_count, exec_ms})
+  ("visualization", {...})                 ← chart/table payload, if any
+  ("narrative_chunk", {chunk})             ← live token as it's generated (0+)
+  ("narrative", {narrative})               ← final, complete text
+  ("error",     {message})                 ← pipeline error
+  ("done",      {message_id, query_id})    ← assistant msg saved
+
+The caller (api/app/modules/chat/socket_handlers.py) is responsible for
+actually emitting each tuple over the wire (`sio.emit(event_name, data, ...)`).
 
 Session management
 ──────────────────
-The streaming generator opens its own AsyncSession via AsyncSessionLocal()
-because the FastAPI dependency-injected session is closed when the route
-handler returns the StreamingResponse object — before the generator has
-finished yielding.  This is the same pattern used by annotation background tasks.
+The generator opens its own AsyncSession via AsyncSessionLocal() because
+Socket.IO event handlers (like the old SSE StreamingResponse before them)
+have no request-scoped session that stays open for the handler's lifetime.
+This is the same pattern used by annotation background tasks.
 """
 
 from __future__ import annotations
@@ -37,6 +43,7 @@ import logging
 import uuid
 from typing import Any, AsyncGenerator
 
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -50,12 +57,61 @@ from app.modules.nl_query.service import _initial_state
 
 logger = logging.getLogger(__name__)
 
+# How many prior exchanges (user + assistant pairs) to load for conversation-
+# aware SQL generation/intent classification — see agent/state.py's `messages`
+# field and context_builder.format_conversation_history(). Bounded to keep the
+# LLM prompt from growing unbounded as a conversation gets long.
+_MAX_HISTORY_TURNS = 3
 
-# ── SSE helpers ───────────────────────────────────────────────────────────────
 
-def _sse(event: str, data: dict) -> str:
-    """Format one Server-Sent Event.  The trailing \\n\\n is the event separator."""
-    return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+async def _load_recent_history(conv_uuid: uuid.UUID, db: AsyncSession) -> list[BaseMessage]:
+    """
+    Fetch the last _MAX_HISTORY_TURNS already-completed turns of this
+    conversation (NOT the current in-flight question, which hasn't been
+    inserted yet when this is called) as LangChain messages.
+
+    Assistant turns carry both the SQL that was generated and the narrative —
+    a correction like "why only status A, give me the count of all" needs to
+    reference the previous SQL, not just its prose summary.
+
+    content uses narrative_summary (one sentence) instead of the full
+    narrative when available — the SQL itself stays completely verbatim
+    (structurally important for corrections), but the prose doesn't need to
+    be. Without this, a long session re-sends N full paragraphs into every
+    future prompt just to recall context a one-line summary already covers,
+    which is pure token growth with no benefit past the first re-read.
+    narrative_summary is NULL for conversational replies and any row written
+    before this column existed, so this falls back to the full content —
+    those are typically already short, so nothing is lost by not compacting
+    them further.
+    """
+    result = await db.execute(
+        select(ChatMessage)
+        .where(ChatMessage.conversation_id == conv_uuid)
+        .order_by(desc(ChatMessage.created_at))
+        .limit(_MAX_HISTORY_TURNS * 2)
+    )
+    rows = list(reversed(result.scalars().all()))  # chronological order
+
+    history: list[BaseMessage] = []
+    for row in rows:
+        if row.role == "user":
+            history.append(HumanMessage(content=row.content))
+        else:
+            # content is the COMPACT form (summary, falling back to the full
+            # narrative) — this list is fed directly to ChatOllama by
+            # chat_node's conversational handler, so anything baked into
+            # content gets echoed back verbatim by the model (it imitates the
+            # shape of prior assistant turns). The SQL goes in
+            # additional_kwargs instead — invisible to that direct chat call,
+            # but readable by context_builder.format_conversation_history()
+            # for the SQL-generation prompt, which needs it for follow-up
+            # corrections like "now filter by X".
+            history.append(AIMessage(
+                content=row.narrative_summary or row.content,
+                additional_kwargs={"sql": row.sql} if row.sql else {},
+            ))
+    return history
 
 
 # ── Conversation CRUD ─────────────────────────────────────────────────────────
@@ -114,6 +170,36 @@ async def get_conversation_with_messages(
     return result.scalar_one_or_none()
 
 
+async def get_conversation_tail(
+    conversation_id: str,
+    tenant_id:       str,
+    limit:           int,
+    db:              AsyncSession,
+) -> tuple[Conversation, list[ChatMessage]] | None:
+    """
+    Fetch a conversation plus only its most recent `limit` messages —
+    for the frontend's reconnect-reconciliation fetch, which only needs to
+    check whether one stranded turn resolved, not replay the whole thread.
+
+    Deliberately does NOT touch conv.messages (the ORM-managed relationship,
+    declared cascade="all, delete-orphan" in the model). Reassigning it to a
+    trimmed list would mark every excluded message as orphaned and DELETE it
+    on the next flush — this returns the trimmed list separately instead.
+    """
+    conv = await db.get(Conversation, uuid.UUID(conversation_id))
+    if not conv or conv.tenant_id != tenant_id:
+        return None
+
+    result = await db.execute(
+        select(ChatMessage)
+        .where(ChatMessage.conversation_id == conv.id)
+        .order_by(desc(ChatMessage.created_at))
+        .limit(limit)
+    )
+    recent = list(reversed(result.scalars().all()))  # chronological order
+    return conv, recent
+
+
 async def delete_conversation(
     conversation_id: str,
     tenant_id:       str,
@@ -126,25 +212,36 @@ async def delete_conversation(
     return True
 
 
-# ── SSE streaming ─────────────────────────────────────────────────────────────
+# ── Message pipeline ──────────────────────────────────────────────────────────
 
-async def stream_message(
+async def run_message_pipeline(
     conversation_id: str,
     question:        str,
     datasource_id:   str,
     schema_name:     str,
     tenant_id:       str,
     user_id:         str,
-) -> AsyncGenerator[str, None]:
+    allowed_tables:  set[str] | None = None,
+) -> AsyncGenerator[tuple[str, dict], None]:
     """
-    Async generator — drives the LangGraph pipeline and yields SSE events.
+    Async generator — drives the LangGraph pipeline and yields
+    (event_name, data) tuples for the caller to emit over Socket.IO.
 
-    Uses its own database session (not the request-scoped one) so it remains
-    alive for the full duration of the streaming response.
+    Uses its own database session (not a request-scoped one) so it keeps
+    running to completion — and still persists the assistant's message —
+    even if the caller's socket connection drops mid-stream.
+
+    allowed_tables: from guards.get_allowed_tables(session["user"]) — table:{name}:read
+    client roles. None means unrestricted (admin bypass).
     """
     async with AsyncSessionLocal() as db:
         try:
             conv_uuid = uuid.UUID(conversation_id)
+
+            # ── 0. Load prior turns BEFORE inserting this turn's rows ──────────
+            # Must happen first — once the new user message is inserted below,
+            # it would otherwise show up in its own "history."
+            history_messages = await _load_recent_history(conv_uuid, db)
 
             # ── 1. Persist the user's message ─────────────────────────────────
             user_msg = ChatMessage(
@@ -155,7 +252,7 @@ async def stream_message(
             db.add(user_msg)
             await db.flush()
 
-            yield _sse("start", {"message_id": str(user_msg.id), "question": question})
+            yield ("start", {"message_id": str(user_msg.id), "question": question})
 
             # ── 1b. Create NLQueryHistory row so feedback endpoint still works ─
             history = NLQueryHistory(
@@ -171,47 +268,71 @@ async def stream_message(
 
             # ── 2. Run the LangGraph pipeline with per-node streaming ──────────
             graph       = get_graph()
-            state       = _initial_state(datasource_id, schema_name, question, tenant_id, user_id)
+            state       = _initial_state(
+                datasource_id, schema_name, question, tenant_id, user_id,
+                history=history_messages,
+                allowed_tables=allowed_tables,
+            )
             run_config  = RunnableConfig(configurable={"db": db})
             final: dict[str, Any] = {}
 
-            async for chunk in graph.astream(state, config=run_config, stream_mode="updates"):
+            async for stream_mode, chunk in graph.astream(
+                state, config=run_config, stream_mode=["updates", "custom"]
+            ):
+                if stream_mode == "custom":
+                    # Real-time LLM token emitted via get_stream_writer() inside
+                    # result_analyzer_node / chat_node's conversational handler —
+                    # forwarded immediately, not buffered until the node returns.
+                    text = chunk.get("chunk", "")
+                    if text:
+                        yield ("narrative_chunk", {"chunk": text})
+                    continue
+
                 for node_name, node_out in chunk.items():
                     final.update(node_out)
 
-                    # Emit a typed SSE event for each meaningful node output
+                    # Emit a typed event for each meaningful node output
                     if node_name == "intent_classifier":
-                        yield _sse("intent", {
+                        yield ("intent", {
                             "intent": node_out.get("intent", ""),
                             "reason": node_out.get("intent_reason", ""),
                         })
 
                     elif node_name == "table_selector":
                         tables = node_out.get("selected_tables") or []
-                        yield _sse("tables", {"tables": tables})
+                        yield ("tables", {"tables": tables})
 
                     elif node_name == "sql_generator":
                         sql = node_out.get("generated_sql", "")
                         if sql:
-                            yield _sse("sql", {"sql": sql})
+                            yield ("sql", {"sql": sql})
 
                     elif node_name == "sql_executor":
-                        yield _sse("result", {
+                        yield ("result", {
                             "columns":   node_out.get("columns")   or [],
                             "rows":      node_out.get("rows")      or [],
                             "row_count": node_out.get("row_count", 0),
                             "exec_ms":   node_out.get("exec_ms",   0),
                         })
 
+                    elif node_name == "visualization":
+                        viz = node_out.get("visualization")
+                        if viz:
+                            yield ("visualization", viz)
+
                     elif node_name in ("result_analyzer", "chat_node"):
                         narrative = node_out.get("narrative", "")
                         if narrative:
-                            yield _sse("narrative", {"narrative": narrative})
+                            # Chunks (if any) already streamed live via the
+                            # "custom" mode above — this is the final,
+                            # authoritative full text (also the only event for
+                            # paths that don't stream, e.g. schema_exploration).
+                            yield ("narrative", {"narrative": narrative})
 
                     # Surface any per-node error immediately
                     err = node_out.get("error_message", "")
                     if err:
-                        yield _sse("error", {"message": err})
+                        yield ("error", {"message": err})
 
             # ── 3. Persist the assistant's response ───────────────────────────
             rows_json = json.dumps(final.get("rows") or [], default=str)
@@ -228,6 +349,8 @@ async def stream_message(
                 conversation_id=conv_uuid,
                 role="assistant",
                 content=final.get("narrative", ""),
+                narrative_summary=final.get("narrative_summary") or None,
+                visualization=final.get("visualization"),
                 intent=final.get("intent"),
                 sql=final.get("generated_sql"),
                 columns=final.get("columns") or [],
@@ -249,12 +372,12 @@ async def stream_message(
             await db.commit()
 
             # query_id is the NLQueryHistory ID — frontend uses it for feedback
-            yield _sse("done", {"message_id": str(assistant_msg.id), "query_id": query_id})
+            yield ("done", {"message_id": str(assistant_msg.id), "query_id": query_id})
 
         except Exception as exc:
-            logger.error("Chat stream error for conversation %s: %s", conversation_id, exc)
+            logger.error("Chat pipeline error for conversation %s: %s", conversation_id, exc)
             try:
                 await db.rollback()
             except Exception:
                 pass
-            yield _sse("error", {"message": str(exc)})
+            yield ("error", {"message": str(exc)})

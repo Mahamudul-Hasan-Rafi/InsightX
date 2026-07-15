@@ -83,16 +83,55 @@ that quotes any identifier the model still produced without quotes.
 import asyncio
 import logging
 import uuid
+from typing import Any
 
+from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_ollama import OllamaEmbeddings
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.modules.nl_query import llm_client
 from app.modules.nl_query.schema_graph import build_schema_graph_sync, find_join_paths_sync
 
 logger = logging.getLogger(__name__)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Conversation history formatting (shared by intent_classifier_node and
+# sql_generator_node — see agent/nodes/intent_classifier.py and sql_generator.py)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def format_conversation_history(messages: list[BaseMessage]) -> str:
+    """
+    Format prior conversation turns into a plain-text block for inclusion in
+    an LLM prompt, so a follow-up question is understood as a refinement of
+    the previous turn rather than being classified/generated in isolation.
+
+    Assistant turns carry the SQL that was generated in additional_kwargs
+    (see chat/service.py:_load_recent_history) — kept OUT of msg.content so
+    chat_node's direct ChatOllama call (which uses these same messages as
+    literal conversation turns) never sees it and echoes it back. Here, where
+    we're flattening to a text block for the SQL-generation prompt, we pull
+    it back in — it's what a correction like "why only status A, give me the
+    count of all" actually needs to reference; the narrative alone isn't enough.
+
+    Returns "" when there's no history — callers should omit the surrounding
+    "Conversation So Far" heading entirely in that case, not emit it empty.
+    """
+    if not messages:
+        return ""
+
+    lines: list[str] = []
+    for msg in messages:
+        if isinstance(msg, HumanMessage):
+            lines.append(f"User: {msg.content}")
+            continue
+        sql = msg.additional_kwargs.get("sql")
+        if sql:
+            lines.append(f"Assistant: [Previous SQL]: {sql}\n[Answer]: {msg.content}")
+        else:
+            lines.append(f"Assistant: {msg.content}")
+    return "\n".join(lines)
 
 MAX_TABLES_IN_CONTEXT = 12
 
@@ -148,14 +187,39 @@ _DB_DISPLAY_NAMES: dict[str, str] = {
 # Oracle notes are built dynamically in build_sql_prompt so the actual
 # schema name appears in the example (EKYC."account") rather than a placeholder.
 _DB_SQL_NOTES_STATIC: dict[str, str] = {
+    "postgresql": (
+        "Use PostgreSQL syntax:\n"
+        "  - STRING COMPARISONS — wrap BOTH column and value in UPPER() for\n"
+        "    case-insensitive matching.  PostgreSQL string comparisons are\n"
+        "    case-sensitive by default.\n"
+        "    CORRECT:   WHERE UPPER(productType) = UPPER('conventional')\n"
+        "    WRONG:     WHERE productType = 'conventional'\n"
+        "               ↑ only matches exact case — 'Conventional' won't match\n"
+        "    Apply this to ALL string equality/inequality checks (=, !=, <>, IN).\n"
+        "  - Row limits: LIMIT N at end of query\n"
+        "  - Current datetime: NOW() or CURRENT_TIMESTAMP\n"
+        "  - String concat: col1 || col2 or CONCAT(col1, col2)"
+    ),
     "mssql": (
         "Use T-SQL (SQL Server) syntax:\n"
+        "  - STRING COMPARISONS — wrap BOTH column and value in UPPER() for\n"
+        "    guaranteed case-insensitive matching (default collation may vary).\n"
+        "    CORRECT:   WHERE UPPER(productType) = UPPER('conventional')\n"
+        "    WRONG:     WHERE productType = 'conventional'\n"
+        "               ↑ may match differently depending on collation\n"
+        "    Apply this to ALL string equality/inequality checks (=, !=, <>, IN).\n"
         "  - Row limits: SELECT TOP N ...  (not LIMIT)\n"
         "  - Current datetime: GETDATE()  (not NOW())\n"
         "  - String concat: CONCAT(col1, col2) or col1 + col2"
     ),
     "mysql": (
         "Use MySQL syntax:\n"
+        "  - STRING COMPARISONS — wrap BOTH column and value in UPPER() for\n"
+        "    guaranteed case-insensitive matching (default collation may vary).\n"
+        "    CORRECT:   WHERE UPPER(productType) = UPPER('conventional')\n"
+        "    WRONG:     WHERE productType = 'conventional'\n"
+        "               ↑ may match differently depending on collation\n"
+        "    Apply this to ALL string equality/inequality checks (=, !=, <>, IN).\n"
         "  - Row limits: LIMIT N at end of query\n"
         "  - Backtick identifiers if column names conflict with MySQL keywords"
     ),
@@ -531,14 +595,23 @@ async def _build_age_graph(
 # ─────────────────────────────────────────────────────────────────────────────
 
 async def select_relevant_tables(
-    datasource_id: str,
-    schema_name:   str,
-    tenant_id:     str,
-    question:      str,
-    db:            AsyncSession,
-    top_k:         int = MAX_TABLES_IN_CONTEXT,
+    datasource_id:  str,
+    schema_name:    str,
+    tenant_id:      str,
+    question:       str,
+    db:             AsyncSession,
+    top_k:          int = MAX_TABLES_IN_CONTEXT,
+    allowed_tables: set[str] | None = None,
 ) -> list[str]:
-    """Return top_k table names most semantically relevant to the question."""
+    """
+    Return top_k table names most semantically relevant to the question.
+
+    allowed_tables: from guards.get_allowed_tables(current_user) — table:{name}:read
+    client roles. None means unrestricted. Filtering happens IN the SQL so
+    ranking/limiting to top_k happens within the permitted set, not after —
+    see table_selector_node (the live-pipeline twin of this function) for
+    the same pattern with more detail.
+    """
     ds_uuid = uuid.UUID(datasource_id)
 
     count_result = await db.execute(
@@ -552,48 +625,55 @@ async def select_relevant_tables(
 
     if emb_count == 0:
         logger.info("No embeddings for %s/%s — using all annotated tables.", datasource_id, schema_name)
-        result = await db.execute(
-            text("""
-                SELECT DISTINCT table_name FROM (
-                    SELECT table_name FROM table_annotations
-                    WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
-                    UNION
-                    SELECT DISTINCT table_name FROM column_annotations
-                    WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
-                ) t
-                ORDER BY table_name LIMIT :k
-            """),
-            {"ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name, "k": top_k},
-        )
+        params: dict[str, Any] = {"ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name, "k": top_k}
+        query = """
+            SELECT DISTINCT table_name FROM (
+                SELECT table_name FROM table_annotations
+                WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
+                UNION
+                SELECT DISTINCT table_name FROM column_annotations
+                WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
+            ) t
+        """
+        if allowed_tables is not None:
+            query += " WHERE table_name = ANY(:allowed)"
+            params["allowed"] = list(allowed_tables)
+        query += " ORDER BY table_name LIMIT :k"
+        result = await db.execute(text(query), params)
         return [row[0] for row in result.all()]
 
     try:
-        q_vector  = await llm_client.embed_text(question)
+        embedder  = OllamaEmbeddings(
+            model=settings.ollama_embed_model,
+            base_url=settings.ollama_base_url,
+        )
+        q_vector  = await embedder.aembed_query(question)
         q_vec_str = "[" + ",".join(str(v) for v in q_vector) + "]"
     except Exception as e:
         logger.warning("Question embedding failed (%s) — alphabetical fallback.", e)
-        result = await db.execute(
-            text("""
-                SELECT table_name FROM m3_table_embeddings
-                WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
-                ORDER BY table_name LIMIT :k
-            """),
-            {"ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name, "k": top_k},
-        )
+        params = {"ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name, "k": top_k}
+        query = "SELECT table_name FROM m3_table_embeddings WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema"
+        if allowed_tables is not None:
+            query += " AND table_name = ANY(:allowed)"
+            params["allowed"] = list(allowed_tables)
+        query += " ORDER BY table_name LIMIT :k"
+        result = await db.execute(text(query), params)
         return [row[0] for row in result.all()]
 
     # FIX: CAST(:q_vec AS vector) — NOT :q_vec::vector
-    result = await db.execute(
-        text("""
-            SELECT table_name,
-                   1 - (embedding <=> CAST(:q_vec AS vector)) AS similarity
-            FROM m3_table_embeddings
-            WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
-            ORDER BY embedding <=> CAST(:q_vec AS vector)
-            LIMIT :k
-        """),
-        {"q_vec": q_vec_str, "ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name, "k": top_k},
-    )
+    params = {"q_vec": q_vec_str, "ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name, "k": top_k}
+    query = """
+        SELECT table_name,
+               1 - (embedding <=> CAST(:q_vec AS vector)) AS similarity
+        FROM m3_table_embeddings
+        WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
+    """
+    if allowed_tables is not None:
+        query += " AND table_name = ANY(:allowed)"
+        params["allowed"] = list(allowed_tables)
+    query += " ORDER BY embedding <=> CAST(:q_vec AS vector) LIMIT :k"
+
+    result   = await db.execute(text(query), params)
     rows     = result.mappings().all()
     selected = [r["table_name"] for r in rows]
     logger.info(
@@ -603,6 +683,46 @@ async def select_relevant_tables(
         question,
     )
     return selected
+
+
+async def get_known_columns(
+    datasource_id: str,
+    schema_name:   str,
+    tenant_id:     str,
+    table_names:   list[str],
+    db:            AsyncSession,
+) -> dict[str, set[str]]:
+    """
+    Returns {table_name: {column_name, ...}} for exactly the columns that get
+    shown to the LLM in the DDL (build_schema_context below only includes
+    columns that have a column_annotations row — unannotated columns are
+    never mentioned to the model at all).
+
+    Used by sql_validator.find_hallucinated_columns() to catch invented
+    column names (e.g. a plausible-sounding "grading" column on a table
+    called risk_grading that doesn't actually have one) before they ever
+    reach the real database — checking against the SAME set the model was
+    actually told about, not the full real schema, so this can't flag a
+    column as "hallucinated" that the model was never shown in the first
+    place (that would be a false positive against a different real gap —
+    missing annotations — not a hallucination).
+    """
+    if not table_names:
+        return {}
+    ds_uuid = uuid.UUID(datasource_id)
+    result = await db.execute(
+        text("""
+            SELECT table_name, column_name
+            FROM column_annotations
+            WHERE datasource_id = :ds_id AND tenant_id = :tid
+              AND schema_name = :schema AND table_name = ANY(:tables)
+        """),
+        {"ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name, "tables": table_names},
+    )
+    known: dict[str, set[str]] = {}
+    for r in result.mappings().all():
+        known.setdefault(r["table_name"], set()).add(r["column_name"])
+    return known
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -745,6 +865,25 @@ async def _get_join_paths(
     datasource_id: str,
     sql_fallback:  list[dict],
 ) -> list[dict]:
+    """
+    Attempt to find join paths via Apache AGE; fall back to the M2
+    table_relationships table if AGE is unavailable or finds nothing.
+ 
+    CHANGE: every branch now logs at WARNING (not DEBUG) so it is visible in
+    default uvicorn output, per query, whether AGE actually resolved the join
+    or the flat SQL fallback did.  Previously this was only logged on the
+    EXCEPTION path, at DEBUG level (invisible by default) — meaning there was
+    no way to tell, without changing log config, whether AGE was silently
+    failing on every single query.
+ 
+    Three possible outcomes, each now logged distinctly:
+      1. AGE succeeds with a non-empty path      → "resolved via Apache AGE"
+      2. AGE runs without error but finds nothing → "AGE found no path"
+      3. AGE raises (extension/permission/etc.)   → "AGE lookup failed"
+    In all three cases where AGE didn't produce a usable path, the SQL
+    fallback result is also logged with its own edge count, so a single log
+    line always tells you the final source of truth for that query's joins.
+    """
     try:
         loop  = asyncio.get_event_loop()
         paths = await loop.run_in_executor(
@@ -753,28 +892,61 @@ async def _get_join_paths(
             datasource_id, table_names,
         )
         if paths:
+            logger.warning(
+                "Join paths resolved via Apache AGE: %d edge(s) for tables %s.",
+                len(paths), table_names,
+            )
             return paths
+ 
+        # AGE ran without raising, but shortestPath found no edges at all —
+        # this happens when the graph is empty, or none of the selected
+        # tables have a JOINS_ON path between them yet.
+        logger.warning(
+            "Apache AGE returned no join paths for tables %s — falling back "
+            "to table_relationships.",
+            table_names,
+        )
     except Exception as e:
-        logger.debug("AGE join path lookup failed (%s) — SQL fallback.", e)
-
+        # AGE unavailable: extension not loaded, LOAD 'age' permission
+        # denied, graph doesn't exist, or any other connection/query error.
+        logger.warning(
+            "AGE join path lookup failed (%s) — falling back to "
+            "table_relationships.",
+            e,
+        )
+ 
     selected_set = set(table_names)
-    return [r for r in sql_fallback if r["from_table"] in selected_set and r["to_table"] in selected_set]
-
+    fallback_edges = [
+        r for r in sql_fallback
+        if r["from_table"] in selected_set and r["to_table"] in selected_set
+    ]
+    logger.warning(
+        "Join paths resolved via flat SQL fallback: %d edge(s) for tables %s.",
+        len(fallback_edges), table_names,
+    )
+    return fallback_edges
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 4.  Build the LLM prompt
 # ─────────────────────────────────────────────────────────────────────────────
 
 def build_sql_prompt(
-    question:       str,
-    schema_name:    str,
-    schema_context: str,
-    join_paths:     list[dict],
-    sql_model:      str,
-    engine:         str = "postgresql",
+    question:            str,
+    schema_name:         str,
+    schema_context:      str,
+    join_paths:          list[dict],
+    sql_model:           str,
+    engine:              str = "postgresql",
+    conversation_history: str = "",
 ) -> str:
     """
     Assemble the final LLM prompt for SQL generation.
+
+    conversation_history: pre-formatted output of format_conversation_history()
+    (empty string if this is the first turn) — inserted right before the
+    current question so a follow-up like "give me the count of all" is
+    generated as a refinement of the previous turn's SQL, not a fresh,
+    context-free query.
 
     ORACLE CHANGES:
       - Join conditions use double-quoted identifiers ("account"."customerId")
@@ -836,6 +1008,14 @@ def build_sql_prompt(
             f"     WRONG:     SELECT customerId  FROM {schema_name}.account\n"
             f"                                   ↑ Oracle looks for ACCOUNT → not found\n\n"
             f"  2. Use {schema_name}.\"tablename\" format — never bare table names.\n\n"
+            f"  3. STRING COMPARISONS — wrap BOTH column and value in UPPER() for\n"
+            f"     case-insensitive matching.  Oracle string comparisons are\n"
+            f"     case-sensitive by default.\n\n"
+            f"     CORRECT:   WHERE UPPER(\"productType\") = UPPER('conventional')\n"
+            f"     WRONG:     WHERE \"productType\" = 'conventional'\n"
+            f"                      ↑ only matches exact case — 'Conventional' won't match\n\n"
+            f"     Apply this to ALL string equality/inequality checks (=, !=, <>, IN).\n"
+            f"     Example with IN: WHERE UPPER(\"status\") IN (UPPER('active'), UPPER('pending'))\n\n"
             f"  Other Oracle syntax rules:\n"
             f"  - Row limits: FETCH FIRST N ROWS ONLY  (not LIMIT)\n"
             f"  - Current date: SYSDATE or CURRENT_TIMESTAMP  (not NOW())\n"
@@ -870,9 +1050,25 @@ def build_sql_prompt(
         f"No INSERT, UPDATE, DELETE, DROP, CREATE, or any write operation.\n"
         f"{rule2}\n"
         f"3. Join tables ONLY using the relationships under 'Join Relationships'.\n"
-        f"4. If a column description mentions a required filter, always apply it.\n"
-        f"5. Output ONLY the complete SQL query — no explanation, no markdown "
+        f"4. STRING FILTERS — wrap BOTH the column and the literal value in UPPER() "
+        f"for ALL string comparisons in WHERE clauses (=, !=, <>, IN, NOT IN). This "
+        f"ensures case-insensitive matching so 'conventional', 'Conventional', and "
+        f"'CONVENTIONAL' all match. Example: WHERE UPPER(productType) = UPPER('conventional')\n"
+        f"5. If a column description mentions a default/required filter, apply it "
+        f"UNLESS the user's CURRENT question explicitly asks to remove, ignore, or "
+        f"include all values for that filter (e.g. \"all statuses\", \"regardless of "
+        f"status\", \"including inactive\") — in that case, honor the user's explicit "
+        f"request instead of the column description's default.\n"
+        f"6. If 'Conversation So Far' is present below, treat the current question as "
+        f"a continuation of it — a short or corrective follow-up (e.g. \"give me the "
+        f"count of all\") refines or overrides the previous turn's SQL rather than "
+        f"being a brand-new, unrelated query.\n"
+        f"7. Output ONLY the complete SQL query — no explanation, no markdown "
         f"fences, no preamble."
+    )
+
+    history_block = (
+        f"\n### Conversation So Far\n{conversation_history}\n" if conversation_history else ""
     )
 
     # ── Model-specific prompt formats ─────────────────────────────────────────
@@ -888,7 +1084,8 @@ def build_sql_prompt(
             f"### Join Relationships\n"
             f"{join_block}\n"
             f"{notes_block}"
-            f"### {rules}\n\n"
+            f"### {rules}\n"
+            f"{history_block}\n"
             f"### Answer\n"
             f"Given the database schema, here is the complete SQL query that "
             f"answers [QUESTION]: {question}\n"
@@ -903,7 +1100,8 @@ def build_sql_prompt(
             f"{schema_context}\n"
             f"Join relationships:\n{join_block}\n"
             f"{notes_block}"
-            f"{rules}\n\n"
+            f"{rules}\n"
+            f"{history_block}\n"
             f"Output ONLY the SQL query, nothing else. [/INST]\n"
         )
 
@@ -917,9 +1115,29 @@ def build_sql_prompt(
             f"Schema ({schema_name}):\n{schema_context}\n"
             f"Join relationships:\n{join_block}\n"
             f"{notes_block}"
+            f"{history_block}"
             f"Question: {question}\n"
             f"<|end_header_id|>\n\n"
             f"<|start_header_id|>assistant<|end_header_id|>\n"
+        )
+
+    if "qwen" in sql_model.lower():
+        # Qwen (Qwen2/2.5/3, including the -Coder variants) uses ChatML-style
+        # special tokens rather than Llama's <|start_header_id|> format —
+        # <|im_start|>{role} ... <|im_end|>, same three roles (system/user/assistant).
+        return (
+            f"<|im_start|>system\n"
+            f"You are an expert {db_flavor} SQL generator.\n"
+            f"{rules}\n"
+            f"<|im_end|>\n"
+            f"<|im_start|>user\n"
+            f"Schema ({schema_name}):\n{schema_context}\n"
+            f"Join relationships:\n{join_block}\n"
+            f"{notes_block}"
+            f"{history_block}"
+            f"Question: {question}\n"
+            f"<|im_end|>\n"
+            f"<|im_start|>assistant\n"
         )
 
     # Generic fallback
@@ -929,7 +1147,8 @@ def build_sql_prompt(
         f"{schema_context}\n"
         f"JOIN RELATIONSHIPS:\n{join_block}\n"
         f"{notes_block}\n"
-        f"{rules}\n\n"
+        f"{rules}\n"
+        f"{history_block}\n"
         f"QUESTION: {question}\n\n"
         f"SQL QUERY:\n"
     )

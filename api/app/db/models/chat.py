@@ -34,7 +34,7 @@ from sqlalchemy import (
     TIMESTAMP,
     func,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -65,7 +65,7 @@ class Conversation(Base):
     created_at:    Mapped[datetime]  = mapped_column(TIMESTAMP, nullable=False, server_default=func.now())
     updated_at:    Mapped[datetime]  = mapped_column(TIMESTAMP, nullable=False, server_default=func.now(), onupdate=func.now())
 
-    messages: Mapped[list["ChatMessage"]] = relationship(
+    messages:   Mapped[list["ChatMessage"]] = relationship(
         "ChatMessage",
         back_populates="conversation",
         order_by="ChatMessage.created_at",
@@ -107,6 +107,24 @@ class ChatMessage(Base):
     tables_used:  Mapped[Optional[list]] = mapped_column(ARRAY(Text), nullable=True)
     query_id:     Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
     error_message: Mapped[Optional[str]] = mapped_column(Text,        nullable=True)
+
+    # One-sentence version of `content`, generated in the same LLM call as
+    # the full narrative (see result_analyzer_node). Recalled in place of
+    # `content` when a later turn rehydrates conversation history, so a long
+    # session doesn't balloon future prompts with full paragraphs from every
+    # prior turn — the SQL column above is still kept verbatim regardless,
+    # only the prose gets compacted. NULL for user messages, conversational
+    # replies, and any row written before this column existed — callers fall
+    # back to `content` in that case. Never shown in the UI.
+    narrative_summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    # Visualization envelope matching VISUALIZATION_SPEC.md (vizType/title/data),
+    # or NULL when the turn had nothing to visualize (empty result, or a
+    # conversational reply). JSONB (not TEXT, unlike `rows` above) because
+    # this is small, structured, and there's no reason to ever need to query
+    # inside it — the choice here is just "small object" vs "large opaque
+    # blob," not a functional requirement either way.
+    visualization: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP, nullable=False, server_default=func.now())
 

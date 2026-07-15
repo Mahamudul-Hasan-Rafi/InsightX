@@ -5,6 +5,8 @@ import useSWR from 'swr';
 import useSWRMutation from 'swr/mutation';
 import Icon from '@/app/component/common/Icon';
 import DBLogo from '@/app/component/datasource/DBLogo';
+import { useAuth } from '@/app/component/auth/AuthProvider';
+import { getAllowedNames, hasRole, isNameAllowed } from '@/lib/utils/roles.utils';
 import { DB_TYPES } from '@/lib/dummy-data';
 import type { DbType } from '@/lib/types';
 import {
@@ -24,9 +26,11 @@ import {
   postSchemaRelationship,
   deleteSchemaRelationship,
   postSyncRelationships,
+  postGenerateAnnotations,
 } from '@/config/url.config';
 
 import { toast } from '@/lib/utils/toast.utils';
+import { postEventStream } from '@/lib/utils/sse.utils';
 import type {
   ColumnMeta,
   ColumnMetaListResult,
@@ -941,14 +945,27 @@ function formatRowCount(count: number): string {
   return count.toLocaleString();
 }
 
-function TableCard({ obj, onClick }: { obj: SchemaObject; onClick?: () => void }) {
+function TableCard({
+  obj,
+  onClick,
+  locked,
+}: {
+  obj: SchemaObject;
+  onClick?: () => void;
+  /** No table:{name}:read role — shown but not enterable. Backend enforces
+   *  this independently (datasources/router.py, annotations/router.py); this
+   *  is only so the UI doesn't invite a click that the API will just reject. */
+  locked?: boolean;
+}) {
   const isView = obj.type === 'VIEW';
-  const iconBg = isView ? 'oklch(0.92 0.04 280)' : 'oklch(0.91 0.05 240)';
-  const iconColor = isView ? 'oklch(0.45 0.18 280)' : 'oklch(0.48 0.18 240)';
+  const iconBg = locked ? 'var(--surface-3)' : isView ? 'oklch(0.92 0.04 280)' : 'oklch(0.91 0.05 240)';
+  const iconColor = locked ? 'var(--text-faint)' : isView ? 'oklch(0.45 0.18 280)' : 'oklch(0.48 0.18 240)';
+  const clickable = onClick && !locked;
 
   return (
     <div
-      onClick={onClick}
+      onClick={clickable ? onClick : undefined}
+      title={locked ? "You don't have permission to access this table." : undefined}
       style={{
         padding: '18px 20px',
         borderRadius: 14,
@@ -957,17 +974,18 @@ function TableCard({ obj, onClick }: { obj: SchemaObject; onClick?: () => void }
         display: 'flex',
         alignItems: 'center',
         gap: 16,
-        cursor: onClick ? 'pointer' : undefined,
+        cursor: clickable ? 'pointer' : locked ? 'not-allowed' : undefined,
+        opacity: locked ? 0.55 : 1,
         transition: 'border-color 0.15s, box-shadow 0.15s',
       }}
       onMouseEnter={(e) => {
-        if (!onClick) return;
+        if (!clickable) return;
         const el = e.currentTarget as HTMLDivElement;
         el.style.borderColor = 'var(--accent)';
         el.style.boxShadow = '0 0 0 2px var(--accent-ring)';
       }}
       onMouseLeave={(e) => {
-        if (!onClick) return;
+        if (!clickable) return;
         const el = e.currentTarget as HTMLDivElement;
         el.style.borderColor = 'var(--border-soft)';
         el.style.boxShadow = 'none';
@@ -986,7 +1004,7 @@ function TableCard({ obj, onClick }: { obj: SchemaObject; onClick?: () => void }
           flexShrink: 0,
         }}
       >
-        <Icon name="table" size={20} style={{ color: iconColor }} />
+        <Icon name={locked ? 'lock' : 'table'} size={20} style={{ color: iconColor }} />
       </div>
 
       {/* Name + meta */}
@@ -1004,14 +1022,20 @@ function TableCard({ obj, onClick }: { obj: SchemaObject; onClick?: () => void }
           {obj.name}
         </div>
         <div style={{ fontSize: 12, color: 'var(--text-faint)' }}>
-          {formatRowCount(obj.row_count)} rows
-          <span style={{ margin: '0 5px', opacity: 0.35 }}>·</span>
-          {obj.column_count} cols
+          {locked ? (
+            'No access'
+          ) : (
+            <>
+              {formatRowCount(obj.row_count)} rows
+              <span style={{ margin: '0 5px', opacity: 0.35 }}>·</span>
+              {obj.column_count} cols
+            </>
+          )}
         </div>
       </div>
 
       {/* Type badge */}
-      {isView && (
+      {isView && !locked && (
         <span
           className="pill"
           style={{
@@ -1046,6 +1070,9 @@ function TableBrowserView({
     ENGINE_DISPLAY[source.engine] ??
     { slug: 'oracle', letter: '?', color: '#888', label: source.engine };
   const schema = source.default_schema;
+
+  const { user } = useAuth();
+  const allowedTables = getAllowedNames(user.roles, 'table', 'read');
 
   const [currentPage, setCurrentPage] = useState(1);
   const [allObjects, setAllObjects] = useState<SchemaObject[]>([]);
@@ -1359,6 +1386,7 @@ function TableBrowserView({
                   key={`${obj.type}-${obj.name}`}
                   obj={obj}
                   onClick={() => onTableSelected(obj)}
+                  locked={!isNameAllowed(allowedTables, obj.name)}
                 />
               ))}
             </div>
@@ -1482,6 +1510,14 @@ function TableAnnotationView({
   schema: string;
   onBack: () => void;
 }) {
+  const { user } = useAuth();
+  // Whole-datasource/table read access already got the user here (locked
+  // table cards block entry otherwise) — this is the SEPARATE permission for
+  // triggering AI generation specifically, checked again by the backend
+  // (annotations/router.py::generate_table_annotations) regardless of this
+  // client-side gate.
+  const canGenerate = hasRole(user.roles, 'feat:annotation:generate');
+
   const [activeTab, setActiveTab] = useState<'columns' | 'relationships'>('columns');
   const [columnMeta, setColumnMeta] = useState<ColumnMeta[]>([]);
   const [annotationDrafts, setAnnotationDrafts] = useState<Record<string, string>>({});
@@ -1490,6 +1526,11 @@ function TableAnnotationView({
   const [metaError, setMetaError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [generating, setGenerating] = useState(false);
+  const [generateError, setGenerateError] = useState<string | null>(null);
+  const [generateSummary, setGenerateSummary] = useState<{ generated: number; skipped: number } | null>(null);
+  const [generatingColumn, setGeneratingColumn] = useState<string | null>(null);
+  const [overwriteExisting, setOverwriteExisting] = useState(false);
   const [savedOk, setSavedOk] = useState(false);
   const [relationships, setRelationships] = useState<Relationship[]>([]);
   const [relsLoading, setRelsLoading] = useState(true);
@@ -1562,6 +1603,67 @@ function TableAnnotationView({
     }
   }
 
+  async function handleGenerateWithAI() {
+    setGenerating(true);
+    setGenerateError(null);
+    setGenerateSummary(null);
+    try {
+      await postEventStream(
+        postGenerateAnnotations,
+        {
+          datasource_id: source.id,
+          schema_name: schema,
+          table_name: table.name,
+          overwrite: overwriteExisting,
+        },
+        (event, data) => {
+          if (event === 'table_description') {
+            setTableDesc(data.description ?? '');
+          } else if (event === 'column') {
+            setAnnotationDrafts((p) => ({ ...p, [data.column_name]: data.annotation ?? '' }));
+          } else if (event === 'done') {
+            setGenerateSummary({ generated: data.generated_count ?? 0, skipped: data.skipped_count ?? 0 });
+          } else if (event === 'error') {
+            setGenerateError(data.message ?? 'Generation failed');
+          }
+        },
+      );
+    } catch (err) {
+      setGenerateError(err instanceof Error ? err.message : 'Generation failed');
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  /** Per-row "regenerate with AI" icon — same pipeline as handleGenerateWithAI, scoped to one column. */
+  async function handleGenerateColumn(columnName: string) {
+    setGeneratingColumn(columnName);
+    setGenerateError(null);
+    try {
+      await postEventStream(
+        postGenerateAnnotations,
+        {
+          datasource_id: source.id,
+          schema_name: schema,
+          table_name: table.name,
+          overwrite: true,
+          column_name: columnName,
+        },
+        (event, data) => {
+          if (event === 'column') {
+            setAnnotationDrafts((p) => ({ ...p, [data.column_name]: data.annotation ?? '' }));
+          } else if (event === 'error') {
+            setGenerateError(data.message ?? 'Generation failed');
+          }
+        },
+      );
+    } catch (err) {
+      setGenerateError(err instanceof Error ? err.message : 'Generation failed');
+    } finally {
+      setGeneratingColumn(null);
+    }
+  }
+
   async function handleAddRelationship() {
     if (!newRel.from_column.trim() || !newRel.to_table.trim() || !newRel.to_column.trim()) return;
     setRelSaving(true);
@@ -1608,7 +1710,7 @@ function TableAnnotationView({
             </span>
           </div>
         </div>
-        <div className="row" style={{ gap: 8 }}>
+        <div className="row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           {savedOk && (
             <span className="pill pill-green" style={{ padding: '6px 12px' }}>
               <Icon name="check" size={13} /> Saved
@@ -1618,6 +1720,44 @@ function TableAnnotationView({
             <span className="pill pill-red" style={{ padding: '6px 12px', maxWidth: 260 }}>
               ⚠ {saveError}
             </span>
+          )}
+          {generateSummary && (
+            <span className="pill pill-green" style={{ padding: '6px 12px' }}>
+              <Icon name="check" size={13} />
+              Generated {generateSummary.generated}, skipped {generateSummary.skipped}
+            </span>
+          )}
+          {generateError && (
+            <span className="pill pill-red" style={{ padding: '6px 12px', maxWidth: 260 }}>
+              ⚠ {generateError}
+            </span>
+          )}
+          {canGenerate && (
+            <>
+              <label
+                style={{
+                  display: 'flex', alignItems: 'center', gap: 5,
+                  fontSize: 12, color: 'var(--text-faint)', cursor: 'pointer', whiteSpace: 'nowrap',
+                }}
+                title="If off, columns/description that already have manual text are left untouched"
+              >
+                <input
+                  type="checkbox"
+                  checked={overwriteExisting}
+                  onChange={(e) => setOverwriteExisting(e.target.checked)}
+                />
+                Overwrite existing
+              </label>
+              <button
+                className={`btn btn-ai-generate ${generating ? 'generating' : ''}`}
+                onClick={handleGenerateWithAI}
+                disabled={generating || metaLoading || !!generatingColumn}
+                title="Generate table and column descriptions with AI"
+              >
+                <Icon name="sparkle" size={14} />
+                {generating ? 'Generating…' : 'Generate with AI'}
+              </button>
+            </>
           )}
           <button
             className="btn btn-primary"
@@ -1631,18 +1771,20 @@ function TableAnnotationView({
       </div>
 
       {/* Table description */}
-      <div className="card card-pad" style={{ marginBottom: 20 }}>
-        <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text-faint)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 10 }}>
-          Table description
+      <div className={generating ? 'ai-border-wrapper' : ''}>
+        <div className="card card-pad" style={{ marginBottom: 20 }}>
+          <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text-faint)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 10 }}>
+            Table description
+          </div>
+          <textarea
+            className="input"
+            rows={3}
+            placeholder="Describe this table in plain language. This helps the AI understand the table's purpose…"
+            value={tableDesc}
+            onChange={(e) => setTableDesc(e.target.value)}
+            style={{ width: '100%', resize: 'vertical', fontSize: 13 }}
+          />
         </div>
-        <textarea
-          className="input"
-          rows={3}
-          placeholder="Describe this table in plain language. This helps the AI understand the table's purpose…"
-          value={tableDesc}
-          onChange={(e) => setTableDesc(e.target.value)}
-          style={{ width: '100%', resize: 'vertical', fontSize: 13 }}
-        />
       </div>
 
       {/* Tabs */}
@@ -1680,51 +1822,66 @@ function TableAnnotationView({
             </div>
           )}
           {!metaLoading && !metaError && columnMeta.length > 0 && (
-            <div className="card" style={{ overflow: 'hidden' }}>
-              <table className="annot-table">
-                <thead>
-                  <tr>
-                    <th style={{ width: '28%' }}>Column</th>
-                    <th style={{ width: '18%' }}>Type</th>
-                    <th>Annotation</th>
-                    <th style={{ width: 80, textAlign: 'center' }}>Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {columnMeta.map((col) => {
-                    const val = annotationDrafts[col.name] ?? '';
-                    return (
-                      <tr key={col.name}>
-                        <td>
-                          <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                            <span className="mono" style={{ fontSize: 13, fontWeight: 600 }}>{col.name}</span>
-                            {col.is_primary_key && <span className="col-key pk">PK</span>}
-                            {col.is_foreign_key && <span className="col-key fk">FK</span>}
-                          </div>
-                        </td>
-                        <td className="mono" style={{ color: 'var(--text-faint)', fontSize: 12 }}>{col.type}</td>
-                        <td>
-                          <input
-                            className="annot-input"
-                            value={val}
-                            placeholder="Describe this column…"
-                            onChange={(e) =>
-                              setAnnotationDrafts((p) => ({ ...p, [col.name]: e.target.value }))
-                            }
-                          />
-                        </td>
-                        <td style={{ textAlign: 'center' }}>
-                          {val.trim() ? (
-                            <Icon name="check" size={15} style={{ color: 'var(--success)' }} />
-                          ) : (
-                            <span className="pill pill-amber" style={{ fontSize: 10.5 }}>Empty</span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+            <div className={generating ? 'ai-border-wrapper' : ''}>
+              <div className="card" style={{ overflow: 'hidden' }}>
+                <table className="annot-table">
+                  <thead>
+                    <tr>
+                      <th style={{ width: '28%' }}>Column</th>
+                      <th style={{ width: '18%' }}>Type</th>
+                      <th>Annotation</th>
+                      <th style={{ width: 80, textAlign: 'center' }}>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {columnMeta.map((col) => {
+                      const val = annotationDrafts[col.name] ?? '';
+                      return (
+                        <tr key={col.name} className={generatingColumn === col.name ? 'annot-row-generating' : ''}>
+                          <td>
+                            <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                              <span className="mono" style={{ fontSize: 13, fontWeight: 600 }}>{col.name}</span>
+                              {col.is_primary_key && <span className="col-key pk">PK</span>}
+                              {col.is_foreign_key && <span className="col-key fk">FK</span>}
+                            </div>
+                          </td>
+                          <td className="mono" style={{ color: 'var(--text-faint)', fontSize: 12 }}>{col.type}</td>
+                          <td>
+                            <div className="annot-input-wrap">
+                              <input
+                                className="annot-input"
+                                value={val}
+                                placeholder="Describe this column…"
+                                onChange={(e) =>
+                                  setAnnotationDrafts((p) => ({ ...p, [col.name]: e.target.value }))
+                                }
+                              />
+                              {canGenerate && (
+                                <button
+                                  type="button"
+                                  className={`annot-row-ai-btn${generatingColumn === col.name ? ' spinning' : ''}`}
+                                  onClick={() => handleGenerateColumn(col.name)}
+                                  disabled={generating || !!generatingColumn}
+                                  title="Regenerate this column's annotation with AI"
+                                >
+                                  <Icon name="sparkle" size={14} stroke={2.2} />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                          <td style={{ textAlign: 'center' }}>
+                            {val.trim() ? (
+                              <Icon name="check" size={15} style={{ color: 'var(--success)' }} />
+                            ) : (
+                              <span className="pill pill-amber" style={{ fontSize: 10.5 }}>Empty</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
         </>

@@ -50,3 +50,51 @@ def require_role(role: str) -> Callable:
     # Give the inner function a unique name so FastAPI generates distinct dependency keys
     _checker.__name__ = f"require_role_{role.replace(':', '_')}"
     return _checker
+
+
+# ── Fine-grained, per-resource permission sets ──────────────────────────────
+#
+# Unlike require_role() (all-or-nothing per operation), these derive the SET
+# of resource names a user may act on from their client_roles — used to
+# filter query results / candidate lists rather than reject a whole request.
+#
+# feat:{datasource_name}:read — which datasources a user may see/use at all.
+# table:{table_name}:read     — which tables within an allowed datasource a
+#                                user's queries may actually touch.
+#
+# Roles are provisioned automatically by app/core/keycloak_roles.py.
+
+def _parse_role(role: str) -> tuple[str, str, str] | None:
+    """Split "prefix:name:permission" into its 3 parts, or None if malformed."""
+    parts = role.split(":")
+    if len(parts) != 3:
+        return None
+    return parts[0], parts[1], parts[2]
+
+
+def _allowed_names(current_user: dict, prefix: str) -> set[str] | None:
+    """
+    Returns the set of resource names granted via "{prefix}:{name}:read"
+    client roles, or None if the user is unrestricted (same insightx-admin
+    bypass require_role() uses — an empty set would incorrectly mean "no
+    access to anything," so "no restriction" needs its own sentinel).
+    """
+    if "insightx-admin" in current_user.get("roles", []):
+        return None
+
+    names: set[str] = set()
+    for role in current_user.get("client_roles", []):
+        parsed = _parse_role(role)
+        if parsed and parsed[0] == prefix and parsed[2] == "read":
+            names.add(parsed[1])
+    return names
+
+
+def get_allowed_datasources(current_user: dict) -> set[str] | None:
+    """Datasource names this user may see/use — None means unrestricted."""
+    return _allowed_names(current_user, "feat")
+
+
+def get_allowed_tables(current_user: dict) -> set[str] | None:
+    """Table names this user's queries may touch — None means unrestricted."""
+    return _allowed_names(current_user, "table")

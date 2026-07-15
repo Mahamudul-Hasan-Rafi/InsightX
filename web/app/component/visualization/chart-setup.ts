@@ -64,7 +64,12 @@ export function ensureChartsRegistered(): void {
   // resolved config. Reassigning to `{ duration: 350 }` drops `type`, so the
   // interpolator lookup returns undefined and Animation.tick throws
   // "this._fn is not a function". Setting the property preserves those keys.
-  Chart.defaults.animation.duration = 350;
+  // (Chart.js's own type allows `animation: false`, which has no `duration` —
+  // guard rather than assert, since a bare cast would silently break if that
+  // were ever actually true.)
+  if (Chart.defaults.animation) {
+    Chart.defaults.animation.duration = 350;
+  }
 
   registered = true;
 }

@@ -59,13 +59,37 @@ class Settings(BaseSettings):
 
     # --- Keycloak / token introspection ---
     keycloak_url: str = ""
-    keycloak_realm: str = "InsightX"
+    keycloak_realm: str = "InsigthX"
     keycloak_client_id: str = "InsightX"
     keycloak_client_secret: str = ""
     # --- Token Introspection Cache ---
     # Prevents excessive calls to Keycloak by caching token validation results for a short period.
     # Units: seconds
     introspect_cache_ttl_seconds: int = 30
+
+    # --- Keycloak admin API (role provisioning) ---
+    # Separate from the InsightX client's own OAuth credentials above — a
+    # realm-admin account used to call the Admin REST API and create client
+    # roles. Used both by app startup's automatic role sync (see
+    # keycloak_role_sync_* below) and by scripts/publish_keycloak_roles.py.
+    keycloak_admin_realm:      str = "master"
+    keycloak_admin_client_id:  str = "admin-cli"
+    keycloak_admin_username:   str = ""
+    keycloak_admin_password:   str = ""
+
+    # --- Keycloak role auto-sync (runs on every app startup) ---
+    # Ensures feat:{datasource_name}:read and table:{table_name}:read exist
+    # on the InsightX client for every currently registered datasource's
+    # annotated tables (see app/core/keycloak_roles.py). Runs as a
+    # non-blocking background task in main.py's lifespan() — never delays
+    # startup or crashes it if Keycloak/admin credentials aren't available
+    # (expected in dev mode).
+    keycloak_role_sync_enabled: bool = True
+    # Comma-separated datasource names to leave out entirely — e.g. the
+    # InsightX metadata DB itself, if it's registered as a datasource for
+    # testing and its internal tables (user, role, datasources, ...)
+    # shouldn't get read roles.
+    keycloak_role_sync_exclude_datasources: str = ""
 
     # --- BFF OAuth / session cookies ---
     # redirect_uri must be registered in Keycloak as a valid Redirect URI.
@@ -107,7 +131,7 @@ class Settings(BaseSettings):
 
     # Model for generating vector embeddings of table descriptions.
     # nomic-embed-text: 768-dim, fast on CPU, purpose-built for retrieval.
-    ollama_embed_model: str = "nomic-embed-text"
+    ollama_embed_model: str = "snowflake-arctic-embed2:latest"
 
     # Model for SQL generation (text-to-SQL).
     # sqlcoder:7b is the best local SQL model available on Ollama.
@@ -117,6 +141,14 @@ class Settings(BaseSettings):
 
     # Model for generating plain-English narrative of query results.
     ollama_narrative_model: str = "llama3.1:8b"
+
+    # Model for AI-generated table/column annotations (M2 "Generate with AI").
+    # Deliberately a bigger, general-purpose model (not the SQL-specialised
+    # ollama_sql_model) — this task requires writing precise prose that
+    # explicitly disambiguates a table from OTHER similarly-named/related
+    # tables already documented in the schema, which is a nuanced-reasoning
+    # writing task, not a code-generation one.
+    ollama_annotation_model: str = "qwen3-coder:30b"
 
     # HTTP timeout for Ollama calls (seconds).
     # Local 7B models on consumer GPUs take ~10-30s.
@@ -135,6 +167,23 @@ class Settings(BaseSettings):
 
     # asyncpg connection timeout (seconds).
     nl_query_connection_timeout_seconds: int = 10
+
+    # ── MCP server (mcp/server.py) — exposes the NL-to-SQL pipeline as an ────
+    # ── "ask_database" tool for external MCP clients (Claude Desktop, Claude ─
+    # ── Code, partner systems). Runs as its own standalone process, but      ─
+    # ── imports this same Settings object rather than maintaining a second   ─
+    # ── config system.                                                       ─
+
+    # Port the standalone MCP server listens on (streamable-http transport).
+    mcp_port: int = 8100
+
+    # Public URL of the MCP server itself — used as the OAuth resource
+    # identifier (RFC 8707) so tokens can be bound to this specific resource.
+    mcp_resource_server_url: str = "http://localhost:8100"
+
+    # OAuth scope required to call ask_database. Must match a client scope
+    # configured on the Keycloak confidential client registered for MCP callers.
+    mcp_required_scope: str = "insightx:ask_database"
 
 @lru_cache()
 def get_settings() -> Settings:

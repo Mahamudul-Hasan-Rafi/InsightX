@@ -149,6 +149,12 @@ export const deleteSchemaRelationship = (
 ) =>
   `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/relationships/${relId}`;
 
+/**
+ * POST AI-generate a table's description + column annotations (SSE stream).
+ * Body: { datasource_id, schema_name, table_name, overwrite }
+ */
+export const postGenerateAnnotations = `${baseURL}/api/v1/annotations/generate`;
+
 // ---------------------------------------------------------------------------
 // NL-to-SQL (M3) — natural language querying
 // ---------------------------------------------------------------------------
@@ -204,3 +210,28 @@ export const postNLQueryFeedback = (datasourceId: string, queryId: string) =>
  * No auth required.
  */
 export const getNLQueryHealth = () => `${baseURL}/api/v1/nl-query/health`;
+
+// ---------------------------------------------------------------------------
+// Chat (M3) — conversation CRUD (plain REST). Sending a message is NOT here —
+// it goes over Socket.IO instead (see web/lib/utils/socket.utils.ts) for
+// realtime delivery with automatic long-polling → WebSocket upgrade.
+// ---------------------------------------------------------------------------
+
+/** POST create a new conversation. Body: { datasource_id, schema_name } */
+export const postConversation = `${baseURL}/api/v1/chat/conversations`;
+
+/** GET list the caller's conversations, newest first. */
+export const getConversations = `${baseURL}/api/v1/chat/conversations`;
+
+/**
+ * GET a single conversation.
+ * Pass `limit` to fetch only the most recent N messages instead of the full
+ * thread — used by reconnect reconciliation, which only needs to check
+ * whether one stranded turn resolved, not replay the whole conversation.
+ */
+export const getConversation = (id: string, limit?: number) =>
+  `${baseURL}/api/v1/chat/conversations/${id}` + (limit ? `?limit=${limit}` : "");
+
+/** DELETE a conversation and all its messages. */
+export const deleteConversation = (id: string) =>
+  `${baseURL}/api/v1/chat/conversations/${id}`;

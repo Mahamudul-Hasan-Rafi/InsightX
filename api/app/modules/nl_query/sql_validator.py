@@ -97,21 +97,21 @@ def extract_sql_from_llm_output(raw: str) -> str:
     """
     # Step 1: strip ANSI codes
     text = strip_ansi(raw).strip()
-
+ 
     if not text:
         return ""
-
-    # Step 2: markdown code block (most reliable extraction path)
+ 
+    # Step 2: markdown code block (most reliable extraction path — requires
+    # BOTH an opening and closing fence)
     md_match = re.search(
         r'```(?:sql|SQL|postgresql|pgsql|postgres)?\s*(.*?)```',
         text,
         re.DOTALL,
     )
     if md_match:
-        return md_match.group(1).strip()
-
-    # Step 3: find SELECT or WITH anywhere in the text
-    # This handles models that prefix with "Here is the SQL query:\n\nSELECT..."
+        return _sanitize_sql(md_match.group(1).strip())
+ 
+    # Step 3: find SELECT or WITH statement anywhere in the text
     select_match = re.search(
         r'((?:--[^\n]*\n\s*)*(?:WITH\s|SELECT\s|\(SELECT).*)',
         text,
@@ -119,22 +119,43 @@ def extract_sql_from_llm_output(raw: str) -> str:
     )
     if select_match:
         candidate = select_match.group(1).strip()
-        # Truncate after the first complete statement (semicolon at end of line
-        # or double-newline that starts explanation prose).
         candidate = _truncate_after_first_statement(candidate)
-        return candidate
-
-    # Step 4: SELECT reconstruction for partial outputs.
-    # If the text starts with a column reference (word.word or just word) and
-    # contains FROM, it is likely a continuation that's missing SELECT.
-    # This is the safety net for the old SELECT-suffix prompt bug.
+        return _sanitize_sql(candidate)
+ 
+    # Step 4: SELECT reconstruction for partial outputs (missing SELECT keyword)
     if _looks_like_select_continuation(text):
         logger.info("SQL missing SELECT keyword — prepending it (model produced partial statement).")
         reconstructed = "SELECT " + text.strip()
-        return _truncate_after_first_statement(reconstructed)
-
+        return _sanitize_sql(_truncate_after_first_statement(reconstructed))
+ 
     # Step 5: last resort — return the cleaned text
-    return _truncate_after_first_statement(text)
+    return _sanitize_sql(_truncate_after_first_statement(text))
+
+def _sanitize_sql(sql: str) -> str:
+    """
+    Strip orphan markdown fence markers that survive extraction.
+ 
+    This handles the case where the model opens a ```sql fence but a `stop`
+    token (configured in llm_client.generate_sql) or a retry cuts the
+    response off before a closing fence appears. The primary md_match regex
+    in extract_sql_from_llm_output requires BOTH fences to match, so an
+    unclosed opening fence falls through to the SELECT-detection regex,
+    which has no concept of markdown and will happily include a stray ```
+    line as part of the "SQL" text — breaking sqlglot parsing downstream.
+ 
+    Also strips a stray fence anywhere else in the string (e.g. a fence that
+    appears mid-statement because the model echoed part of a previous turn),
+    not just at the start/end, since the exact position varies.
+    """
+    if not sql:
+        return sql
+ 
+    # Remove any standalone fence-marker line (``` alone, or ```sql etc.)
+    # wherever it appears — start, middle, or end of the string.
+    sql = re.sub(r'```\w*', '', sql)
+ 
+    # A fence strip can leave a trailing/leading blank line — trim it.
+    return sql.strip()
 
 
 def _looks_like_select_continuation(text: str) -> bool:
@@ -171,8 +192,32 @@ def _truncate_after_first_statement(sql: str) -> str:
     # If there's a semicolon, take everything up to and including it.
     semi_match = re.search(r';', sql)
     if semi_match:
-        return sql[:semi_match.end()].strip()
-    return sql.strip()
+        sql = sql[:semi_match.end()]
+    return _strip_stray_fence(sql.strip())
+
+
+# Matches a leading OR trailing markdown fence marker (3+ backticks, optional
+# language tag on the leading one) with any surrounding whitespace.
+_STRAY_FENCE_RE = re.compile(r'^\s*`{3,}\w*\s*|\s*`{3,}\s*$')
+
+
+def _strip_stray_fence(sql: str) -> str:
+    """
+    Remove an UNBALANCED leading/trailing markdown fence marker.
+
+    extract_sql_from_llm_output()'s step 2 only strips a fence when BOTH an
+    opening and closing ``` are present in one regex match — it can't match
+    at all when a model emits just a single stray fence (e.g. a trailing ```
+    with no matching opening one, which happens when the model doesn't wrap
+    its whole answer in a code block but still tacks on a closing fence out
+    of habit). A lone ``` is never valid SQL and breaks sqlglot's parser at
+    whatever line it lands on, so this is a final safety-net cleanup applied
+    regardless of which extraction step (3, 4, or 5) produced the candidate.
+
+    Requires 3+ backticks to match, so a single-backtick-quoted identifier
+    (e.g. MySQL's `column_name`) is never mistaken for a fence.
+    """
+    return _STRAY_FENCE_RE.sub('', sql).strip()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -223,8 +268,14 @@ def validate_sql(raw_sql: str, engine: str = "postgresql") -> ValidationResult:
     try:
         statements = sqlglot.parse(sql, dialect=dialect, error_level=sqlglot.ErrorLevel.RAISE)
     except sqlglot.errors.ParseError as e:
-        # sqlglot error messages contain ANSI codes — strip them for clean output.
+        # sqlglot error messages contain ANSI codes AND quote back the
+        # surrounding SQL text verbatim — including any stray fence marker
+        # that caused the parse failure in the first place. This error
+        # string gets injected into the NEXT retry prompt (sql_generator_node
+        # appends state["syntax_error"] to the retry prompt), so a fence left
+        # unstripped here reproduces itself on every subsequent retry.
         clean_msg = strip_ansi(str(e))
+        clean_msg = re.sub(r'```\w*', '', clean_msg)  # strip any leaked fence
         return ValidationResult(
             is_valid=False,
             sql=sql,
@@ -346,3 +397,128 @@ def qualify_oracle_tables(
     except Exception as exc:
         logger.debug("Oracle qualification skipped (%s).", exc)
     return sql
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Hallucinated-column detection
+# ─────────────────────────────────────────────────────────────────────────────
+
+def find_hallucinated_columns(
+    sql:           str,
+    known_columns: dict[str, set[str]],
+    engine:        str = "postgresql",
+) -> list[str]:
+    """
+    AST-based pre-execution check: catches column references that don't exist
+    in `known_columns` — the exact set the LLM was shown in the DDL — BEFORE
+    the query ever reaches the real database.
+
+    Why this matters: sqlglot's syntax parser has no concept of a "real"
+    schema — `rg."grading"` is perfectly valid SQL grammar even if
+    risk_grading has no such column. That kind of mistake previously sailed
+    straight through syntax_validator and only surfaced as a live database
+    error (e.g. Oracle's ORA-00904), a much slower and more expensive round
+    trip than catching it locally here.
+
+    known_columns: {table_name: {column_name, ...}} — normally built by
+    context_builder.get_known_columns() from the SAME column_annotations
+    rows used to build the DDL shown to the model, so this checks against
+    exactly what the model was actually told exists.
+
+    Conservative by design — only flags a column when its table alias can be
+    confidently resolved to a table we have data for. Unqualified columns
+    (no table prefix) and tables outside `known_columns` are skipped rather
+    than guessed at, to avoid false positives breaking a valid query.
+
+    Returns a list of "alias.column" strings for any hallucinated
+    references found (empty list = nothing suspicious).
+    """
+    dialect = _DIALECT_MAP.get(engine, "postgres")
+    try:
+        parsed = sqlglot.parse_one(sql, dialect=dialect)
+    except Exception:
+        return []  # a genuine parse failure is validate_sql's job to report, not ours
+
+    if parsed is None or not known_columns:
+        return []
+
+    alias_to_table: dict[str, str] = {}
+    for tbl in parsed.find_all(exp.Table):
+        if not tbl.name:
+            continue
+        alias = (tbl.alias or tbl.name).lower()
+        alias_to_table[alias] = tbl.name
+
+    known_lower: dict[str, set[str]] = {
+        table.lower(): {col.lower() for col in cols}
+        for table, cols in known_columns.items()
+    }
+
+    problems: list[str] = []
+    for col in parsed.find_all(exp.Column):
+        if not col.name or not col.table:
+            continue  # unqualified — can't confidently resolve, skip
+
+        real_table = alias_to_table.get(col.table.lower())
+        if not real_table or real_table.lower() not in known_lower:
+            continue  # alias didn't resolve to a table we have column data for
+
+        if col.name.lower() not in known_lower[real_table.lower()]:
+            problems.append(f"{col.table}.{col.name}")
+
+    return problems
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Table-level permission enforcement
+# ─────────────────────────────────────────────────────────────────────────────
+
+def find_unauthorized_tables(
+    sql:            str,
+    allowed_tables: set[str] | None,
+    engine:         str = "postgresql",
+) -> list[str]:
+    """
+    AST-based pre-execution check: catches references to real tables the
+    caller doesn't hold a table:{name}:read role for — the hard gate right
+    before a query would run, since candidate-filtering upstream
+    (table_selector_node / context_builder.select_relevant_tables) can be
+    bypassed entirely by a user hand-editing SQL via the /execute
+    preview-and-edit flow.
+
+    allowed_tables=None means unrestricted (admin bypass) — always returns
+    [] without even parsing the SQL.
+
+    Deliberately simpler than find_hallucinated_columns(): only walks
+    exp.Table nodes (same pattern as qualify_oracle_tables()), no alias
+    resolution or column logic needed. A CTE name can theoretically be
+    misidentified as a "table" here (sqlglot doesn't distinguish a CTE
+    reference from a real table reference without further resolution) —
+    for a permission check, over-blocking a legitimate CTE-using query is
+    the safe failure direction, unlike hallucination-detection where false
+    positives are just an annoyance.
+
+    Returns the sorted list of unauthorized table names found (empty list =
+    nothing to block).
+    """
+    if allowed_tables is None:
+        return []
+
+    dialect = _DIALECT_MAP.get(engine, "postgres")
+    try:
+        parsed = sqlglot.parse_one(sql, dialect=dialect)
+    except Exception:
+        return []  # a genuine parse failure is validate_sql's job to report, not ours
+
+    if parsed is None:
+        return []
+
+    allowed_lower = {t.lower() for t in allowed_tables}
+    unauthorized: set[str] = set()
+    for tbl in parsed.find_all(exp.Table):
+        if not tbl.name:
+            continue
+        if tbl.name.lower() not in allowed_lower:
+            unauthorized.add(tbl.name)
+
+    return sorted(unauthorized)

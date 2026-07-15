@@ -3,9 +3,10 @@ api/app/db/models/nl_query.py
 ─────────────────────────────
 SQLAlchemy ORM models for M3 — NL-to-SQL.
 
-Two tables:
-  M3TableEmbedding  — pgvector embeddings of table descriptions (one per table).
-  NLQueryHistory    — append-only audit log of every processed NL query.
+Three tables:
+  M3TableEmbedding      — pgvector embeddings of table descriptions (one per table).
+  NLQueryHistory        — append-only audit log of every processed NL query.
+  NLQueryExamples  — curated, hand-picked few-shot examples per datasource+schema.
 
 Note: vector columns use raw text representation ("[0.1,0.2,...]") because
 we execute all pgvector operations via text() SQL to avoid requiring the
@@ -120,5 +121,32 @@ class NLQueryHistory(Base):
 
     # Null on success.  Populated when the pipeline or execution raises an error.
     error_message:  Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    created_at:     Mapped[datetime]      = mapped_column(TIMESTAMP, nullable=False, server_default=func.now())
+
+
+class NLQueryExamples(Base):
+    """
+    Curated NL→SQL example, hand-picked (or imported from domain-expert
+    training data) rather than learned from user feedback.
+
+    Scoped to one datasource + schema, exactly like NLQueryHistory, so
+    fetch_few_shot_examples() can pull both sources for the same schema
+    without cross-tenant or cross-schema leakage.
+    """
+
+    __tablename__ = "nl_query_examples"
+
+    __table_args__ = (
+        Index("idx_nlq_examples_datasource", "datasource_id", "tenant_id", "schema_name"),
+    )
+
+    id:             Mapped[uuid.UUID]     = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    datasource_id:  Mapped[uuid.UUID]     = mapped_column(UUID(as_uuid=True), nullable=False)
+    tenant_id:      Mapped[str]           = mapped_column(String(100), nullable=False)
+    schema_name:    Mapped[str]           = mapped_column(String(255), nullable=False)
+
+    question:       Mapped[str]           = mapped_column(Text, nullable=False)
+    example_sql:    Mapped[str]           = mapped_column(Text, nullable=False)
 
     created_at:     Mapped[datetime]      = mapped_column(TIMESTAMP, nullable=False, server_default=func.now())

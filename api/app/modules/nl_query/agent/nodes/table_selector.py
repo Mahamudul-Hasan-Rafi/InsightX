@@ -1,18 +1,14 @@
 """
 agent/nodes/table_selector.py
 ──────────────────────────────
-Selects which tables are relevant to the user question using pgvector
-cosine similarity search against pre-built table embeddings.
+Selects which tables are relevant to the user question.
 
-Flow
-────
-1. Embed the user question via Ollama (nomic-embed-text).
-2. Run a pgvector <=> cosine distance query against m3_table_embeddings.
-3. Return the top-K table names sorted by similarity.
-
-Fallback chain (when embeddings are unavailable or embedding call fails):
-  - No embeddings → return all annotated tables (up to MAX_TABLES_IN_CONTEXT)
-  - Embedding call fails → alphabetical listing from m3_table_embeddings
+All actual selection logic (pgvector cosine similarity search, plus the
+alphabetical/annotated-table fallback chain) lives in
+context_builder.select_relevant_tables() — the same function the
+(currently unused) SQL-preview endpoint calls. This node is a thin
+LangGraph adapter around it so there is exactly one implementation of
+"how do we pick relevant tables," instead of two copies that can drift.
 """
 
 from __future__ import annotations
@@ -21,13 +17,14 @@ import logging
 import uuid
 from typing import Any
 
+from langchain_community.embeddings import OllamaEmbeddings
 from langchain_core.runnables import RunnableConfig
-from langchain_ollama import OllamaEmbeddings
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
+from app.modules.nl_query import context_builder
 from app.modules.nl_query.agent.state import NLQueryState
+from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +48,15 @@ async def table_selector_node(
     question           = state["question"]
     ds_uuid            = str(uuid.UUID(datasource_id))
 
+    # table:{name}:read client roles — None means unrestricted (admin bypass).
+    # Filtering happens IN the SQL (not as a post-filter) so ranking/limiting
+    # to MAX_TABLES_IN_CONTEXT happens within the permitted set, not after —
+    # a post-filter could silently return fewer than 12 relevant tables if
+    # forbidden ones occupied ranked slots ahead of permitted-but-lower-ranked
+    # ones. See app/core/guards.py::get_allowed_tables().
+    raw_allowed = state.get("allowed_tables")
+    allowed: set[str] | None = set(raw_allowed) if raw_allowed is not None else None
+
     # ── Check how many embeddings exist ──────────────────────────────────────
     count_res = await db.execute(
         text("""
@@ -67,26 +73,27 @@ async def table_selector_node(
             "No embeddings for %s/%s — falling back to annotated table list.",
             datasource_id, schema_name,
         )
-        result = await db.execute(
-            text("""
-                SELECT DISTINCT table_name FROM (
-                    SELECT table_name FROM table_annotations
-                    WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
-                    UNION
-                    SELECT DISTINCT table_name FROM column_annotations
-                    WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
-                ) t ORDER BY table_name LIMIT :k
-            """),
-            {"ds_id": ds_uuid, "tid": tenant_id, "schema": schema_name, "k": MAX_TABLES_IN_CONTEXT},
-        )
+        params: dict[str, Any] = {"ds_id": ds_uuid, "tid": tenant_id, "schema": schema_name, "k": MAX_TABLES_IN_CONTEXT}
+        query = """
+            SELECT DISTINCT table_name FROM (
+                SELECT table_name FROM table_annotations
+                WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
+                UNION
+                SELECT DISTINCT table_name FROM column_annotations
+                WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
+            ) t
+        """
+        if allowed is not None:
+            query += " WHERE table_name = ANY(:allowed)"
+            params["allowed"] = list(allowed)
+        query += " ORDER BY table_name LIMIT :k"
+
+        result = await db.execute(text(query), params)
         tables = [row[0] for row in result.all()]
         if not tables:
             return {
                 "selected_tables": [],
-                "error_message": (
-                    "No annotated tables found for this schema. "
-                    "Use the Data Dictionary (M2) to add descriptions, then retry."
-                ),
+                "error_message": await _no_tables_message(db, ds_uuid, tenant_id, schema_name),
             }
         return {"selected_tables": tables}
 
@@ -102,34 +109,42 @@ async def table_selector_node(
         logger.warning(
             "Question embedding failed (%s) — alphabetical fallback.", exc
         )
-        result = await db.execute(
-            text("""
-                SELECT table_name FROM m3_table_embeddings
-                WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
-                ORDER BY table_name LIMIT :k
-            """),
-            {"ds_id": ds_uuid, "tid": tenant_id, "schema": schema_name, "k": MAX_TABLES_IN_CONTEXT},
-        )
-        return {"selected_tables": [row[0] for row in result.all()]}
+        params = {"ds_id": ds_uuid, "tid": tenant_id, "schema": schema_name, "k": MAX_TABLES_IN_CONTEXT}
+        query = "SELECT table_name FROM m3_table_embeddings WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema"
+        if allowed is not None:
+            query += " AND table_name = ANY(:allowed)"
+            params["allowed"] = list(allowed)
+        query += " ORDER BY table_name LIMIT :k"
+
+        result = await db.execute(text(query), params)
+        tables = [row[0] for row in result.all()]
+        if not tables and allowed is not None:
+            return {
+                "selected_tables": [],
+                "error_message": await _no_tables_message(db, ds_uuid, tenant_id, schema_name),
+            }
+        return {"selected_tables": tables}
 
     # ── pgvector cosine similarity search ─────────────────────────────────────
-    result = await db.execute(
-        text("""
-            SELECT table_name,
-                   1 - (embedding <=> CAST(:q_vec AS vector)) AS similarity
-            FROM m3_table_embeddings
-            WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
-            ORDER BY embedding <=> CAST(:q_vec AS vector)
-            LIMIT :k
-        """),
-        {
-            "q_vec":  q_vec_str,
-            "ds_id":  ds_uuid,
-            "tid":    tenant_id,
-            "schema": schema_name,
-            "k":      MAX_TABLES_IN_CONTEXT,
-        },
-    )
+    params = {
+        "q_vec":  q_vec_str,
+        "ds_id":  ds_uuid,
+        "tid":    tenant_id,
+        "schema": schema_name,
+        "k":      MAX_TABLES_IN_CONTEXT,
+    }
+    query = """
+        SELECT table_name,
+               1 - (embedding <=> CAST(:q_vec AS vector)) AS similarity
+        FROM m3_table_embeddings
+        WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
+    """
+    if allowed is not None:
+        query += " AND table_name = ANY(:allowed)"
+        params["allowed"] = list(allowed)
+    query += " ORDER BY embedding <=> CAST(:q_vec AS vector) LIMIT :k"
+
+    result = await db.execute(text(query), params)
     rows = result.mappings().all()
     selected = [r["table_name"] for r in rows]
 
@@ -140,5 +155,38 @@ async def table_selector_node(
             rows[0]["similarity"],
             question,
         )
+    elif allowed is not None:
+        return {
+            "selected_tables": [],
+            "error_message": await _no_tables_message(db, ds_uuid, tenant_id, schema_name),
+        }
 
     return {"selected_tables": selected}
+
+
+async def _no_tables_message(
+    db: AsyncSession, ds_uuid: str, tenant_id: str, schema_name: str,
+) -> str:
+    """
+    Distinguishes "no annotated tables exist at all" from "annotated tables
+    exist but none are permitted" — the two have very different fixes
+    (annotate the schema vs. request access) and shouldn't be conflated into
+    one generic message.
+    """
+    unfiltered = await db.execute(
+        text("""
+            SELECT 1 FROM table_annotations
+            WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
+            LIMIT 1
+        """),
+        {"ds_id": ds_uuid, "tid": tenant_id, "schema": schema_name},
+    )
+    if unfiltered.first() is not None:
+        return (
+            "You don't have permission to query any tables relevant to this "
+            "question. Contact your administrator to request access."
+        )
+    return (
+        "No annotated tables found for this schema. "
+        "Use the Data Dictionary (M2) to add descriptions, then retry."
+    )

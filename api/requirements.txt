@@ -22,6 +22,7 @@ httpcore==1.0.9
 httptools==0.8.0
 httpx==0.28.1
 idna==3.18
+mcp>=1.12.0
 oracledb==4.0.1
 psycopg2-binary==2.9.12
 pycparser==3.0
@@ -32,9 +33,15 @@ PyJWT==2.10.1
 pyodbc==5.3.0
 python-dotenv==1.2.2
 python-multipart==0.0.32
+python-socketio==5.11.4
 PyYAML==6.0.3
 SQLAlchemy==2.0.50
 sqlglot==30.12.0
+# Pinned deliberately: mcp's own resolver prefers a much newer Starlette
+# (1.x) whose Router API is incompatible with fastapi==0.115.5 (breaks with
+# "Router.__init__() got an unexpected keyword argument 'on_startup'").
+# Installing packages individually can silently bump this — always install
+# from this full requirements.txt so the pin here is honored.
 starlette==0.41.3
 typing-inspection==0.4.2
 typing_extensions==4.15.0

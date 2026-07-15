@@ -22,12 +22,14 @@ field that SQL results use), keeping the API response shape uniform.
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from typing import Any
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_ollama import ChatOllama
+from langgraph.config import get_stream_writer
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,7 +43,8 @@ _PLATFORM_SYSTEM_PROMPT = (
     "You help users query their enterprise databases using natural language. "
     "You can answer questions about your capabilities but cannot answer general "
     "knowledge questions unrelated to the platform. "
-    "Keep answers concise (3-5 sentences max)."
+    "Keep answers concise (3-5 sentences max). "
+    "You may use markdown formatting for emphasis (**bold**)."
 )
 
 _AMBIGUOUS_RESPONSE = (
@@ -51,6 +54,29 @@ _AMBIGUOUS_RESPONSE = (
     "  • \"List all accounts opened in the last 30 days\"\n"
     "  • \"Compare this month's deposits vs last month\"\n"
     "The more specific your question, the better I can query your data."
+)
+
+# Matches a bare greeting only ("hello", "hi", "good morning") — deliberately
+# narrower than intent_classifier's own "conversational" heuristic (which also
+# matches "thanks" and "what can you do"), since those deserve a different
+# reply than a first-contact welcome message.
+_GREETING_RE = re.compile(
+    r'^\s*(hello|hi|hey|good\s*(morning|afternoon|evening))[!.]?\s*$',
+    re.IGNORECASE,
+)
+
+# Hardcoded rather than LLM-generated — a first impression should look the
+# same every time, not vary with whatever the local model feels like
+# formatting today.
+_GREETING_RESPONSE = (
+    "Hello! I'm InsightX Assistant — here to help you explore and query your "
+    "enterprise data in plain English, no SQL required.\n\n"
+    "Here's what I can help with:\n"
+    "  • Data queries — \"How many accounts were opened today?\"\n"
+    "  • Trends & comparisons — \"Compare this month's deposits vs last month\"\n"
+    "  • Verification & risk — \"How many face verifications were done this month?\"\n"
+    "  • Schema exploration — \"What tables do we have?\"\n\n"
+    "Just ask a question about your data to get started."
 )
 
 
@@ -64,6 +90,7 @@ async def chat_node(
     """
     intent   = state.get("intent", "conversational")
     question = state.get("question", "")
+    history  = state.get("messages") or []
 
     if intent == "ambiguous":
         return {"narrative": _AMBIGUOUS_RESPONSE}
@@ -73,8 +100,13 @@ async def chat_node(
         narrative = await _handle_schema_exploration(state, db)
         return {"narrative": narrative}
 
-    # conversational
-    return {"narrative": await _handle_conversational(question)}
+    # conversational — a bare greeting gets the polished canned welcome;
+    # everything else (thanks, "what can you do" phrased differently, etc.)
+    # still goes through the LLM.
+    if _GREETING_RE.match(question):
+        return {"narrative": _GREETING_RESPONSE}
+
+    return {"narrative": await _handle_conversational(question, history)}
 
 
 # ── Intent handlers ───────────────────────────────────────────────────────────
@@ -112,13 +144,32 @@ async def _handle_schema_exploration(
             "Please use the Data Dictionary to add table and column descriptions first."
         )
 
-    lines = [f"Schema '{schema_name}' contains {len(tables)} annotated table(s):\n"]
+    # Build a clean, readable response with markdown formatting
+    lines = [f"Schema **{schema_name}** contains **{len(tables)} annotated tables**:\n"]
+    
     for tbl in tables:
-        desc = f" — {tbl['description']}" if tbl.get("description") else ""
-        lines.append(f"  • {tbl['table_name']}{desc}")
+        table_name = tbl['table_name']
+        desc = tbl.get("description", "").strip()
+        
+        # Add the table name with bullet point
+        lines.append(f"**• {table_name}**")
+        
+        # If there's a description, add it on the next line indented
+        if desc:
+            # Truncate very long descriptions (> 200 chars) for list view
+            if len(desc) > 200:
+                desc = desc[:197] + "..."
+            lines.append(f"  {desc}")
+        
+        # Add a blank line between tables for readability
+        lines.append("")
+
+    # Remove the last extra blank line
+    if lines and lines[-1] == "":
+        lines.pop()
 
     lines.append(
-        "\nYou can ask questions like: "
+        f"\n\n**Tip:** You can ask questions like: "
         f"\"Show all {tables[0]['table_name']} records from last month\" "
         "or \"Total count by status\"."
     )
@@ -126,8 +177,14 @@ async def _handle_schema_exploration(
     return "\n".join(lines)
 
 
-async def _handle_conversational(question: str) -> str:
-    """Use ChatOllama to answer general platform questions."""
+async def _handle_conversational(question: str, history: list[BaseMessage]) -> str:
+    """Use ChatOllama to answer general platform questions.
+
+    `history` carries prior turns of the SAME conversation so a follow-up
+    like "now tell me my name" resolves against what the user said earlier,
+    instead of every turn being answered in isolation.
+    """
+    writer = get_stream_writer()
     try:
         llm = ChatOllama(
             model=settings.ollama_narrative_model,
@@ -135,11 +192,17 @@ async def _handle_conversational(question: str) -> str:
             temperature=0.4,
             num_predict=256,
         )
-        response = await llm.ainvoke([
+        parts: list[str] = []
+        async for chunk in llm.astream([
             SystemMessage(content=_PLATFORM_SYSTEM_PROMPT),
+            *history,
             HumanMessage(content=question),
-        ])
-        return response.content.strip()
+        ]):
+            text = chunk.content if hasattr(chunk, "content") else ""
+            if text:
+                parts.append(text)
+                writer({"chunk": text})
+        return "".join(parts).strip()
     except Exception as exc:
         logger.warning("Conversational LLM failed: %s", exc)
         return (

@@ -14,6 +14,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -48,8 +49,17 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export default function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
+  // Guards against React StrictMode's dev-only double-invoke of effects.
+  // Without this, /api/auth/me can fire twice on mount; if both see no
+  // session, both redirect to /api/auth/login — and since each /login call
+  // generates a fresh state/PKCE pair (overwriting the cookie from the other
+  // in-flight call), the callback's state check fails even on a clean login.
+  const checkStarted = useRef(false);
 
   useEffect(() => {
+    if (checkStarted.current) return;
+    checkStarted.current = true;
+
     fetch(getAuthMe, { credentials: 'include' })
       .then(async (res) => {
         if (res.status === 401) {

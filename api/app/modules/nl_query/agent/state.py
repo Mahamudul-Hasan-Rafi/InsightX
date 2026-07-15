@@ -37,6 +37,23 @@ CONVERSATIONAL_INTENTS: frozenset[str] = frozenset({
     "ambiguous",
 })
 
+# Max sql_generator <-> syntax_validator retry cycles before giving up.
+# Single source of truth — edges.py uses it to decide "retry" vs "failed",
+# syntax_validator.py uses it to know THIS failure is the terminal one (so it
+# can set error_message), and sql_generator.py uses it only to format the
+# "attempt N/MAX" text injected into the retry prompt.
+MAX_SYNTAX_RETRIES: int = 3
+
+# Max sql_generator <-> sql_executor retry cycles before giving up.
+# Separate from MAX_SYNTAX_RETRIES on purpose: syntax_validator only catches
+# grammar mistakes (sqlglot parsing) — a hallucinated-but-syntactically-valid
+# column/table (e.g. a column name invented from the table's own name) sails
+# straight through syntax validation and only fails once it hits the REAL
+# database. That's a materially more expensive round trip (a live query
+# against the target datasource, not a local parse), so this budget is kept
+# smaller than the syntax one.
+MAX_EXECUTION_RETRIES: int = 2
+
 
 # ── Agent state ───────────────────────────────────────────────────────────────
 
@@ -47,6 +64,12 @@ class NLQueryState(TypedDict):
     schema_name:   str
     tenant_id:     str
     user_id:       str
+    # Table names this user's queries may touch (from table:{name}:read
+    # client roles — see app/core/guards.py::get_allowed_tables()). None
+    # means unrestricted (admin bypass). Consumed by table_selector_node
+    # (scopes candidates before the LLM ever sees them) and
+    # syntax_validator_node (hard gate on the actual generated SQL).
+    allowed_tables: list[str] | None
 
     # ── Resolved runtime config (credentials, engine) ─────────────────────────
     db_config: dict[str, Any]
@@ -77,10 +100,26 @@ class NLQueryState(TypedDict):
     rows:      list[list[Any]]
     row_count: int
     exec_ms:   int
+    execution_error:  str   # last real-DB execution error; cleared ("") on success
+    exec_retry_count: int   # incremented by sql_executor on failure
+
+    # Visualization envelope matching VISUALIZATION_SPEC.md (vizType/title/data),
+    # or None when there's nothing to visualize (empty result). Built by
+    # visualization_node from the real columns/rows above — see
+    # nl_query/visualization_builder.py.
+    visualization: dict[str, Any] | None
 
     # ── Final output ─────────────────────────────────────────────────────────
-    narrative:     str
-    error_message: str
+    narrative:         str
+    # One short sentence capturing the finding — generated alongside
+    # narrative by result_analyzer_node in the SAME LLM call (no extra
+    # round trip). Persisted separately and used in place of the full
+    # narrative when rehydrating conversation history, so a long analytical
+    # session doesn't balloon future prompts with N full paragraphs — the
+    # SQL itself (needed for follow-up corrections) is still kept verbatim,
+    # only the prose gets compacted. See chat/service.py:_load_recent_history.
+    narrative_summary: str
+    error_message:     str
 
     # ── Conversation history (append-only via add_messages) ───────────────────
     messages: Annotated[list[BaseMessage], add_messages]

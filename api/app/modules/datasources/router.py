@@ -23,6 +23,7 @@
 #   A failed DB connection is a valid, expected result, not an HTTP error.
 #   Using HTTP 5xx here would confuse error-handling middleware.
 
+import logging
 import time
 import secrets
 from pathlib import Path
@@ -33,7 +34,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPExcepti
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.guards import require_role
+from app.core.guards import get_allowed_datasources, get_allowed_tables, require_role
 from app.db.session import get_db
 from app.modules.datasources import service
 from app.modules.datasources.service import DatasourceInactiveError
@@ -49,7 +50,37 @@ from app.modules.datasources.schemas import (
     TestConnectionResponse,
 )
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter()
+
+
+async def _sync_keycloak_roles_for_new_datasource(datasource_id: str) -> None:
+    """
+    Background task fired right after a datasource is created — see the
+    'Auto-role hook' comment in create_datasource() below.
+
+    Failure is non-fatal: the datasource has already been saved. If Keycloak
+    is unreachable or the introspection connection fails (e.g. the datasource
+    was saved with credentials that can't actually connect yet), we log and
+    move on — a full app restart, or a manual
+    scripts/publish_keycloak_roles.py run, will pick it up later.
+    """
+    from app.core.keycloak_roles import sync_keycloak_roles
+
+    try:
+        result = await sync_keycloak_roles(apply=True, only_datasource_id=datasource_id)
+        if result.skipped_reason:
+            logger.info("Keycloak role sync skipped for datasource %s: %s", datasource_id, result.skipped_reason)
+        elif result.failures:
+            logger.warning("Keycloak role sync failed for datasource %s: %s", datasource_id, result.failures)
+        else:
+            logger.info(
+                "Keycloak role sync OK for datasource %s: %d created, %d already existed.",
+                datasource_id, len(result.created), result.already_existed,
+            )
+    except Exception:
+        logger.exception("Keycloak role sync errored for datasource %s", datasource_id)
 
 # ---------------------------------------------------------------------------
 # Allowed file types for secure uploads
@@ -180,9 +211,10 @@ async def upload_secure_file(
 )
 @router.post("/", response_model=DatasourceResponse, status_code=status.HTTP_201_CREATED, include_in_schema=False)
 async def create_datasource(
-    payload:      DatasourcePayload,
-    db:           DB,
-    current_user: dict = Depends(require_role("api:datasource:create")),
+    payload:          DatasourcePayload,
+    db:               DB,
+    background_tasks: BackgroundTasks,
+    current_user:     dict = Depends(require_role("api:datasource:create")),
 ) -> DatasourceResponse:
     """
     Saves a new datasource. The wizard should only call this after a successful /test.
@@ -195,6 +227,16 @@ async def create_datasource(
             user_id   = current_user["id"],
             db        = db,
         )
+
+        # ── Auto-role hook ──────────────────────────────────────────────────
+        # Fires AFTER the 201 response is sent. Registers feat:{name}:read for
+        # this datasource plus table:{table}:read for every table its schema
+        # introspection finds — no dependency on M2 annotations having run yet.
+        background_tasks.add_task(
+            _sync_keycloak_roles_for_new_datasource,
+            datasource_id=result["id"],
+        )
+
         return DatasourceResponse(**result)
 
     except ValueError as exc:
@@ -226,8 +268,9 @@ async def list_datasources(
     """
     print(f"list_datasources called for tenant_id={current_user['tenant_id']}")
     sources = await service.list_datasources(
-        tenant_id = current_user["tenant_id"],
-        db        = db,
+        tenant_id           = current_user["tenant_id"],
+        db                  = db,
+        allowed_datasources = get_allowed_datasources(current_user),
     )
     return DatasourceListResponse(
         data  = [DatasourceResponse(**s) for s in sources],
@@ -414,12 +457,18 @@ async def search_datasource_tables(
     ),
 )
 async def get_table_columns(
-    datasource_id: str, 
+    datasource_id: str,
     db:        DB,
     current_user: dict = Depends(require_role("api:datasource:read")),
     schema_name:   str = Query(..., min_length=1, description="Schema/owner name"),
     table_name:    str = Query(..., min_length=1, description="Table or view name"),
 ) -> ColumnMetaListResponse:
+    allowed = get_allowed_tables(current_user)
+    if allowed is not None and table_name not in allowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You don't have permission to access this table.",
+        )
     try:
         result = await service.get_table_columns(
             datasource_id = datasource_id,

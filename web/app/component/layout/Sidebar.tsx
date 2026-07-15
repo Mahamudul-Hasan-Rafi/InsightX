@@ -1,10 +1,45 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
-import Icon from '@/app/component/common/Icon';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import useSWR, { mutate } from 'swr';
+import Icon from "@/app/component/common/Icon";
 import { useAuth } from '@/app/component/auth/AuthProvider';
-import { NAV, HISTORY } from '@/lib/dummy-data';
+import { NAV } from '@/lib/dummy-data';
+import { del, get } from '@/lib/utils/fetch.utils';
+import { deleteConversation, getConversations } from '@/config/url.config';
+import type { ConversationSummary } from '@/lib/types/interface/features/chat.interface';
+
+interface HistoryDayGroup {
+  day: string;
+  items: { id: string; title: string }[];
+}
+
+/** Buckets conversations into Today / Yesterday / Previous 7 days / Older, by updated_at. */
+function groupConversationsByDay(conversations: ConversationSummary[]): HistoryDayGroup[] {
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const startOfYesterday = new Date(startOfToday.getTime() - 86_400_000);
+  const startOfWeek = new Date(startOfToday.getTime() - 7 * 86_400_000);
+
+  const order = ['Today', 'Yesterday', 'Previous 7 days', 'Older'];
+  const buckets: Record<string, { id: string; title: string }[]> = {
+    Today: [], Yesterday: [], 'Previous 7 days': [], Older: [],
+  };
+
+  for (const c of conversations) {
+    const updated = new Date(c.updated_at);
+    const bucket =
+      updated >= startOfToday ? 'Today' :
+      updated >= startOfYesterday ? 'Yesterday' :
+      updated >= startOfWeek ? 'Previous 7 days' : 'Older';
+    buckets[bucket].push({ id: c.id, title: c.title });
+  }
+
+  return order
+    .map((day) => ({ day, items: buckets[day] }))
+    .filter((grp) => grp.items.length > 0);
+}
 
 interface SidebarProps {
   onOpenModal: (modal: 'settings' | 'notifications' | 'profile') => void;
@@ -48,10 +83,34 @@ function initials(name?: string, email?: string): string {
 export default function Sidebar({ onOpenModal }: SidebarProps) {
   const pathname = usePathname();
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { user } = useAuth();
 
   const page = pathname.replace('/', '').split('?')[0] || 'insight';
   const isInsight = page === 'insight';
+  const activeChatId = searchParams.get('chat');
+
+  const { data: conversations } = useSWR<ConversationSummary[]>(
+    isInsight ? getConversations : null,
+    get,
+  );
+  const historyGroups = groupConversationsByDay(conversations ?? []);
+
+  const handleDeleteConversation = async (e: React.MouseEvent, id: string) => {
+    e.preventDefault();  // the delete button sits inside the row, not the Link —
+    e.stopPropagation(); // but stop it from bubbling to any future wrapper click handler
+    if (!window.confirm('Delete this conversation? This cannot be undone.')) return;
+
+    try {
+      await del(deleteConversation(id));
+      mutate(getConversations);
+      // If the conversation being deleted is the one currently open, navigate
+      // away — otherwise the page would keep showing a now-deleted chat.
+      if (activeChatId === id) router.push('/insight');
+    } catch (err) {
+      console.error('[InsightX] Failed to delete conversation:', err);
+    }
+  };
 
   const allowed = getAllowedFeatures(user.roles ?? []);
   const visibleNav = NAV.filter(n =>
@@ -98,17 +157,29 @@ export default function Sidebar({ onOpenModal }: SidebarProps) {
             </button>
           </div>
           <div className="sb-history">
-            {HISTORY.map((grp, gi) => (
+            {historyGroups.length === 0 ? (
+              <div style={{ fontSize: 12, color: 'var(--text-faint)', padding: '4px 4px' }}>
+                No conversations yet.
+              </div>
+            ) : historyGroups.map((grp, gi) => (
               <div key={gi}>
                 <div className="history-day">{grp.day}</div>
                 {grp.items.map(item => (
-                  <Link
-                    key={item.id}
-                    href={`/insight?chat=${item.id}`}
-                    className={'history-item' + (pathname.includes(`chat=${item.id}`) ? ' active' : '')}
-                  >
-                    {item.title}
-                  </Link>
+                  <div className="history-row" key={item.id}>
+                    <Link
+                      href={`/insight?chat=${item.id}`}
+                      className={'history-item' + (activeChatId === item.id ? ' active' : '')}
+                    >
+                      {item.title}
+                    </Link>
+                    <button
+                      className="history-delete"
+                      title="Delete conversation"
+                      onClick={(e) => handleDeleteConversation(e, item.id)}
+                    >
+                      <Icon name="x" size={13} stroke={2.2} />
+                    </button>
+                  </div>
                 ))}
               </div>
             ))}

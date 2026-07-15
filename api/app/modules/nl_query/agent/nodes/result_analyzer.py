@@ -19,12 +19,14 @@ Prompt strategy
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_ollama import ChatOllama
+from langgraph.config import get_stream_writer
 
 from app.core.config import settings
 from app.modules.nl_query.agent.state import NLQueryState
@@ -39,11 +41,30 @@ _INTENT_FOCUS: dict[str, str] = {
     "data_retrieval":    "Summarise what was returned. Note the record count and any notable patterns.",
 }
 
-_SYSTEM_PROMPT = (
-    "You are a concise financial data analyst. "
-    "Summarise SQL query results in 2-4 sentences. "
-    "Be factual, specific, and mention key numbers. "
-    "Do not reproduce the full table — only highlight the most important finding."
+# Plain prose, no JSON envelope — this is streamed to the user token-by-token
+# (see get_stream_writer() below), so the raw model output must already be
+# exactly what the user should see. Mixing in a JSON wrapper would mean
+# streaming literal `{"narrative": "` syntax into the chat bubble.
+_NARRATIVE_SYSTEM_PROMPT = (
+    "You are a concise financial data analyst. Write 2-4 sentences "
+    "summarising the SQL query results. Be factual, specific, and mention "
+    "key numbers. Do not reproduce the full table. Respond with ONLY the "
+    "narrative prose — no preamble, no JSON, no markdown fences. You may "
+    "use markdown formatting for emphasis (**bold**)."
+)
+
+# A separate, non-streamed, small call — this one-line recap is never shown
+# to the user, only stored so a later turn can recall what happened here
+# without re-reading the full narrative (see chat/service.py's
+# _load_recent_history). Kept as its own call so the narrative above can
+# stream as plain text instead of being trapped inside a JSON envelope.
+_SUMMARY_SYSTEM_PROMPT = (
+    "Respond with ONLY valid JSON, no markdown fences, no prose outside the "
+    "JSON, in exactly this shape:\n"
+    '{"summary": "..."}\n\n'
+    "summary: ONE short sentence (under 15 words) capturing just the key "
+    "finding from the narrative below. Don't write \"the query\" or \"the "
+    "results\"; state the actual finding, so it stands alone out of context."
 )
 
 
@@ -64,7 +85,8 @@ async def result_analyzer_node(
     intent    = state.get("intent", "data_retrieval")
 
     if row_count == 0:
-        return {"narrative": "The query returned no results."}
+        empty = "The query returned no results."
+        return {"narrative": empty, "narrative_summary": empty}
 
     # Build a compact result preview (max 5 rows)
     preview_rows = rows[:5]
@@ -83,20 +105,61 @@ async def result_analyzer_node(
         f"Summary:"
     )
 
+    writer = get_stream_writer()
+
     try:
-        llm = ChatOllama(
+        narrative_llm = ChatOllama(
             model=settings.ollama_narrative_model,
             base_url=settings.ollama_base_url,
             temperature=0.3,
             num_predict=512,
         )
-        response = await llm.ainvoke([
-            SystemMessage(content=_SYSTEM_PROMPT),
+
+        # Stream the narrative token-by-token onto the "custom" channel —
+        # chat/service.py forwards each chunk to the client immediately as a
+        # "narrative_chunk" socket event, instead of waiting for this whole
+        # node to finish.
+        narrative_parts: list[str] = []
+        async for chunk in narrative_llm.astream([
+            SystemMessage(content=_NARRATIVE_SYSTEM_PROMPT),
             HumanMessage(content=user_prompt),
-        ])
-        narrative = response.content.strip()
-        return {"narrative": narrative}
+        ]):
+            text = chunk.content if hasattr(chunk, "content") else ""
+            if text:
+                narrative_parts.append(text)
+                writer({"chunk": text})
+
+        narrative = "".join(narrative_parts).strip()
+        if not narrative:
+            raise ValueError("Model returned an empty narrative")
+
+        summary = await _generate_summary(narrative)
+        return {"narrative": narrative, "narrative_summary": summary}
 
     except Exception as exc:
         logger.warning("Narrative generation failed: %s", exc)
-        return {"narrative": f"Query returned {row_count} rows."}
+        fallback = f"Query returned {row_count} rows."
+        writer({"chunk": fallback})
+        return {"narrative": fallback, "narrative_summary": fallback}
+
+
+async def _generate_summary(narrative: str) -> str:
+    """Small, non-streamed call for the durable one-line recap (see module docstring above)."""
+    try:
+        summary_llm = ChatOllama(
+            model=settings.ollama_narrative_model,
+            base_url=settings.ollama_base_url,
+            temperature=0.2,
+            num_predict=64,
+            format="json",
+        )
+        response = await summary_llm.ainvoke([
+            SystemMessage(content=_SUMMARY_SYSTEM_PROMPT),
+            HumanMessage(content=narrative),
+        ])
+        parsed = json.loads(response.content.strip())
+        summary = str(parsed.get("summary", "")).strip()
+        return summary or narrative[:150]
+    except Exception as exc:
+        logger.warning("Summary generation failed: %s", exc)
+        return narrative[:150]

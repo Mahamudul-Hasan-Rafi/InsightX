@@ -67,7 +67,7 @@ async def safety_validator_node(
         keyword = match.group().upper()
         reason = (
             f"Write operation '{keyword}' detected. "
-            "Only SELECT statements are permitted in this application."
+            "Only view operations are permitted in this application."
         )
         logger.warning("Safety block: %s in SQL: %.120s", keyword, sql)
         return {

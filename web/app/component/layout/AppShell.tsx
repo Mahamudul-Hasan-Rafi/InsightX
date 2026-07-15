@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { Suspense, useState } from 'react';
 import Sidebar from './Sidebar';
 import Topbar from './Topbar';
 import { SettingsModal, NotificationsDrawer, ProfileDrawer } from '@/app/component/modal/Modals';
@@ -12,7 +12,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="ix">
-      <Sidebar onOpenModal={setModal} />
+      {/* Sidebar reads the ?chat= query param (useSearchParams), which Next.js
+          requires to be wrapped in Suspense — otherwise every page using this
+          root-level shell would be de-opted to fully dynamic rendering. */}
+      <Suspense fallback={<aside className="sidebar" />}>
+        <Sidebar onOpenModal={setModal} />
+      </Suspense>
       <div className="ix-main">
         <Topbar />
         <main className="ix-page">{children}</main>

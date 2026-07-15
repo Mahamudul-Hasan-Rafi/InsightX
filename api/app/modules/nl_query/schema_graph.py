@@ -43,23 +43,10 @@ logger = logging.getLogger(__name__)
 
 # ── AGE graph name (must match the one in the migration) ───────────────────
 GRAPH_NAME = "insightx_schema_graph"
-
-
-# ──────────────────────────────────────────────────────────────────────────────
-# Safe identifier validation
-# ──────────────────────────────────────────────────────────────────────────────
-
 _SAFE_IDENT = re.compile(r'^[a-zA-Z_][a-zA-Z0-9_$.]*$')
 
 
 def _safe(name: str) -> str:
-    """
-    Validate that an identifier is safe to interpolate into a Cypher query.
-    AGE does not support parameterised Cypher so we must string-interpolate —
-    this guard prevents injection via table or column names.
-
-    Raises ValueError on suspicious input.
-    """
     if not _SAFE_IDENT.match(name):
         raise ValueError(f"Unsafe identifier for AGE query: {name!r}")
     return name
@@ -70,14 +57,6 @@ def _safe(name: str) -> str:
 # ──────────────────────────────────────────────────────────────────────────────
 
 def _make_age_conn(database_url: str):
-    """
-    Open a psycopg2 connection configured for Apache AGE.
-
-    Replaces the asyncpg scheme so psycopg2 can parse the URL, loads the AGE
-    extension, and sets the required search_path.
-
-    Returns the connection or raises RuntimeError if AGE is not available.
-    """
     import psycopg2
     import psycopg2.extras
 
@@ -89,7 +68,15 @@ def _make_age_conn(database_url: str):
 
     with conn.cursor() as cur:
         try:
-            cur.execute("LOAD 'age';")
+            # FIX: non-superuser roles (insightx_app) can only LOAD a library
+            # whose literal string argument begins with "$libdir/plugins/" —
+            # PostgreSQL checks this string directly, regardless of where the
+            # bare name 'age' would otherwise resolve on disk. A symlink at
+            # $libdir/plugins/age.so alone is not enough; the LOAD call itself
+            # must reference that path explicitly, or a superuser-only
+            # RuntimeError like "access to library age is not allowed" results.
+            # Reference: https://www.postgresql.org/docs/current/sql-load.html
+            cur.execute("LOAD '$libdir/plugins/age';")
             cur.execute("SET search_path = ag_catalog, \"$user\", public;")
         except Exception as e:
             conn.close()
@@ -97,28 +84,12 @@ def _make_age_conn(database_url: str):
     return conn
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Graph building (called from context_builder.index_schema)
-# ──────────────────────────────────────────────────────────────────────────────
-
 def build_schema_graph_sync(
     database_url:  str,
     relationships: list[dict],
     datasource_id: str,
     tenant_id:     str,
 ) -> dict:
-    """
-    Rebuild all Table nodes and JOINS_ON edges for a datasource+tenant.
-
-    Called from an executor thread (not async-safe).
-    Returns {"nodes": int, "edges": int} on success.
-    Raises RuntimeError if AGE is not available — caller should fall back.
-
-    `relationships` is the list from table_relationships joined with
-    schema_name, shaped as:
-        [{from_table, from_column, to_table, to_column,
-          relationship_type, schema_name}, ...]
-    """
     conn = _make_age_conn(database_url)
     nodes = 0
     edges = 0
@@ -183,10 +154,6 @@ def build_schema_graph_sync(
         conn.close()
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Join path lookup
-# ──────────────────────────────────────────────────────────────────────────────
-
 def find_join_paths_sync(
     database_url:  str,
     datasource_id: str,
@@ -194,15 +161,39 @@ def find_join_paths_sync(
     max_hops:      int = 3,
 ) -> list[dict]:
     """
-    Find shortest join paths between every pair of selected tables.
+    Find join paths between every pair of selected tables using Apache AGE.
 
-    Returns a list of join edge dicts:
-        [{from_table, from_column, to_table, to_column, relationship_type}]
+    FIX (this version): no longer uses Cypher's shortestPath() function.
+    shortestPath() has a confirmed, open upstream bug in Apache AGE
+    (https://github.com/apache/age/issues/2162 — "Neo4j is able to find the
+    shortest path between nodes, but AGE fails to do so") where it can
+    return no path even when a direct, single-hop edge demonstrably exists
+    between the two endpoint vertices. This was silently causing every
+    join-path lookup to fall back to the flat SQL table, even for pairs
+    with a real, provable 1-hop connection (confirmed by cross-referencing
+    production logs against the graph's own vertex/edge dump — e.g.
+    account<->applicant and applicant<->risk_grading both have real edges,
+    yet shortestPath() reported no path for either, every time).
 
-    Duplicate pairs (A→B and B→A) are deduplicated automatically since
-    we use a sorted pair key.
+    The AGE project itself has acknowledged this class of problem: it has
+    been building a dedicated replacement BFS engine (age_shortest_path,
+    merged into the codebase mid-2026) specifically because the old Cypher
+    shortestPath() function is unreliable.
 
-    Raises RuntimeError if AGE unavailable (caller falls back to SQL).
+    Instead, this now uses a plain variable-length MATCH — AGE's most
+    basic, most heavily-tested Cypher construct, not a specialised
+    path-finding function — to retrieve ALL paths up to max_hops between
+    the two vertices, then picks the shortest one in Python by comparing
+    edge counts. This also avoids ORDER BY / WHERE on a path variable,
+    which is a SEPARATE, independently-confirmed AGE limitation
+    (https://github.com/apache/age/issues/1045 — "could not find rte for p").
+    Both of the constructs this fix avoids are specialised path-variable
+    operations; plain MATCH + RETURN is not.
+
+    LIMIT 20 bounds the result set defensively — with max_hops=3 over a
+    schema-sized graph (tens of tables, not millions), this is a generous
+    cap, not a real constraint, and protects against combinatorial blowup
+    in densely-connected schemas.
     """
     conn = _make_age_conn(database_url)
     paths: list[dict] = []
@@ -225,27 +216,44 @@ def find_join_paths_sync(
                         logger.warning("Skipping unsafe table name in AGE query: %s / %s", t1, t2)
                         continue
 
+                    # FIX: plain MATCH instead of shortestPath(). Returns
+                    # every path up to max_hops; the shortest is selected
+                    # in Python below rather than relying on AGE's
+                    # (confirmed buggy) built-in shortest-path algorithm.
                     cypher = f"""
-                        MATCH (a:Table {{name: '{_t1}', datasource_id: '{ds_id}'}}),
-                              (b:Table {{name: '{_t2}', datasource_id: '{ds_id}'}})
-                        MATCH path = shortestPath(
-                            (a)-[:JOINS_ON*1..{max_hops}]-(b)
-                        )
-                        RETURN relationships(path)
+                        MATCH p = (a:Table {{name: '{_t1}', datasource_id: '{ds_id}'}})
+                                  -[:JOINS_ON*1..{max_hops}]-
+                                  (b:Table {{name: '{_t2}', datasource_id: '{ds_id}'}})
+                        RETURN nodes(p), relationships(p)
+                        LIMIT 20
                     """
                     try:
-                        cur.execute(_cypher(cypher, "rels agtype"))
-                        row = cur.fetchone()
-                        if row:
-                            edges = _parse_agtype_relationships(row.get("rels") or row.get(0, ""))
+                        cur.execute(_cypher(cypher, "path_nodes agtype, path_rels agtype"))
+                        rows = cur.fetchall()
+                        if rows:
+                            # Pick the row with the fewest edges (shortest
+                            # path) — this is the job shortestPath() would
+                            # normally do, done here in Python instead
+                            # since the built-in function can't be trusted.
+                            best_row = min(
+                                rows,
+                                key=lambda r: _count_path_edges(
+                                    r.get("path_rels") or r.get(1, "")
+                                ),
+                            )
+                            nodes_str = best_row.get("path_nodes") or best_row.get(0, "")
+                            rels_str  = best_row.get("path_rels")  or best_row.get(1, "")
+                            edges = _parse_agtype_relationships(nodes_str, rels_str)
                             paths.extend(edges)
                     except Exception as e:
                         # No path between these two tables — completely normal.
                         logger.debug("No AGE path between %s and %s: %s", t1, t2, e)
                         conn.rollback()   # reset after per-query error
-                        # Re-load AGE after rollback
+                        # Re-load AGE after rollback (must use the identical
+                        # plugins-path LOAD form or the session-reset itself
+                        # fails for non-superuser roles).
                         with conn.cursor() as reset_cur:
-                            reset_cur.execute("LOAD 'age';")
+                            reset_cur.execute("LOAD '$libdir/plugins/age';")
                             reset_cur.execute("SET search_path = ag_catalog, \"$user\", public;")
                         conn.commit()
 
@@ -255,19 +263,19 @@ def find_join_paths_sync(
         conn.close()
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Internal helpers
-# ──────────────────────────────────────────────────────────────────────────────
+def _count_path_edges(rels_agtype: str) -> int:
+    """
+    Count how many edge objects are present in a relationships(p) agtype
+    string. Used to pick the shortest of several returned paths in Python —
+    the role shortestPath() would normally play, done manually here since
+    that function can't be relied on (see find_join_paths_sync docstring).
+    """
+    if not rels_agtype:
+        return 0
+    return len(_split_top_level_objects(rels_agtype))
+
 
 def _cypher(query: str, columns: str = "result agtype") -> str:
-    """
-    Wrap a Cypher query in the AGE cypher() SQL function.
-
-    AGE syntax:
-        SELECT * FROM ag_catalog.cypher('graph', $$ CYPHER $$) AS (col agtype);
-
-    $cypher$ quoting avoids conflicts with single quotes inside the Cypher.
-    """
     return (
         f"SELECT * FROM ag_catalog.cypher("
         f"    '{GRAPH_NAME}',"
@@ -276,39 +284,158 @@ def _cypher(query: str, columns: str = "result agtype") -> str:
     )
 
 
-def _parse_agtype_relationships(agtype_str: str) -> list[dict]:
-    """
-    Parse the agtype string returned by AGE's relationships() function.
+# ──────────────────────────────────────────────────────────────────────────────
+# agtype parsing helpers
+# ──────────────────────────────────────────────────────────────────────────────
+#
+# Apache AGE serialises vertices and edges to text as JSON-like objects with
+# a trailing type suffix, e.g.:
+#
+#   vertex:  {"id": 844424930131969, "label": "Table",
+#             "properties": {"name": "account", ...}}::vertex
+#
+#   edge:    {"id": 1125899906842625, "label": "JOINS_ON",
+#             "start_id": 844424930131969, "end_id": 844424930131970,
+#             "properties": {"from_column": "branchId", ...}}::edge
+#
+# nodes(path) and relationships(path) each return a LIST of these objects as
+# a single agtype string, e.g. "[{...}, {...}]".
+#
+# start_id/end_id on an edge always refer to the vertices as they were
+# CREATED by MERGE (a)-[e]->(b) in build_schema_graph_sync — i.e. start_id
+# is always the "from" table's vertex id and end_id is always the "to"
+# table's vertex id, regardless of which direction shortestPath traversed
+# the edge during the undirected match "-[:JOINS_ON*1..N]-".  This means we
+# can trust start_id → from_table and end_id → to_table directly, with no
+# need to reason about path traversal order.
+# ──────────────────────────────────────────────────────────────────────────────
 
-    AGE returns agtype which looks like JSON but with trailing type annotations
-    like `"orders"::text`.  We strip annotations and parse as JSON.
-
-    Returns a list of dicts with keys: from_table, from_column, to_table,
-    to_column, relationship_type.
+def _split_top_level_objects(s: str) -> list[str]:
     """
-    if not agtype_str:
+    Split a `[{...}, {...}, ...]`-style agtype array string into individual
+    object substrings, using a balanced-brace scan (not a regex) so that
+    nested objects — e.g. the "properties": {...} dict inside each
+    vertex/edge object — do not prematurely terminate the split.
+
+    Returns each top-level `{...}` object as a full substring, e.g.
+    '{"id": 1, "label": "Table", "properties": {"name": "account"}}'.
+    """
+    objects: list[str] = []
+    depth = 0
+    start: Optional[int] = None
+    for i, ch in enumerate(s):
+        if ch == '{':
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+            if depth == 0 and start is not None:
+                objects.append(s[start:i + 1])
+                start = None
+    return objects
+
+
+def _extract_int_field(obj_str: str, field: str) -> Optional[str]:
+    """Extract a numeric field (id, start_id, end_id) as a raw digit string."""
+    m = re.search(rf'"{field}"\s*:\s*(\d+)', obj_str)
+    return m.group(1) if m else None
+
+
+def _extract_properties(obj_str: str) -> dict:
+    """
+    Extract and parse the "properties": {...} dict from a vertex/edge object.
+
+    AGE sometimes annotates property values with a type suffix (e.g.
+    "value"::text) — these are stripped before JSON parsing, same as the
+    original single-column parser did.
+    """
+    m = re.search(r'"properties"\s*:\s*(\{[^{}]*\})', obj_str, re.DOTALL)
+    if not m:
+        return {}
+    props_str = re.sub(r'::\w+', '', m.group(1))
+    try:
+        return json.loads(props_str)
+    except json.JSONDecodeError as e:
+        logger.debug("AGE properties parse warning: %s", e)
+        return {}
+
+
+def _parse_vertex_names(nodes_agtype: str) -> dict[str, str]:
+    """
+    Parse nodes(path) agtype text into a {vertex_id: table_name} map.
+
+    Returns an empty dict (not an exception) if nodes_agtype is empty or
+    unparseable — callers degrade gracefully to an edge list with no
+    from_table/to_table rather than raising.
+    """
+    id_to_name: dict[str, str] = {}
+    for obj in _split_top_level_objects(nodes_agtype or ""):
+        vid = _extract_int_field(obj, "id")
+        if not vid:
+            continue
+        props = _extract_properties(obj)
+        name = props.get("name")
+        if name:
+            id_to_name[vid] = name
+    return id_to_name
+
+
+def _parse_agtype_relationships(nodes_agtype: str, rels_agtype: str) -> list[dict]:
+    """
+    Combine nodes(path) and relationships(path) agtype text into a list of
+    fully-resolved join edges.
+
+    FIX (previously): only rels_agtype was available, so from_table/to_table
+    were never populated — this function returned edges with only
+    from_column/to_column, which rendered as a broken join hint in the
+    prompt (e.g. "schema..col = schema..col").
+
+    Now: each edge's start_id/end_id are resolved against the vertex-id → name
+    map built from nodes_agtype, giving correctly populated from_table/to_table.
+
+    Returns a list of dicts:
+        {"from_table": ..., "from_column": ..., "to_table": ..., "to_column": ...,
+         "relationship_type": ...}
+
+    An edge is only included if all four of from_table/from_column/to_table/
+    to_column resolved successfully — partial or unparseable edges are
+    silently dropped (logged at debug) rather than injected as broken hints.
+    """
+    if not rels_agtype:
         return []
 
-    results = []
-    raw = str(agtype_str)
+    vertex_names = _parse_vertex_names(nodes_agtype)
+    if not vertex_names:
+        # No nodes returned — cannot resolve table names for any edge.
+        # This should not normally happen (nodes(path) and relationships(path)
+        # are requested together), but degrade gracefully rather than crash.
+        logger.debug("AGE join path: no vertex names parsed from nodes(path) output.")
 
-    # Find all property objects in the agtype output.
-    prop_pattern = re.compile(r'"properties"\s*:\s*(\{[^}]+\})', re.DOTALL)
-    for match in prop_pattern.finditer(raw):
-        try:
-            props_str = match.group(1)
-            # Remove AGE type annotations (e.g. "value"::text)
-            props_str = re.sub(r'::\w+', '', props_str)
-            props = json.loads(props_str)
+    results: list[dict] = []
+    for obj in _split_top_level_objects(rels_agtype):
+        start_id = _extract_int_field(obj, "start_id")
+        end_id   = _extract_int_field(obj, "end_id")
+        props    = _extract_properties(obj)
 
-            edge = {
-                "from_column":       props.get("from_column",       ""),
-                "to_column":         props.get("to_column",         ""),
+        from_col = props.get("from_column", "")
+        to_col   = props.get("to_column", "")
+        from_tbl = vertex_names.get(start_id, "") if start_id else ""
+        to_tbl   = vertex_names.get(end_id, "")   if end_id   else ""
+
+        if from_tbl and to_tbl and from_col and to_col:
+            results.append({
+                "from_table":        from_tbl,
+                "from_column":       from_col,
+                "to_table":          to_tbl,
+                "to_column":         to_col,
                 "relationship_type": props.get("relationship_type", "many-to-one"),
-            }
-            if edge["from_column"] and edge["to_column"]:
-                results.append(edge)
-        except (json.JSONDecodeError, KeyError) as e:
-            logger.debug("AGE agtype parse warning: %s", e)
+            })
+        else:
+            logger.debug(
+                "Dropping incomplete AGE edge: from_table=%r from_column=%r "
+                "to_table=%r to_column=%r (start_id=%s end_id=%s)",
+                from_tbl, from_col, to_tbl, to_col, start_id, end_id,
+            )
 
     return results

@@ -13,7 +13,11 @@ const PAGE_META: Record<string, { title: string; crumb: string }> = {
   developers: { title: 'Developers',  crumb: 'API & integration' },
 };
 
-export default function Topbar() {
+interface TopbarProps {
+  onOpenModal: (modal: 'artifacts') => void;
+}
+
+export default function Topbar({ onOpenModal }: TopbarProps) {
   const pathname = usePathname();
   const page = pathname.replace('/', '').split('/')[0] || 'insight';
   const meta = PAGE_META[page] ?? { title: 'InsightX', crumb: '' };
@@ -22,6 +26,13 @@ export default function Topbar() {
     <header className="topbar">
       <h1>{meta.title}</h1>
       {meta.crumb && <span className="crumb">/ {meta.crumb}</span>}
+      <button
+        className="topbar-shared-btn"
+        title="Shared files"
+        onClick={() => onOpenModal('artifacts')}
+      >
+        <Icon name="doc" size={14} /> Shared files
+      </button>
       <div className="topbar-actions">
         {page === 'dashboard' && (
           <button className="btn btn-ghost btn-sm">

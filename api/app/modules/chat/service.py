@@ -54,6 +54,7 @@ from app.db.models.nl_query import NLQueryHistory
 from app.db.session import AsyncSessionLocal
 from app.modules.nl_query.agent.graph import get_graph
 from app.modules.nl_query.service import _initial_state
+from app.modules.artifacts.service import create_artifacts_for_message
 
 logger = logging.getLogger(__name__)
 
@@ -370,6 +371,37 @@ async def run_message_pipeline(
 
             await db.flush()
             await db.commit()
+
+            # Best-effort: archive this turn's result as "Shared files"
+            # artifacts (a CSV export, and/or the chart spec behind its
+            # visualization). Deliberately AFTER the commit above and in its
+            # own try/except — an artifact-storage hiccup (e.g. MinIO
+            # temporarily unreachable) must never roll back or fail a chat
+            # answer that already succeeded. Skipped entirely for turns that
+            # ended in an error (nothing meaningful to archive).
+            if not final.get("error_message"):
+                try:
+                    await create_artifacts_for_message(
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        conversation_id=str(conv_uuid),
+                        message_id=str(assistant_msg.id),
+                        title=question,
+                        columns=final.get("columns") or [],
+                        rows=final.get("rows") or [],
+                        visualization=final.get("visualization"),
+                        db=db,
+                    )
+                    await db.commit()
+                except Exception:
+                    logger.exception(
+                        "Artifact archiving failed for message %s (non-fatal).",
+                        assistant_msg.id,
+                    )
+                    try:
+                        await db.rollback()
+                    except Exception:
+                        pass
 
             # query_id is the NLQueryHistory ID — frontend uses it for feedback
             yield ("done", {"message_id": str(assistant_msg.id), "query_id": query_id})

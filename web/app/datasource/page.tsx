@@ -32,7 +32,6 @@ import {
 import { toast } from '@/lib/utils/toast.utils';
 import { postEventStream } from '@/lib/utils/sse.utils';
 import type {
-  ColumnMeta,
   ColumnMetaListResult,
   ColumnAnnotationItem,
   TableAnnotationPutPayload,
@@ -41,6 +40,7 @@ import type {
   RelationshipCreatePayload,
   RelationshipListResult,
   RelationshipType,
+  SensitivityTag,
 } from '@/lib/types/interface/features/annotation.interface';
 import { get, post, put, patch, del } from '@/lib/utils/fetch.utils';
 import type {
@@ -1100,6 +1100,10 @@ function TableBrowserView({
     (_key: string, { arg }: { arg: string }) =>
       post<TestConnectionResult>(postDatasourceRetest(arg)),
   );
+  const { trigger: triggerSyncRelationships } = useSWRMutation(
+    'datasource-sync-relationships',
+    () => post(postSyncRelationships(source.id, schema)),
+  );
 
   const PAGE_SIZE = 10;
   const displayObjects = searchResults ?? allObjects;
@@ -1131,7 +1135,7 @@ function TableBrowserView({
 
       // Fire-and-forget FK discovery — runs in the background after tables load.
       // The 202 response means the server accepted it; we don't await the result.
-      post(postSyncRelationships(source.id, schema)).catch(() => {/* silent */});
+      triggerSyncRelationships().catch(() => {/* silent */});
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to load tables';
       toast.error(msg);
@@ -1519,12 +1523,14 @@ function TableAnnotationView({
   const canGenerate = hasRole(user.roles, 'feat:annotation:generate');
 
   const [activeTab, setActiveTab] = useState<'columns' | 'relationships'>('columns');
-  const [columnMeta, setColumnMeta] = useState<ColumnMeta[]>([]);
   const [annotationDrafts, setAnnotationDrafts] = useState<Record<string, string>>({});
+  // PII flag + sensitivity tag, keyed by column name — mirrors annotationDrafts'
+  // shape/lifecycle exactly (loaded together, saved together via the same
+  // "Save annotations" button and PUT endpoint) so the two stay in sync.
+  const [governanceDrafts, setGovernanceDrafts] = useState<
+    Record<string, { pii_flag: boolean; sensitivity_tag: SensitivityTag | null }>
+  >({});
   const [tableDesc, setTableDesc] = useState('');
-  const [metaLoading, setMetaLoading] = useState(true);
-  const [metaError, setMetaError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
@@ -1532,8 +1538,6 @@ function TableAnnotationView({
   const [generatingColumn, setGeneratingColumn] = useState<string | null>(null);
   const [overwriteExisting, setOverwriteExisting] = useState(false);
   const [savedOk, setSavedOk] = useState(false);
-  const [relationships, setRelationships] = useState<Relationship[]>([]);
-  const [relsLoading, setRelsLoading] = useState(true);
   const [addingRel, setAddingRel] = useState(false);
   const [relSaving, setRelSaving] = useState(false);
   const [newRel, setNewRel] = useState<RelationshipCreatePayload>({
@@ -1544,42 +1548,80 @@ function TableAnnotationView({
     relationship_type: 'many-to-one',
   });
 
-  useEffect(() => {
-    setMetaLoading(true);
-    setMetaError(null);
-    setRelsLoading(true);
+  // Reads — SWR keyed by source/schema/table, so switching tables just
+  // switches keys (a fresh loading/error cycle per key) instead of a manual
+  // Promise.all + loading/error useState trio.
+  const {
+    data: columnsData,
+    isLoading: columnsLoading,
+    error: columnsError,
+  } = useSWR<ColumnMetaListResult>(getDatasourceColumns(source.id, schema, table.name), get);
+  const {
+    data: annotData,
+    isLoading: annotLoading,
+    error: annotError,
+    mutate: mutateAnnotations,
+  } = useSWR<TableAnnotationResult>(getTableAnnotations(source.id, schema, table.name), get);
+  const {
+    data: relData,
+    isLoading: relsLoading,
+    mutate: mutateRelationships,
+  } = useSWR<RelationshipListResult>(getSchemaRelationships(source.id, schema), get);
 
-    Promise.all([
-      get<ColumnMetaListResult>(getDatasourceColumns(source.id, schema, table.name)),
-      get<TableAnnotationResult>(getTableAnnotations(source.id, schema, table.name)),
-      get<RelationshipListResult>(getSchemaRelationships(source.id, schema)),
-    ])
-      .then(([metaRes, annotRes, relRes]) => {
-        setColumnMeta(metaRes.columns);
-        setTableDesc(annotRes.description ?? '');
-        const drafts: Record<string, string> = {};
-        annotRes.column_annotations.forEach((a) => {
-          drafts[a.column_name] = a.annotation ?? '';
-        });
-        setAnnotationDrafts(drafts);
-        setRelationships(relRes.relationships);
-      })
-      .catch((err) => {
-        setMetaError(err instanceof Error ? err.message : 'Failed to load table data');
-      })
-      .finally(() => {
-        setMetaLoading(false);
-        setRelsLoading(false);
-      });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source.id, schema, table.name]);
+  const columnMeta = columnsData?.columns ?? [];
+  const relationships = relData?.relationships ?? [];
+  const metaLoading = columnsLoading || annotLoading;
+  const loadError = columnsError ?? annotError;
+  const metaError = loadError
+    ? loadError instanceof Error
+      ? loadError.message
+      : 'Failed to load table data'
+    : null;
+
+  // Annotation/description drafts are user-editable, so they're local state
+  // seeded from the SWR data (re-seeded whenever it changes — i.e. on first
+  // load and whenever the table/schema/source key changes) rather than
+  // rendered directly from `annotData`.
+  useEffect(() => {
+    if (!annotData) return;
+    setTableDesc(annotData.description ?? '');
+    const drafts: Record<string, string> = {};
+    const governance: Record<string, { pii_flag: boolean; sensitivity_tag: SensitivityTag | null }> = {};
+    annotData.column_annotations.forEach((a) => {
+      drafts[a.column_name] = a.annotation ?? '';
+      governance[a.column_name] = {
+        pii_flag: a.pii_flag ?? false,
+        sensitivity_tag: a.sensitivity_tag ?? null,
+      };
+    });
+    setAnnotationDrafts(drafts);
+    setGovernanceDrafts(governance);
+  }, [annotData]);
+
+  const { trigger: triggerSaveAnnotations, isMutating: saving } = useSWRMutation(
+    putTableAnnotations(source.id, schema, table.name),
+    (url: string, { arg }: { arg: TableAnnotationPutPayload }) =>
+      put<TableAnnotationResult, TableAnnotationPutPayload>(url, arg),
+  );
+  const { trigger: triggerAddRelationship } = useSWRMutation(
+    postSchemaRelationship(source.id, schema),
+    (url: string, { arg }: { arg: RelationshipCreatePayload }) =>
+      post<Relationship, RelationshipCreatePayload>(url, arg),
+  );
+  // Keyed on a constant string, not the target URL — which relationship is
+  // deleted varies per row/call (same convention as the Shared-files drawer's
+  // per-artifact download/delete triggers in component/modal/Modals.tsx).
+  const { trigger: triggerDeleteRelationship } = useSWRMutation(
+    'relationship-delete',
+    (_key: string, { arg }: { arg: string }) =>
+      del(deleteSchemaRelationship(source.id, schema, arg)),
+  );
 
   const tableRelationships = relationships.filter(
     (r) => r.from_table === table.name || r.to_table === table.name,
   );
 
   async function handleSave() {
-    setSaving(true);
     setSaveError(null);
     setSavedOk(false);
     try {
@@ -1588,18 +1630,16 @@ function TableAnnotationView({
         annotations: columnMeta.map((col) => ({
           column_name: col.name,
           annotation: annotationDrafts[col.name]?.trim() || null,
+          pii_flag: governanceDrafts[col.name]?.pii_flag ?? false,
+          sensitivity_tag: governanceDrafts[col.name]?.sensitivity_tag ?? null,
         })),
       };
-      await put<TableAnnotationResult, TableAnnotationPutPayload>(
-        putTableAnnotations(source.id, schema, table.name),
-        payload,
-      );
+      const saved = await triggerSaveAnnotations(payload);
+      if (saved) mutateAnnotations(saved, { revalidate: false });
       setSavedOk(true);
       setTimeout(() => setSavedOk(false), 2500);
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Save failed');
-    } finally {
-      setSaving(false);
     }
   }
 
@@ -1668,11 +1708,13 @@ function TableAnnotationView({
     if (!newRel.from_column.trim() || !newRel.to_table.trim() || !newRel.to_column.trim()) return;
     setRelSaving(true);
     try {
-      const created = await post<Relationship, RelationshipCreatePayload>(
-        postSchemaRelationship(source.id, schema),
-        newRel,
-      );
-      setRelationships((prev) => [...prev, created]);
+      const created = await triggerAddRelationship(newRel);
+      if (created) {
+        mutateRelationships(
+          (prev) => prev && { ...prev, relationships: [...prev.relationships, created] },
+          { revalidate: false },
+        );
+      }
       setAddingRel(false);
       setNewRel({ from_table: table.name, from_column: '', to_table: '', to_column: '', relationship_type: 'many-to-one' });
     } catch (err) {
@@ -1684,11 +1726,29 @@ function TableAnnotationView({
 
   async function handleDeleteRelationship(id: string) {
     try {
-      await del(deleteSchemaRelationship(source.id, schema, id));
-      setRelationships((prev) => prev.filter((r) => r.id !== id));
+      await triggerDeleteRelationship(id);
+      mutateRelationships(
+        (prev) => prev && { ...prev, relationships: prev.relationships.filter((r) => r.id !== id) },
+        { revalidate: false },
+      );
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Failed to delete relationship');
     }
+  }
+
+  /** Patches one column's PII flag / sensitivity tag in local draft state (not yet saved). */
+  function updateGovernance(
+    columnName: string,
+    patch: Partial<{ pii_flag: boolean; sensitivity_tag: SensitivityTag | null }>,
+  ) {
+    setGovernanceDrafts((prev) => ({
+      ...prev,
+      [columnName]: {
+        pii_flag: prev[columnName]?.pii_flag ?? false,
+        sensitivity_tag: prev[columnName]?.sensitivity_tag ?? null,
+        ...patch,
+      },
+    }));
   }
 
   const rowsLabel = table.row_count > 0 ? table.row_count.toLocaleString() : '—';
@@ -1827,15 +1887,23 @@ function TableAnnotationView({
                 <table className="annot-table">
                   <thead>
                     <tr>
-                      <th style={{ width: '28%' }}>Column</th>
-                      <th style={{ width: '18%' }}>Type</th>
+                      <th style={{ width: '22%' }}>Column</th>
+                      <th style={{ width: '14%' }}>Type</th>
                       <th>Annotation</th>
+                      <th style={{ width: 64, textAlign: 'center' }} title="Personally identifiable information">
+                        PII
+                      </th>
+                      <th style={{ width: 150 }}>Sensitivity</th>
                       <th style={{ width: 80, textAlign: 'center' }}>Status</th>
                     </tr>
                   </thead>
                   <tbody>
                     {columnMeta.map((col) => {
                       const val = annotationDrafts[col.name] ?? '';
+                      const governance = governanceDrafts[col.name] ?? {
+                        pii_flag: false,
+                        sensitivity_tag: null as SensitivityTag | null,
+                      };
                       return (
                         <tr key={col.name} className={generatingColumn === col.name ? 'annot-row-generating' : ''}>
                           <td>
@@ -1843,6 +1911,13 @@ function TableAnnotationView({
                               <span className="mono" style={{ fontSize: 13, fontWeight: 600 }}>{col.name}</span>
                               {col.is_primary_key && <span className="col-key pk">PK</span>}
                               {col.is_foreign_key && <span className="col-key fk">FK</span>}
+                              {/* Red PII badge — matches US 111857's "PII-tagged columns are
+                                  visually flagged with a red badge in the column list". */}
+                              {governance.pii_flag && (
+                                <span className="pill pill-red" style={{ fontSize: 10 }} title="Contains PII">
+                                  <Icon name="shield" size={10} /> PII
+                                </span>
+                              )}
                             </div>
                           </td>
                           <td className="mono" style={{ color: 'var(--text-faint)', fontSize: 12 }}>{col.type}</td>
@@ -1868,6 +1943,37 @@ function TableAnnotationView({
                                 </button>
                               )}
                             </div>
+                          </td>
+                          <td style={{ textAlign: 'center' }}>
+                            {/* PII flag toggle — persisted via the same "Save annotations"
+                                PUT call as the free-text description (see handleSave). */}
+                            <input
+                              type="checkbox"
+                              checked={governance.pii_flag}
+                              onChange={(e) =>
+                                updateGovernance(col.name, { pii_flag: e.target.checked })
+                              }
+                              title="Flag this column as containing PII"
+                              style={{ width: 16, height: 16, cursor: 'pointer' }}
+                            />
+                          </td>
+                          <td>
+                            <select
+                              className="select"
+                              style={{ fontSize: 12, padding: '4px 8px' }}
+                              value={governance.sensitivity_tag ?? ''}
+                              onChange={(e) =>
+                                updateGovernance(col.name, {
+                                  sensitivity_tag: (e.target.value || null) as SensitivityTag | null,
+                                })
+                              }
+                            >
+                              <option value="">Unclassified</option>
+                              <option value="public">Public</option>
+                              <option value="internal">Internal</option>
+                              <option value="confidential">Confidential</option>
+                              <option value="restricted">Restricted</option>
+                            </select>
                           </td>
                           <td style={{ textAlign: 'center' }}>
                             {val.trim() ? (

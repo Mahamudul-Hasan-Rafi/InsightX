@@ -1,5 +1,3 @@
-# api/app/core/config.py
-#
 # PURPOSE:
 #   Typed application settings loaded from environment variables (or .env file).
 #   pydantic-settings validates types and raises clear errors at startup if
@@ -19,7 +17,6 @@
 
 from functools import lru_cache
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
 
 class Settings(BaseSettings):
     # --- InsightX metadata database ---
@@ -185,6 +182,34 @@ class Settings(BaseSettings):
     # configured on the Keycloak confidential client registered for MCP callers.
     mcp_required_scope: str = "insightx:ask_database"
 
+    # ── Target-datasource connection pooling (app/core/datasource_pool.py) ──
+    # Applies to Oracle/PostgreSQL/MSSQL pools opened against USER datasources
+    # (the databases being queried) — separate from database_pool_size/
+    # database_max_overflow above, which size the pool to InsightX's OWN
+    # metadata database.
+    datasource_pool_min_size: int = 1
+    datasource_pool_max_size: int = 10
+    # How long a pool may sit completely unused before the background reaper
+    # (started in app/main.py's lifespan) closes it.
+    datasource_pool_idle_seconds: int = 600
+    # How often the reaper checks for idle pools.
+    datasource_pool_reaper_interval_seconds: int = 120
+    # How long a caller will wait for a free connection before giving up when
+    # a pool is fully saturated (max_size connections all checked out).
+    datasource_pool_acquire_timeout_seconds: int = 15
+
+    # ── Object storage (MinIO) — chat artifact storage ──────────────────────
+    # MinIO speaks the S3
+    # API, so `minio_endpoint` is host:port with NO scheme prefix (the client
+    # library adds it based on `minio_secure`).
+    minio_endpoint: str = "localhost:9000"
+    minio_access_key: str = ""
+    minio_secret_key: str = ""
+    minio_secure: bool = False
+    minio_bucket: str = "insightx-artifacts"
+    # How long a presigned download URL handed to the frontend stays valid.
+    minio_presigned_url_expiry_seconds: int = 3600
+
 @lru_cache()
 def get_settings() -> Settings:
     """
@@ -197,3 +222,4 @@ def get_settings() -> Settings:
 
 # Module-level alias — other modules do: `from app.core.config import settings`
 settings = get_settings()
+

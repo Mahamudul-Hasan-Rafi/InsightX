@@ -23,7 +23,10 @@
     "react-simple-maps": "^3.0.0",
     "react-toastify": "^11.0.8",
     "socket.io-client": "^4.8.3",
-    "swr": "^2.4.1"
+    "swr": "^2.4.1",
+    "vega": "^6.2.0",
+    "vega-embed": "^7.1.0",
+    "vega-lite": "^6.4.3"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",

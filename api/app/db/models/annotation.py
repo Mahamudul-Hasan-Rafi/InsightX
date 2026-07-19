@@ -1,19 +1,3 @@
-# api/app/db/models/annotation.py
-#
-# PURPOSE:
-#   ORM models for M2 Data Annotation.
-#   Three tables:
-#     table_annotations   — optional description per table
-#     column_annotations  — free-text annotation per column
-#     table_relationships — user-defined FK-style relationships between tables
-#
-# DESIGN NOTES:
-#   - No FK constraint to datasources — decoupled from M1 so annotations survive
-#     datasource deactivation/deletion without cascade complexity.
-#   - tenant_id is denormalized onto every row to allow index-accelerated isolation
-#     without joins.
-#   - Uuid type (SQLAlchemy 2.0) is portable: UUID in PostgreSQL, CHAR(32) in SQLite.
-
 import uuid
 from datetime import datetime
 from typing import Optional
@@ -63,9 +47,21 @@ class ColumnAnnotation(Base):
             "datasource_id", "schema_name", "table_name", "column_name",
             name="uq_column_annotation",
         ),
+        # sensitivity_tag is nullable (an un-classified column has no tag
+        # yet), but if it IS set, it must be one of these four governance
+        # levels — enforced at the DB layer, not just the API, the same way
+        # TableRelationship.relationship_type is above.
+        CheckConstraint(
+            "sensitivity_tag IN ('public', 'internal', 'confidential', 'restricted')",
+            name="chk_column_sensitivity_tag",
+        ),
         Index("idx_cannot_tenant",     "tenant_id"),
         Index("idx_cannot_datasource", "datasource_id"),
         Index("idx_cannot_table",      "datasource_id", "schema_name", "table_name"),
+        # Lets the M3 prompt-context builder cheaply fetch "every PII column
+        # for this datasource" (to instruct the LLM to exclude them from
+        # SELECT — see US 111858's acceptance criteria) without a full scan.
+        Index("idx_cannot_pii", "datasource_id", "pii_flag"),
     )
 
     id:            Mapped[uuid.UUID]      = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -75,6 +71,23 @@ class ColumnAnnotation(Base):
     table_name:    Mapped[str]            = mapped_column(String(255), nullable=False)
     column_name:   Mapped[str]            = mapped_column(String(255), nullable=False)
     annotation:    Mapped[Optional[str]]  = mapped_column(Text, nullable=True)
+
+    # ── PII / sensitivity governance ──────────────────────────────────────
+    # pii_flag: fast boolean toggle — "does this column contain personally
+    # identifiable information?". Defaults False; a human opts a column IN
+    # explicitly rather than the system guessing wrong and hiding real data.
+    pii_flag: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false",
+        comment="True if this column contains personally identifiable information.",
+    )
+    # sensitivity_tag: a coarse data-classification level, independent of
+    # pii_flag (a column can be 'confidential' business data without being
+    # PII — e.g. AC_BAL). NULL means "not yet classified".
+    sensitivity_tag: Mapped[Optional[str]] = mapped_column(
+        String(20), nullable=True,
+        comment="One of: public, internal, confidential, restricted. NULL = not yet classified.",
+    )
+
     created_at:    Mapped[datetime]       = mapped_column(nullable=False, server_default=func.now())
     updated_at:    Mapped[datetime]       = mapped_column(nullable=False, server_default=func.now(), onupdate=func.now())
 

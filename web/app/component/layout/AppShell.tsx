@@ -1,11 +1,16 @@
-'use client';
+"use client";
 
-import { Suspense, useState } from 'react';
-import Sidebar from './Sidebar';
-import Topbar from './Topbar';
-import { SettingsModal, NotificationsDrawer, ProfileDrawer } from '@/app/component/modal/Modals';
+import { Suspense, useState } from "react";
+import Sidebar from "./Sidebar";
+import Topbar from "./Topbar";
+import {
+  SettingsModal,
+  NotificationsDrawer,
+  ProfileDrawer,
+  ArtifactsDrawer,
+} from "@/app/component/modal/Modals";
 
-type ModalType = 'settings' | 'notifications' | 'profile' | null;
+type ModalType = "settings" | "notifications" | "profile" | "artifacts" | null;
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const [modal, setModal] = useState<ModalType>(null);
@@ -19,13 +24,18 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         <Sidebar onOpenModal={setModal} />
       </Suspense>
       <div className="ix-main">
-        <Topbar />
+        <Topbar onOpenModal={setModal} />
         <main className="ix-page">{children}</main>
       </div>
 
-      {modal === 'settings'      && <SettingsModal        onClose={() => setModal(null)} />}
-      {modal === 'notifications' && <NotificationsDrawer  onClose={() => setModal(null)} />}
-      {modal === 'profile'       && <ProfileDrawer        onClose={() => setModal(null)} />}
+      {modal === "settings" && <SettingsModal onClose={() => setModal(null)} />}
+      {modal === "notifications" && (
+        <NotificationsDrawer onClose={() => setModal(null)} />
+      )}
+      {modal === "profile" && <ProfileDrawer onClose={() => setModal(null)} />}
+      {modal === "artifacts" && (
+        <ArtifactsDrawer onClose={() => setModal(null)} />
+      )}
     </div>
   );
 }

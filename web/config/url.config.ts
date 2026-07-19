@@ -230,8 +230,47 @@ export const getConversations = `${baseURL}/api/v1/chat/conversations`;
  * whether one stranded turn resolved, not replay the whole conversation.
  */
 export const getConversation = (id: string, limit?: number) =>
-  `${baseURL}/api/v1/chat/conversations/${id}` + (limit ? `?limit=${limit}` : "");
-
-/** DELETE a conversation and all its messages. */
+  `${baseURL}/api/v1/chat/conversations/${id}` +
+  (limit ? `?limit=${limit}` : "");
 export const deleteConversation = (id: string) =>
   `${baseURL}/api/v1/chat/conversations/${id}`;
+
+// ---------------------------------------------------------------------------
+// Insights (M4) — "Save as Insight" from a chat result, and the saved list.
+// ---------------------------------------------------------------------------
+
+/** GET list / POST create share the collection URL. */
+export const getInsights = (limit = 20, offset = 0) =>
+  `${baseURL}/api/v1/insights/?limit=${limit}&offset=${offset}`;
+export const postInsight = `${baseURL}/api/v1/insights/`;
+
+/** GET one saved insight, including its result snapshot. */
+export const getInsight = (id: string) => `${baseURL}/api/v1/insights/${id}`;
+
+/** DELETE a saved insight. */
+export const deleteInsight = (id: string) => `${baseURL}/api/v1/insights/${id}`;
+
+/** POST re-execute the insight's saved SQL and refresh its result snapshot. */
+export const postInsightRerun = (id: string) =>
+  `${baseURL}/api/v1/insights/${id}/rerun`;
+
+// ---------------------------------------------------------------------------
+// Shared chat artifacts (M4) — the "Shared files" sidebar drawer.
+// Backed by MinIO; see docs/MINIO_SETUP.md.
+// ---------------------------------------------------------------------------
+
+/** GET list the current user's shared artifacts (CSV exports, chart specs). */
+export const getArtifacts = (limit = 30, offset = 0) =>
+  `${baseURL}/api/v1/artifacts/?limit=${limit}&offset=${offset}`;
+
+/** GET a short-lived pre-signed download URL for one artifact. */
+export const getArtifactDownloadUrl = (id: string) =>
+  `${baseURL}/api/v1/artifacts/${id}/download`;
+
+/** DELETE one shared artifact (removes both the DB row and the MinIO object). */
+export const deleteArtifact = (id: string) =>
+  `${baseURL}/api/v1/artifacts/${id}`;
+
+/** POST a client-rendered chart PNG (vega-lite) to archive as a 'chart_image' artifact. */
+export const postChartImageArtifact = () =>
+  `${baseURL}/api/v1/artifacts/chart-image`;

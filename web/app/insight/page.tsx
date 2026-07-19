@@ -23,15 +23,18 @@
 
 import { useState, useEffect, useRef, useCallback, Suspense } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
-import { mutate } from "swr";
+import useSWR, { mutate } from "swr";
 import useSWRMutation from "swr/mutation";
 import Icon from "@/app/component/common/Icon";
 import DBLogo from "@/app/component/datasource/DBLogo";
 import SqlBlock from "@/app/component/insight/SqlBlock";
 import VisualizationRenderer from "@/app/component/visualization/VisualizationRenderer";
+import InsightViewer from "@/app/component/insight/InsightViewer";
+import SaveInsightModal from "@/app/component/insight/SaveInsightModal";
 import { get, post } from "@/lib/utils/fetch.utils";
 import { getSocket } from "@/lib/utils/socket.utils";
 import { renderMarkdown } from "@/lib/utils/markdown.utils";
+import { renderVisualizationToPng } from "@/lib/utils/chart-image.utils";
 import {
   getDatasources,
   postIndexSchema,
@@ -39,6 +42,9 @@ import {
   postConversation,
   getConversations,
   getConversation,
+  getInsights,
+  getArtifacts,
+  postChartImageArtifact,
 } from "@/config/url.config";
 import type {
   ConversationSummary,
@@ -76,10 +82,13 @@ interface Datasource {
 // Mirrors datasource/page.tsx's ENGINE_DISPLAY — same slug/letter/color per
 // engine so the DBLogo (Oracle/PostgreSQL/SQL Server icon) matches across
 // both pages.
-const ENGINE_LOGO: Record<string, { slug: string; letter: string; color: string }> = {
-  oracle:     { slug: "oracle",     letter: "O", color: "oklch(0.6 0.17 28)" },
-  postgresql: { slug: "postgres",   letter: "P", color: "oklch(0.55 0.13 250)" },
-  mssql:      { slug: "sqlserver",  letter: "S", color: "oklch(0.58 0.15 18)" },
+const ENGINE_LOGO: Record<
+  string,
+  { slug: string; letter: string; color: string }
+> = {
+  oracle: { slug: "oracle", letter: "O", color: "oklch(0.6 0.17 28)" },
+  postgresql: { slug: "postgres", letter: "P", color: "oklch(0.55 0.13 250)" },
+  mssql: { slug: "sqlserver", letter: "S", color: "oklch(0.58 0.15 18)" },
 };
 
 interface NLQueryResponse {
@@ -118,7 +127,8 @@ interface PendingTurn {
 /** Converts one persisted ChatMessageRecord into the local Message shape used for rendering. */
 function chatMessageToLocal(m: ChatMessageRecord): Message {
   if (m.role === "user") return { role: "user", text: m.content };
-  if (m.error_message) return { role: "assistant", text: "", error: m.error_message };
+  if (m.error_message)
+    return { role: "assistant", text: "", error: m.error_message };
   return {
     role: "assistant",
     text: m.content,
@@ -175,7 +185,10 @@ function pendingStageLabel(p: PendingTurn): string {
   if (p.result) return "Building visualization…";
   if (p.sql) return "Running query…";
   if (p.tables) return "Generating SQL…";
-  if (p.intent) return SQL_INTENTS.has(p.intent) ? "Selecting relevant tables…" : "Thinking…";
+  if (p.intent)
+    return SQL_INTENTS.has(p.intent)
+      ? "Selecting relevant tables…"
+      : "Thinking…";
   return "Understanding your question…";
 }
 
@@ -188,21 +201,20 @@ interface SourceSelectorProps {
 }
 
 function SourceSelector({ onSelect }: SourceSelectorProps) {
-  const [datasources, setDatasources] = useState<Datasource[]>([]);
   const [selected, setSelected] = useState<Datasource | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const {
+    data,
+    isLoading: loading,
+    error,
+  } = useSWR<{ data: Datasource[] }>(getDatasources, get);
+  const datasources = (data?.data ?? []).filter(
+    (d) => d.last_test_status === "success",
+  );
 
   useEffect(() => {
-    get<{ data: Datasource[] }>(getDatasources)
-      .then((r) => {
-        const active = r.data.filter((d) => d.last_test_status === "success");
-        setDatasources(active);
-        if (active.length === 1) setSelected(active[0]);
-      })
-      .catch((e) => setError(e?.message ?? "Failed to load datasources"))
-      .finally(() => setLoading(false));
-  }, []);
+    if (!selected && datasources.length === 1) setSelected(datasources[0]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [datasources]);
 
   if (loading) {
     return (
@@ -226,7 +238,7 @@ function SourceSelector({ onSelect }: SourceSelectorProps) {
           <Icon name="warning" size={22} />
         </div>
         <h3>Could not load data sources</h3>
-        <p>{error}</p>
+        <p>{error instanceof Error ? error.message : "Failed to load datasources"}</p>
       </div>
     );
   }
@@ -283,47 +295,60 @@ function SourceSelector({ onSelect }: SourceSelectorProps) {
           Database
         </div>
         {datasources.map((ds) => {
-          const logo = ENGINE_LOGO[ds.engine] ?? { slug: ds.engine, letter: "?", color: "#888" };
+          const logo = ENGINE_LOGO[ds.engine] ?? {
+            slug: ds.engine,
+            letter: "?",
+            color: "#888",
+          };
           return (
-          <button
-            key={ds.id}
-            className={
-              "card card-pad" + (selected?.id === ds.id ? " border-accent" : "")
-            }
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 12,
-              cursor: "pointer",
-              textAlign: "left",
-              border:
-                selected?.id === ds.id ? "2px solid var(--accent)" : undefined,
-              background:
-                selected?.id === ds.id ? "var(--accent-soft)" : undefined,
-            }}
-            onClick={() => setSelected(ds)}
-          >
-            <DBLogo slug={logo.slug} letter={logo.letter} color={logo.color} size={36} radius={8} />
-            <div>
-              <div style={{ fontWeight: 600, fontSize: 14 }}>{ds.name}</div>
-              <div
-                style={{
-                  fontSize: 12,
-                  color: "var(--text-faint)",
-                  fontFamily: "var(--font-mono)",
-                }}
-              >
-                {ds.engine} · {ds.host}/{ds.database_name}
-              </div>
-            </div>
-            {selected?.id === ds.id && (
-              <Icon
-                name="check"
-                size={16}
-                style={{ marginLeft: "auto", color: "var(--accent)" }}
+            <button
+              key={ds.id}
+              className={
+                "card card-pad" +
+                (selected?.id === ds.id ? " border-accent" : "")
+              }
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 12,
+                cursor: "pointer",
+                textAlign: "left",
+                border:
+                  selected?.id === ds.id
+                    ? "2px solid var(--accent)"
+                    : undefined,
+                background:
+                  selected?.id === ds.id ? "var(--accent-soft)" : undefined,
+              }}
+              onClick={() => setSelected(ds)}
+            >
+              <DBLogo
+                slug={logo.slug}
+                letter={logo.letter}
+                color={logo.color}
+                size={36}
+                radius={8}
               />
-            )}
-          </button>
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 14 }}>{ds.name}</div>
+                <div
+                  style={{
+                    fontSize: 12,
+                    color: "var(--text-faint)",
+                    fontFamily: "var(--font-mono)",
+                  }}
+                >
+                  {ds.engine} · {ds.host}/{ds.database_name}
+                </div>
+              </div>
+              {selected?.id === ds.id && (
+                <Icon
+                  name="check"
+                  size={16}
+                  style={{ marginLeft: "auto", color: "var(--accent)" }}
+                />
+              )}
+            </button>
           );
         })}
 
@@ -331,7 +356,8 @@ function SourceSelector({ onSelect }: SourceSelectorProps) {
           className="btn btn-primary"
           disabled={!selected?.default_schema}
           onClick={() =>
-            selected?.default_schema && onSelect(selected, selected.default_schema)
+            selected?.default_schema &&
+            onSelect(selected, selected.default_schema)
           }
           style={{ marginTop: 8 }}
         >
@@ -349,11 +375,21 @@ function SourceSelector({ onSelect }: SourceSelectorProps) {
 function QueryResultCard({
   result,
   onFeedback,
+  question,
+  datasourceId,
+  schemaName,
+  conversationId,
 }: {
   result: NLQueryResponse;
   onFeedback: (queryId: string, isCorrect: boolean) => void;
+  /** The NL question that produced this result — used to pre-fill the Save-as-Insight title. */
+  question: string;
+  datasourceId: string;
+  schemaName: string | null;
+  conversationId: string | null;
 }) {
   const [feedbackGiven, setFeedbackGiven] = useState<boolean | null>(null);
+  const [showSaveModal, setShowSaveModal] = useState(false);
 
   const handleFeedback = (isCorrect: boolean) => {
     setFeedbackGiven(isCorrect);
@@ -364,17 +400,20 @@ function QueryResultCard({
   // (paginated, format-aware) table than the raw grid below — showing both
   // would just be the same rows twice. Charts (pie/bar/etc.) keep the raw
   // grid underneath as a "see the actual numbers" detail view.
-  const showRawTable = result.columns.length > 0 && result.visualization?.vizType !== "data_table";
+  const showRawTable =
+    result.columns.length > 0 && result.visualization?.vizType !== "data_table";
 
   return (
     <div className="insight-body fade-up">
       {/* Narrative */}
-      <div className="insight-narrative" style={{ lineHeight: '1.65' }}>
+      <div className="insight-narrative" style={{ lineHeight: "1.65" }}>
         {renderMarkdown(result.narrative)}
       </div>
 
       {/* Visualization — VisualizationRenderer supplies its own card shell (VizCard) */}
-      {result.visualization && <VisualizationRenderer {...result.visualization} />}
+      {result.visualization && (
+        <VisualizationRenderer {...result.visualization} />
+      )}
 
       {/* Result table */}
       {showRawTable && (
@@ -443,6 +482,16 @@ function QueryResultCard({
         <span>
           <Icon name="clock" /> {(result.exec_ms / 1000).toFixed(2)}s
         </span>
+        {/* "Save as Insight" (US 111863) — only meaningful once a query has
+            actually run; datasourceId is guaranteed non-empty by the time a
+            result exists, since a conversation can't be created without one. */}
+        <button
+          className="btn btn-subtle btn-sm"
+          onClick={() => setShowSaveModal(true)}
+          title="Save this result as a named insight"
+        >
+          <Icon name="star" size={13} /> Save as Insight
+        </button>
         {result.model_used && (
           <span style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>
             {result.model_used}
@@ -488,6 +537,29 @@ function QueryResultCard({
           </span>
         )}
       </div>
+
+      {showSaveModal && (
+        <SaveInsightModal
+          defaultTitle={
+            question || result.narrative.slice(0, 80) || "Untitled insight"
+          }
+          nlQuery={question}
+          sql={result.sql}
+          datasourceId={datasourceId}
+          schemaName={schemaName}
+          chartType={result.visualization?.vizType ?? "data_table"}
+          resultSchema={{
+            columns: result.columns,
+            rows: result.rows,
+            row_count: result.row_count,
+            visualization: result.visualization ?? null,
+          }}
+          sourceConversationId={conversationId}
+          sourceMessageId={result.query_id}
+          onClose={() => setShowSaveModal(false)}
+          onSaved={() => mutate(getInsights(10, 0))}
+        />
+      )}
     </div>
   );
 }
@@ -541,7 +613,10 @@ interface ChatSocketHandlers {
  * avoids stale closures without re-subscribing on every render — handlers
  * passed in each render are always the ones actually invoked).
  */
-function useChatSocket(conversationId: string | null, handlers: ChatSocketHandlers) {
+function useChatSocket(
+  conversationId: string | null,
+  handlers: ChatSocketHandlers,
+) {
   const handlersRef = useRef(handlers);
   handlersRef.current = handlers;
 
@@ -560,9 +635,12 @@ function useChatSocket(conversationId: string | null, handlers: ChatSocketHandle
     const onTables = (e: TablesEvent) => handlersRef.current.onTables(e);
     const onSql = (e: SqlEvent) => handlersRef.current.onSql(e);
     const onResult = (e: ResultEvent) => handlersRef.current.onResult(e);
-    const onVisualization = (e: VisualizationEvent) => handlersRef.current.onVisualization(e);
-    const onNarrativeChunk = (e: NarrativeChunkEvent) => handlersRef.current.onNarrativeChunk(e);
-    const onNarrative = (e: NarrativeEvent) => handlersRef.current.onNarrative(e);
+    const onVisualization = (e: VisualizationEvent) =>
+      handlersRef.current.onVisualization(e);
+    const onNarrativeChunk = (e: NarrativeChunkEvent) =>
+      handlersRef.current.onNarrativeChunk(e);
+    const onNarrative = (e: NarrativeEvent) =>
+      handlersRef.current.onNarrative(e);
     const onErrorEvt = (e: ChatErrorEvent) => handlersRef.current.onError(e);
     const onDone = (e: DoneEvent) => handlersRef.current.onDone(e);
 
@@ -611,7 +689,10 @@ function useChatSocket(conversationId: string | null, handlers: ChatSocketHandle
   const sendMessage = useCallback(
     (question: string) => {
       if (!conversationId) return;
-      getSocket().emit("send_message", { conversation_id: conversationId, question });
+      getSocket().emit("send_message", {
+        conversation_id: conversationId,
+        question,
+      });
     },
     [conversationId],
   );
@@ -627,6 +708,10 @@ function InsightChat() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const chatIdParam = searchParams.get("chat");
+  // When present, the page shows a saved insight (US 111864's viewer)
+  // instead of the live chat interface — see the final return statement
+  // below. Takes precedence over chatIdParam if somehow both are set.
+  const insightIdParam = searchParams.get("insight");
 
   const [datasource, setDatasource] = useState<Datasource | null>(null);
   const [schema, setSchema] = useState<string>("");
@@ -656,6 +741,66 @@ function InsightChat() {
       post<ConversationSummary, CreateConversationPayload>(url, arg),
   );
 
+  // Imperative triggers (useSWRMutation) over the common fetcher — each is
+  // an on-demand load/action driven by an event or effect (source pick,
+  // URL navigation, socket reconnect), not a "render this resource"
+  // declarative read, so a trigger fits better here than useSWR directly.
+  // Keyed on a constant string (not the target URL) wherever the target
+  // varies per call — same convention as web/app/datasource/page.tsx's
+  // triggerRetest/triggerDeactivate.
+  const { trigger: triggerUploadChartImage } = useSWRMutation(
+    postChartImageArtifact(),
+    (url: string, { arg }: { arg: FormData }) => post<unknown, FormData>(url, arg),
+  );
+  const { trigger: triggerIndexSchema } = useSWRMutation(
+    "index-schema",
+    (_key: string, { arg }: { arg: { dsId: string; schemaName: string } }) =>
+      post(postIndexSchema(arg.dsId), { schema_name: arg.schemaName }),
+  );
+  const { trigger: triggerLoadConversation } = useSWRMutation(
+    "load-conversation",
+    (_key: string, { arg }: { arg: { id: string; limit?: number } }) =>
+      get<ConversationDetail>(getConversation(arg.id, arg.limit)),
+  );
+  const { trigger: triggerLoadDatasources } = useSWRMutation(
+    "load-datasources",
+    () => get<{ data: Datasource[] }>(getDatasources),
+  );
+  const { trigger: triggerFeedback } = useSWRMutation(
+    "nl-query-feedback",
+    (_key: string, { arg }: { arg: { dsId: string; queryId: string; isCorrect: boolean } }) =>
+      post(postNLQueryFeedback(arg.dsId, arg.queryId), { is_correct: arg.isCorrect }),
+  );
+
+  // Renders this turn's chart client-side with vega-lite and archives the
+  // resulting PNG as a 'chart_image' Shared-files artifact (see
+  // web/lib/utils/chart-image.utils.ts and api/app/modules/artifacts/
+  // router.py's POST /chart-image). Fire-and-forget and best-effort — a
+  // render/upload failure here must never surface as a chat-turn error.
+  const archiveChartImage = useCallback(
+    async (
+      visualization: Visualization,
+      convId: string | null,
+      messageId: string,
+      title: string,
+    ) => {
+      try {
+        const blob = await renderVisualizationToPng(visualization);
+        if (!blob) return; // vizType has no chart-image mapping, or render failed
+        const form = new FormData();
+        form.append("file", blob, "chart.png");
+        form.append("title", title || visualization.title || "Chart");
+        if (convId) form.append("conversation_id", convId);
+        form.append("message_id", messageId);
+        await triggerUploadChartImage(form);
+        mutate(getArtifacts(50, 0));
+      } catch (err) {
+        console.warn("[InsightX] Failed to archive chart image (non-fatal):", err);
+      }
+    },
+    [triggerUploadChartImage],
+  );
+
   // Scroll to bottom whenever messages or the in-flight turn changes.
   useEffect(() => {
     const el = scrollRef.current;
@@ -664,73 +809,101 @@ function InsightChat() {
 
   // ── Socket event handlers ──────────────────────────────────────────────────
 
-  const { sendMessage, connected, connectError } = useChatSocket(conversationId, {
-    onStart: (e) => {
-      hadErrorRef.current = false;
-      setPendingTurn({ question: e.question });
-      setStreamingNarrative("");
-      setIsStreaming(false);
-    },
-    onIntent: (e) => setPendingTurn((p) => (p ? { ...p, intent: e.intent } : p)),
-    onTables: (e) => setPendingTurn((p) => (p ? { ...p, tables: e.tables } : p)),
-    onSql: (e) => setPendingTurn((p) => (p ? { ...p, sql: e.sql } : p)),
-    onResult: (e) => setPendingTurn((p) => (p ? { ...p, result: e } : p)),
-    onVisualization: (e) => setPendingTurn((p) => (p ? { ...p, visualization: e } : p)),
-    onNarrativeChunk: (e) => {
-      // Real streaming from backend — each chunk is plain prose text emitted
-      // as the model generates it, so this is a straight append.
-      setIsStreaming(true);
-      setStreamingNarrative((prev) => prev + e.chunk);
-    },
-    onNarrative: (e) => {
-      // Final complete narrative - stop streaming
-      setPendingTurn((p) => (p ? { ...p, narrative: e.narrative, narrativeComplete: true } : p));
-      setStreamingNarrative(e.narrative);
-      setIsStreaming(false);
-    },
-    onError: (e) => {
-      hadErrorRef.current = true;
-      setMessages((m) => [...m, { role: "assistant", text: "", error: e.message }]);
-      setPendingTurn(null);
-      setStreamingNarrative("");
-      setIsStreaming(false);
-    },
-    onDone: (e) => {
-      // onError already pushed the bubble for this turn — don't push a
-      // second, empty one on top of it. See hadErrorRef's declaration.
-      if (hadErrorRef.current) {
+  const { sendMessage, connected, connectError } = useChatSocket(
+    conversationId,
+    {
+      onStart: (e) => {
+        hadErrorRef.current = false;
+        setPendingTurn({ question: e.question });
+        setStreamingNarrative("");
+        setIsStreaming(false);
+      },
+      onIntent: (e) =>
+        setPendingTurn((p) => (p ? { ...p, intent: e.intent } : p)),
+      onTables: (e) =>
+        setPendingTurn((p) => (p ? { ...p, tables: e.tables } : p)),
+      onSql: (e) => setPendingTurn((p) => (p ? { ...p, sql: e.sql } : p)),
+      onResult: (e) => setPendingTurn((p) => (p ? { ...p, result: e } : p)),
+      onVisualization: (e) =>
+        setPendingTurn((p) => (p ? { ...p, visualization: e } : p)),
+      onNarrativeChunk: (e) => {
+        // Real streaming from backend — each chunk is plain prose text emitted
+        // as the model generates it, so this is a straight append.
+        setIsStreaming(true);
+        setStreamingNarrative((prev) => prev + e.chunk);
+      },
+      onNarrative: (e) => {
+        // Final complete narrative - stop streaming
+        setPendingTurn((p) =>
+          p ? { ...p, narrative: e.narrative, narrativeComplete: true } : p,
+        );
+        setStreamingNarrative(e.narrative);
+        setIsStreaming(false);
+      },
+      onError: (e) => {
+        hadErrorRef.current = true;
+        setMessages((m) => [
+          ...m,
+          { role: "assistant", text: "", error: e.message },
+        ]);
+        setPendingTurn(null);
+        setStreamingNarrative("");
+        setIsStreaming(false);
+      },
+      onDone: (e) => {
+        // onError already pushed the bubble for this turn — don't push a
+        // second, empty one on top of it. See hadErrorRef's declaration.
+        if (hadErrorRef.current) {
+          setPendingTurn(null);
+          setStreamingNarrative("");
+          setIsStreaming(false);
+          mutateConversations();
+          return;
+        }
+        setMessages((m) => [
+          ...m,
+          {
+            role: "assistant",
+            text: pendingTurn?.narrative ?? "",
+            queryResult: {
+              query_id: e.query_id,
+              question: pendingTurn?.question ?? "",
+              sql: pendingTurn?.sql ?? "",
+              columns: pendingTurn?.result?.columns ?? [],
+              rows: pendingTurn?.result?.rows ?? [],
+              row_count: pendingTurn?.result?.row_count ?? 0,
+              exec_ms: pendingTurn?.result?.exec_ms ?? 0,
+              narrative: pendingTurn?.narrative ?? "",
+              tables_used: pendingTurn?.tables ?? [],
+              model_used: null,
+              visualization: pendingTurn?.visualization ?? null,
+            },
+          },
+        ]);
         setPendingTurn(null);
         setStreamingNarrative("");
         setIsStreaming(false);
         mutateConversations();
-        return;
-      }
-      setMessages((m) => [
-        ...m,
-        {
-          role: "assistant",
-          text: pendingTurn?.narrative ?? "",
-          queryResult: {
-            query_id: e.query_id,
-            question: pendingTurn?.question ?? "",
-            sql: pendingTurn?.sql ?? "",
-            columns: pendingTurn?.result?.columns ?? [],
-            rows: pendingTurn?.result?.rows ?? [],
-            row_count: pendingTurn?.result?.row_count ?? 0,
-            exec_ms: pendingTurn?.result?.exec_ms ?? 0,
-            narrative: pendingTurn?.narrative ?? "",
-            tables_used: pendingTurn?.tables ?? [],
-            model_used: null,
-            visualization: pendingTurn?.visualization ?? null,
-          },
-        },
-      ]);
-      setPendingTurn(null);
-      setStreamingNarrative("");
-      setIsStreaming(false);
-      mutateConversations();
+        // The backend archives this turn's CSV/chart-spec artifacts
+        // (best-effort, see api/app/modules/artifacts/service.py) right
+        // before it commits and emits "done" — revalidate so the Shared
+        // files drawer reflects them without needing to be closed/reopened.
+        mutate(getArtifacts(50, 0));
+        // The chart *image* isn't rendered by the backend at all — render it
+        // here (vega-lite) from the same visualization payload the UI just
+        // displayed, and archive it too. archiveChartImage revalidates the
+        // artifacts list again once its upload lands.
+        if (pendingTurn?.visualization) {
+          archiveChartImage(
+            pendingTurn.visualization,
+            conversationId,
+            e.message_id,
+            pendingTurn.question ?? pendingTurn.visualization.title,
+          );
+        }
+      },
     },
-  });
+  );
 
   // ── Source selection → index schema + create conversation ─────────────────
 
@@ -745,7 +918,7 @@ function InsightChat() {
       // Fire-and-forget: the user doesn't need to wait for indexing to complete.
       setIndexing(true);
       try {
-        await post(postIndexSchema(ds.id), { schema_name: schemaName });
+        await triggerIndexSchema({ dsId: ds.id, schemaName });
       } catch (e) {
         console.warn("[InsightX] Schema indexing failed:", e);
       } finally {
@@ -766,7 +939,7 @@ function InsightChat() {
         console.error("[InsightX] Failed to create conversation:", e);
       }
     },
-    [triggerCreateConversation, mutateConversations, router],
+    [triggerIndexSchema, triggerCreateConversation, mutateConversations, router],
   );
 
   // ── Resume a past conversation (selected via the Sidebar's ?chat= link) ────
@@ -775,9 +948,10 @@ function InsightChat() {
     setPendingTurn(null);
     try {
       const [detail, dsList] = await Promise.all([
-        get<ConversationDetail>(getConversation(id)),
-        get<{ data: Datasource[] }>(getDatasources),
+        triggerLoadConversation({ id }),
+        triggerLoadDatasources(),
       ]);
+      if (!detail || !dsList) return;
 
       const ds = dsList.data.find((d) => d.id === detail.datasource_id) ?? null;
       setDatasource(ds);
@@ -787,7 +961,7 @@ function InsightChat() {
     } catch (e) {
       console.error("[InsightX] Failed to load conversation:", e);
     }
-  }, []);
+  }, [triggerLoadConversation, triggerLoadDatasources]);
 
   // ── Reconnect reconciliation ─────────────────────────────────────────────────
   // The socket is a notification hint, not the source of truth — the pipeline
@@ -813,16 +987,22 @@ function InsightChat() {
     if (!justReconnected || !pendingTurn || !conversationId) return;
 
     const question = pendingTurn.question;
-    console.warn("[InsightX] Reconnected mid-turn — checking whether it resolved.");
+    console.warn(
+      "[InsightX] Reconnected mid-turn — checking whether it resolved.",
+    );
 
-    get<ConversationDetail>(getConversation(conversationId, 5))
+    triggerLoadConversation({ id: conversationId, limit: 5 })
       .then((detail) => {
+        if (!detail) return;
         const resolved = findResolvedReply(detail.messages, question);
         if (!resolved) return; // pipeline may still be running — leave pendingTurn as-is
         setMessages((m) => [...m, chatMessageToLocal(resolved)]);
         setPendingTurn(null);
       })
-      .catch((e) => console.error("[InsightX] Reconciliation fetch failed:", e));
+      .catch((e) =>
+        console.error("[InsightX] Reconciliation fetch failed:", e),
+      );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connected, pendingTurn, conversationId]);
 
   // ── Stall timeout ─────────────────────────────────────────────────────────────
@@ -880,7 +1060,8 @@ function InsightChat() {
   const send = useCallback(
     (text?: string) => {
       const q = (text ?? input).trim();
-      if (!q || pendingTurn || !datasource || !schema || !conversationId) return;
+      if (!q || pendingTurn || !datasource || !schema || !conversationId)
+        return;
 
       if (!connected) {
         // Otherwise this looks exactly like a message that silently vanished.
@@ -890,7 +1071,8 @@ function InsightChat() {
           {
             role: "assistant",
             text: "",
-            error: "Not connected to the chat server — check your connection and try again.",
+            error:
+              "Not connected to the chat server — check your connection and try again.",
           },
         ]);
         setInput("");
@@ -903,7 +1085,15 @@ function InsightChat() {
       if (taRef.current) taRef.current.style.height = "auto";
       sendMessage(q);
     },
-    [input, pendingTurn, datasource, schema, conversationId, connected, sendMessage],
+    [
+      input,
+      pendingTurn,
+      datasource,
+      schema,
+      conversationId,
+      connected,
+      sendMessage,
+    ],
   );
 
   const handleKey = (e: React.KeyboardEvent) => {
@@ -922,9 +1112,7 @@ function InsightChat() {
   const handleFeedback = async (queryId: string, isCorrect: boolean) => {
     if (!datasource) return;
     try {
-      await post(postNLQueryFeedback(datasource.id, queryId), {
-        is_correct: isCorrect,
-      });
+      await triggerFeedback({ dsId: datasource.id, queryId, isCorrect });
     } catch (e) {
       console.warn("[InsightX] Feedback failed:", e);
     }
@@ -932,241 +1120,270 @@ function InsightChat() {
 
   // ── Render ────────────────────────────────────────────────────────────────
 
-  const mainContent = !datasource || !schema ? (
-    <div className="insight-page">
-      <div className="chat-scroll" ref={scrollRef}>
-        <SourceSelector onSelect={handleSourceSelect} />
-      </div>
-      <div
-        className="composer-wrap"
-        style={{ opacity: 0.4, pointerEvents: "none" }}
-      >
-        <div className="composer">
-          <div className="composer-box">
-            <textarea
-              rows={1}
-              placeholder="Select a data source first…"
-              disabled
-            />
-            <div className="composer-bar">
-              <button className="source-chip" disabled>
-                <span className="dot-g" /> Select a data source
-                <Icon name="chevronD" />
-              </button>
+  const mainContent =
+    !datasource || !schema ? (
+      <div className="insight-page">
+        <div className="chat-scroll" ref={scrollRef}>
+          <SourceSelector onSelect={handleSourceSelect} />
+        </div>
+        <div
+          className="composer-wrap"
+          style={{ opacity: 0.4, pointerEvents: "none" }}
+        >
+          <div className="composer">
+            <div className="composer-box">
+              <textarea
+                rows={1}
+                placeholder="Select a data source first…"
+                disabled
+              />
+              <div className="composer-bar">
+                <button className="source-chip" disabled>
+                  <span className="dot-g" /> Select a data source
+                  <Icon name="chevronD" />
+                </button>
+              </div>
             </div>
+            <p className="composer-hint">
+              InsightX reads your annotated schema &amp; glossary. Always verify
+              figures before reporting.
+            </p>
           </div>
-          <p className="composer-hint">
-            InsightX reads your annotated schema &amp; glossary. Always verify
-            figures before reporting.
-          </p>
         </div>
       </div>
-    </div>
-  ) : (
-    (() => {
-      const empty = messages.length === 0 && !pendingTurn;
-      return (
-        <div className="insight-page">
-          <div className="chat-scroll" ref={scrollRef}>
-            {empty ? (
-              <div className="chat-empty fade-up">
-                <div className="hi">
-                  <div className="spark">
-                    <Icon name="sparkle" size={22} />
-                  </div>
-                  <div>
-                    <h2>Ask your data</h2>
-                    {indexing && (
-                      <p
-                        style={{
-                          fontSize: 13,
-                          color: "var(--text-faint)",
-                          marginTop: 4,
-                        }}
-                      >
-                        Indexing schema <strong>{schema}</strong>…
-                        <span className="dots">
-                          <i />
-                          <i />
-                          <i />
-                        </span>
-                      </p>
-                    )}
-                  </div>
-                </div>
-                <p className="lead">
-                  Query <strong>{datasource.name}</strong> / <code>{schema}</code>{" "}
-                  in plain language. InsightX writes the SQL, runs it, and explains
-                  the result.
-                </p>
-                <div className="suggest-grid">
-                  {[
-                    {
-                      icon: "chart",
-                      text: "Show total deposits by branch this month",
-                    },
-                    {
-                      icon: "table",
-                      text: "List top 10 customers by loan balance",
-                    },
-                    {
-                      icon: "coins",
-                      text: "What are the NPL ratios by sector this quarter?",
-                    },
-                    {
-                      icon: "trend",
-                      text: "Show me monthly transaction volume for the last 6 months",
-                    },
-                  ].map((s, i) => (
-                    <button
-                      className="suggest-card"
-                      key={i}
-                      onClick={() => send(s.text)}
-                    >
-                      <span className="si">
-                        <Icon name={s.icon as never} />
-                      </span>
-                      {s.text}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              <div className="chat-col">
-                {messages.map((m, i) =>
-                  m.role === "user" ? (
-                    <div className="msg-user fade-up" key={i}>
-                      <div className="bubble">{m.text}</div>
+    ) : (
+      (() => {
+        const empty = messages.length === 0 && !pendingTurn;
+        return (
+          <div className="insight-page">
+            <div className="chat-scroll" ref={scrollRef}>
+              {empty ? (
+                <div className="chat-empty fade-up">
+                  <div className="hi">
+                    <div className="spark">
+                      <Icon name="sparkle" size={22} />
                     </div>
-                  ) : (
-                    <div className="msg-assistant" key={i}>
+                    <div>
+                      <h2>Ask your data</h2>
+                      {indexing && (
+                        <p
+                          style={{
+                            fontSize: 13,
+                            color: "var(--text-faint)",
+                            marginTop: 4,
+                          }}
+                        >
+                          Indexing schema <strong>{schema}</strong>…
+                          <span className="dots">
+                            <i />
+                            <i />
+                            <i />
+                          </span>
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <p className="lead">
+                    Query <strong>{datasource.name}</strong> /{" "}
+                    <code>{schema}</code> in plain language. InsightX writes the
+                    SQL, runs it, and explains the result.
+                  </p>
+                  <div className="suggest-grid">
+                    {[
+                      {
+                        icon: "chart",
+                        text: "Show total deposits by branch this month",
+                      },
+                      {
+                        icon: "table",
+                        text: "List top 10 customers by loan balance",
+                      },
+                      {
+                        icon: "coins",
+                        text: "What are the NPL ratios by sector this quarter?",
+                      },
+                      {
+                        icon: "trend",
+                        text: "Show me monthly transaction volume for the last 6 months",
+                      },
+                    ].map((s, i) => (
+                      <button
+                        className="suggest-card"
+                        key={i}
+                        onClick={() => send(s.text)}
+                      >
+                        <span className="si">
+                          <Icon name={s.icon as never} />
+                        </span>
+                        {s.text}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="chat-col">
+                  {messages.map((m, i) =>
+                    m.role === "user" ? (
+                      <div className="msg-user fade-up" key={i}>
+                        <div className="bubble">{m.text}</div>
+                      </div>
+                    ) : (
+                      <div className="msg-assistant" key={i}>
+                        <div className="msg-avatar">
+                          <Icon name="sparkle" size={17} />
+                        </div>
+                        {m.error ? (
+                          <div className="insight-body fade-up">
+                            <div
+                              className="insight-narrative"
+                              style={{
+                                color: "var(--danger)",
+                                background: "var(--danger-soft)",
+                                padding: "12px 16px",
+                                borderRadius: 8,
+                                fontSize: 13,
+                              }}
+                            >
+                              ⚠ {m.error}
+                            </div>
+                          </div>
+                        ) : m.queryResult ? (
+                          <QueryResultCard
+                            result={m.queryResult}
+                            onFeedback={handleFeedback}
+                            question={
+                              m.queryResult.question ||
+                              (messages[i - 1]?.role === "user"
+                                ? messages[i - 1].text
+                                : "")
+                            }
+                            datasourceId={datasource?.id ?? ""}
+                            schemaName={schema || null}
+                            conversationId={conversationId}
+                          />
+                        ) : (
+                          <div className="insight-narrative fade-up">
+                            {renderMarkdown(m.text)}
+                          </div>
+                        )}
+                      </div>
+                    ),
+                  )}
+                  {pendingTurn && (
+                    <div className="msg-assistant fade-in">
                       <div className="msg-avatar">
                         <Icon name="sparkle" size={17} />
                       </div>
-                      {m.error ? (
-                        <div className="insight-body fade-up">
+                      {streamingNarrative ? (
+                        <div className={isStreaming ? "ai-border-wrapper" : ""}>
                           <div
                             className="insight-narrative"
-                            style={{
-                              color: "var(--danger)",
-                              background: "var(--danger-soft)",
-                              padding: "12px 16px",
-                              borderRadius: 8,
-                              fontSize: 13,
-                            }}
+                            style={{ lineHeight: "1.65" }}
                           >
-                            ⚠ {m.error}
+                            {renderMarkdown(streamingNarrative)}
+                            {isStreaming && (
+                              <span
+                                style={{
+                                  marginLeft: 3,
+                                  animation: "blink 1s infinite",
+                                  fontWeight: "bold",
+                                  color: "var(--accent-text)",
+                                  fontSize: "16px",
+                                }}
+                              >
+                                ▊
+                              </span>
+                            )}
                           </div>
                         </div>
-                      ) : m.queryResult ? (
-                        <QueryResultCard
-                          result={m.queryResult}
-                          onFeedback={handleFeedback}
-                        />
                       ) : (
-                        <div className="insight-narrative fade-up">{renderMarkdown(m.text)}</div>
+                        <div className="thinking">
+                          {pendingStageLabel(pendingTurn)}
+                          <span className="dots">
+                            <i />
+                            <i />
+                            <i />
+                          </span>
+                        </div>
                       )}
                     </div>
-                  ),
-                )}
-                {pendingTurn && (
-                  <div className="msg-assistant fade-in">
-                    <div className="msg-avatar">
-                      <Icon name="sparkle" size={17} />
-                    </div>
-                    {streamingNarrative ? (
-                      <div className={isStreaming ? "ai-border-wrapper" : ""}>
-                        <div className="insight-narrative" style={{ lineHeight: '1.65' }}>
-                          {renderMarkdown(streamingNarrative)}
-                          {isStreaming && (
-                            <span style={{ 
-                              marginLeft: 3, 
-                              animation: 'blink 1s infinite',
-                              fontWeight: 'bold',
-                              color: 'var(--accent-text)',
-                              fontSize: '16px'
-                            }}>▊</span>
-                          )}
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="thinking">
-                        {pendingStageLabel(pendingTurn)}
-                        <span className="dots">
-                          <i />
-                          <i />
-                          <i />
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Composer */}
-          <div className="composer-wrap">
-            <div className="composer">
-              <div className={pendingTurn ? "ai-border-wrapper" : undefined}>
-              <div className="composer-box">
-                <textarea
-                  ref={taRef}
-                  value={input}
-                  onChange={handleChange}
-                  onKeyDown={handleKey}
-                  rows={1}
-                  placeholder={`Ask about ${datasource.name} / ${schema}…`}
-                  disabled={!!pendingTurn}
-                />
-                <div className="composer-bar">
-                  {/* Functional source chip */}
-                  <button
-                    className="source-chip"
-                    onClick={handleNewConversation}
-                    title="Change data source"
-                  >
-                    <span className="dot-g" />
-                    {datasource.name} · {schema}
-                    <Icon name="chevronD" />
-                  </button>
-                  <button
-                    className="composer-send"
-                    disabled={!input.trim() || !!pendingTurn}
-                    onClick={() => send()}
-                  >
-                    <Icon name="send" size={17} />
-                  </button>
+                  )}
                 </div>
+              )}
+            </div>
+
+            {/* Composer */}
+            <div className="composer-wrap">
+              <div className="composer">
+                <div className={pendingTurn ? "ai-border-wrapper" : undefined}>
+                  <div className="composer-box">
+                    <textarea
+                      ref={taRef}
+                      value={input}
+                      onChange={handleChange}
+                      onKeyDown={handleKey}
+                      rows={1}
+                      placeholder={`Ask about ${datasource.name} / ${schema}…`}
+                      disabled={!!pendingTurn}
+                    />
+                    <div className="composer-bar">
+                      {/* Functional source chip */}
+                      <button
+                        className="source-chip"
+                        onClick={handleNewConversation}
+                        title="Change data source"
+                      >
+                        <span className="dot-g" />
+                        {datasource.name} · {schema}
+                        <Icon name="chevronD" />
+                      </button>
+                      <button
+                        className="composer-send"
+                        disabled={!input.trim() || !!pendingTurn}
+                        onClick={() => send()}
+                      >
+                        <Icon name="send" size={17} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <p className="composer-hint">
+                  InsightX reads your annotated schema &amp; glossary. Always
+                  verify figures before reporting.
+                </p>
               </div>
-              </div>
-              <p className="composer-hint">
-                InsightX reads your annotated schema &amp; glossary. Always verify
-                figures before reporting.
-              </p>
             </div>
           </div>
-        </div>
-      );
-    })()
-  );
+        );
+      })()
+    );
 
   return (
     <>
-      {!connected && (
-        <div
-          style={{
-            padding: "8px 16px",
-            fontSize: 12,
-            textAlign: "center",
-            background: "var(--danger-soft)",
-            color: "var(--danger)",
-          }}
-        >
-          ⚠ {connectError ?? "Connecting to the chat server…"}
-        </div>
+      {insightIdParam ? (
+        <InsightViewer
+          insightId={insightIdParam}
+          onClose={() => router.push("/insight")}
+          onDeleted={() => mutate(getInsights(10, 0))}
+        />
+      ) : (
+        <>
+          {!connected && (
+            <div
+              style={{
+                padding: "8px 16px",
+                fontSize: 12,
+                textAlign: "center",
+                background: "var(--danger-soft)",
+                color: "var(--danger)",
+              }}
+            >
+              ⚠ {connectError ?? "Connecting to the chat server…"}
+            </div>
+          )}
+          {mainContent}
+        </>
       )}
-      {mainContent}
     </>
   );
 }

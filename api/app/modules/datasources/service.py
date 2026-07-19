@@ -26,6 +26,7 @@ from sqlalchemy import select, update as sql_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.datasource import Datasource
+from app.core.datasource_pool import pool_manager
 from app.modules.datasources.credential_encryptor import encrypt, decrypt
 from app.modules.datasources.connection_tester import test_connection
 from app.modules.datasources.schema_inspector import discover_schema, browse_schema_tables as _browse_tables, search_schema_tables as _search_tables, inspect_table_columns as _inspect_columns
@@ -398,6 +399,7 @@ async def deactivate_datasource(
     ds.is_active = False
     await db.flush()
     await db.refresh(ds)
+    await pool_manager.invalidate(datasource_id)
     return _mask_sensitive_fields(ds)
 
 
@@ -445,6 +447,10 @@ async def delete_datasource(
     await db.delete(ds)
     await db.flush()
 
+    # Close and forget the connection pool — its credentials are about to be
+    # gone, so nothing should keep talking to the target database with them.
+    await pool_manager.invalidate(datasource_id)
+
 
 # =============================================================================
 # Internal helpers
@@ -479,6 +485,13 @@ def _datasource_runtime_config(datasource: Datasource, *, check_active: bool = T
     plaintext_credentials = decrypt(datasource.encrypted_credentials)
 
     return {
+        # Included so app/core/datasource_pool.py can key connection pools
+        # per-datasource. Every code path that runs a live query or browses
+        # a schema builds its config dict through THIS function, so adding
+        # the key here is the single place needed to make pooling work
+        # everywhere at once (see app/modules/nl_query/executor.py and
+        # app/modules/datasources/schema_inspector.py).
+        "datasource_id":          str(datasource.id),
         "engine":                 datasource.engine,
         "host":                   datasource.host,
         "port":                   datasource.port,
@@ -540,3 +553,4 @@ def _mask_sensitive_fields(datasource: Datasource) -> dict:
         "has_ca_cert":            bool(datasource.tls_ca_cert_path),
         "has_client_cert":        bool(datasource.tls_client_cert_path),
     }
+

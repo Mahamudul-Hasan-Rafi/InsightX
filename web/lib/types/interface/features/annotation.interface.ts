@@ -17,9 +17,16 @@ export interface ColumnMetaListResult {
   columns: ColumnMeta[];
 }
 
+/** Mirrors the CHECK constraint on column_annotations.sensitivity_tag (backend). */
+export type SensitivityTag = 'public' | 'internal' | 'confidential' | 'restricted';
+
 export interface ColumnAnnotationItem {
   column_name: string;
   annotation: string | null;
+  /** True if this column contains personally identifiable information. */
+  pii_flag: boolean;
+  /** Data-classification level, or null if not yet classified. */
+  sensitivity_tag: SensitivityTag | null;
 }
 
 export interface TableAnnotationPutPayload {

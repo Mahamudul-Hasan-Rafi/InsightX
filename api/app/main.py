@@ -27,6 +27,8 @@ from app.db.base import Base
 from app.core.config import settings
 from app.core.engines_config import ENGINES
 from app.core.keycloak_roles import sync_keycloak_roles
+from app.core.datasource_pool import pool_manager, start_idle_reaper
+from app.core.object_storage import ensure_bucket
 from app.modules.auth.router import router as auth_router
 from app.modules.datasources.router import router as datasources_router
 from app.modules.datasources.schemas import EngineType
@@ -34,11 +36,15 @@ from app.modules.annotations.router import router as annotations_router
 from app.modules.nl_query.router import router as nl_query_router
 from app.modules.chat.router import router as chat_router
 from app.modules.chat.socket_handlers import register_handlers as register_chat_socket_handlers
+from app.modules.artifacts.router import router as artifacts_router
+from app.modules.insights.router import router as insights_router
 
 # Register all ORM models with Base.metadata (import side-effects)
 import app.db.models.annotation  # noqa: F401 — registers models with Base.metadata
 import app.db.models.nl_query    # noqa: F401  ← M3
 import app.db.models.chat        # noqa: F401  ← M3 chat sessions
+import app.db.models.artifact    # noqa: F401  ← "Shared files" chat artifacts (MinIO-backed)
+import app.db.models.insight     # noqa: F401  ← M4 saved insights
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +126,12 @@ async def lifespan(app: FastAPI):
         # M3 additions
         "ALTER TABLE chat_messages ADD COLUMN narrative_summary TEXT",
         "ALTER TABLE chat_messages ADD COLUMN visualization JSONB",
+        # M2 additions — PII flag / sensitivity tag governance columns (see
+        # database/migrations/005_add_column_pii_sensitivity.sql for the
+        # fully idempotent version, including the CHECK constraint and index
+        # this shim does not attempt to add).
+        "ALTER TABLE column_annotations ADD COLUMN pii_flag BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE column_annotations ADD COLUMN sensitivity_tag VARCHAR(20)",
     ]
     for stmt in _new_columns:
         try:
@@ -146,8 +158,22 @@ async def lifespan(app: FastAPI):
     # startup rather than being awaited here — see docstring above.
     asyncio.create_task(_startup_keycloak_role_sync())
 
+    # Chat artifact storage (MinIO) — create the bucket if it doesn't exist
+    # yet. Non-fatal on failure: see app/core/object_storage.py's
+    # ensure_bucket() docstring for why chat itself must not depend on this.
+    await ensure_bucket()
+
+    # Target-datasource connection pools (app/core/datasource_pool.py) start
+    # empty and are built lazily on first use — nothing to warm up here. The
+    # idle-pool reaper, however, needs to be started explicitly as a
+    # background task so pools for datasources nobody is querying anymore
+    # eventually get closed.
+    reaper_task = start_idle_reaper()
+
     yield
     # --- Shutdown ---
+    reaper_task.cancel()
+    await pool_manager.close_all()
     await engine.dispose()
 
 
@@ -196,6 +222,8 @@ def create_app() -> FastAPI:
     app.include_router(annotations_router, prefix="/api/v1/annotations", tags=["M2 — Annotations"])
     app.include_router(nl_query_router, prefix="/api/v1/nl-query", tags=["M3 — NL to SQL"])
     app.include_router(chat_router,     prefix="/api/v1/chat",     tags=["M3 — Chat Sessions"])
+    app.include_router(artifacts_router, prefix="/api/v1/artifacts", tags=["M4 — Shared Artifacts"])
+    app.include_router(insights_router, prefix="/api/v1/insights", tags=["M4 — Insights"])
 
     return app
 
@@ -221,3 +249,12 @@ fastapi_app = create_app()
 
 # Module-level app instance — uvicorn points at `app.main:app`
 app = socketio.ASGIApp(sio, other_asgi_app=fastapi_app)
+
+
+
+
+
+
+
+
+

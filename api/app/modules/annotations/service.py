@@ -65,7 +65,12 @@ async def get_table_annotations(
         "table_name":         table_name,
         "description":        tbl_row.description if tbl_row else None,
         "column_annotations": [
-            {"column_name": r.column_name, "annotation": r.annotation}
+            {
+                "column_name":     r.column_name,
+                "annotation":      r.annotation,
+                "pii_flag":        bool(r.pii_flag),
+                "sensitivity_tag": r.sensitivity_tag,
+            }
             for r in col_rows
         ],
     }
@@ -115,9 +120,19 @@ async def put_table_annotations(
             ColumnAnnotation.tenant_id     == tenant_id,
         )
         col_row = (await db.execute(col_stmt)).scalar_one_or_none()
-        text = item.annotation.strip() if item.annotation else None
+        text            = item.annotation.strip() if item.annotation else None
+        pii_flag        = bool(item.pii_flag)
+        sensitivity_tag = item.sensitivity_tag or None
 
-        if text:
+        # A row is worth keeping if it carries ANY content — free-text
+        # description, PII flag, or sensitivity classification. The frontend
+        # sends one row per column on every save, even for columns whose
+        # textarea is empty but whose PII checkbox is ticked — under a
+        # text-only rule that row would be silently deleted, wiping out the
+        # compliance tag along with it.
+        has_content = bool(text) or pii_flag or bool(sensitivity_tag)
+
+        if has_content:
             if col_row is None:
                 db.add(ColumnAnnotation(
                     datasource_id=ds_uuid,
@@ -126,9 +141,13 @@ async def put_table_annotations(
                     table_name=table_name,
                     column_name=item.column_name,
                     annotation=text,
+                    pii_flag=pii_flag,
+                    sensitivity_tag=sensitivity_tag,
                 ))
             else:
-                col_row.annotation = text
+                col_row.annotation      = text
+                col_row.pii_flag        = pii_flag
+                col_row.sensitivity_tag = sensitivity_tag
         elif col_row is not None:
             await db.delete(col_row)
 
@@ -267,6 +286,19 @@ async def generate_annotations(
                 c["column_name"]: (c["annotation"] or "").strip()
                 for c in existing["column_annotations"]
             }
+            # AI-generated description text is the only thing this function
+            # produces — it has no opinion on PII/sensitivity classification.
+            # Capture whatever a human already set for each column here so
+            # the re-save below (which rewrites every column row, for BOTH
+            # the whole-table and single-column-regenerate paths) carries
+            # these governance fields forward unchanged.
+            existing_col_governance = {
+                c["column_name"]: {
+                    "pii_flag":        bool(c.get("pii_flag", False)),
+                    "sensitivity_tag": c.get("sensitivity_tag"),
+                }
+                for c in existing["column_annotations"]
+            }
             existing_table_desc = (existing["description"] or "").strip()
 
             ds_uuid = _parse_uuid(datasource_id)
@@ -358,7 +390,12 @@ async def generate_annotations(
                 payload=TableAnnotationPutPayload(
                     description=final_table_desc or None,
                     annotations=[
-                        ColumnAnnotationItem(column_name=c["name"], annotation=final_col_text.get(c["name"]))
+                        ColumnAnnotationItem(
+                            column_name=c["name"],
+                            annotation=final_col_text.get(c["name"]),
+                            pii_flag=existing_col_governance.get(c["name"], {}).get("pii_flag", False),
+                            sensitivity_tag=existing_col_governance.get(c["name"], {}).get("sensitivity_tag"),
+                        )
                         for c in column_meta
                     ],
                 ),

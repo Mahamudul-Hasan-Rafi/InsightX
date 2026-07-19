@@ -8,10 +8,22 @@ from pydantic import BaseModel, Field
 
 RelationshipType = Literal["many-to-one", "one-to-one", "many-to-many"]
 
+# Data-classification levels for a column. Mirrors the CHECK constraint on
+# ColumnAnnotation.sensitivity_tag in app/db/models/annotation.py — keep the
+# two in sync if this list ever changes.
+SensitivityTag = Literal["public", "internal", "confidential", "restricted"]
+
 
 class ColumnAnnotationItem(BaseModel):
     column_name: str
     annotation:  Optional[str] = None
+    # PII / sensitivity governance fields (US 111857 extension). Optional on
+    # the way IN (an update that only touches the description doesn't have
+    # to resend them) but always populated on the way OUT — see
+    # get_table_annotations()/put_table_annotations() in service.py, which
+    # always serialise a concrete bool + Optional[str] for every column.
+    pii_flag:        Optional[bool]           = False
+    sensitivity_tag: Optional[SensitivityTag] = None
 
 
 class TableAnnotationPutPayload(BaseModel):
@@ -67,3 +79,4 @@ class RelationshipListResponse(BaseModel):
     schema_name:   str
     relationships: list[RelationshipResponse]
     count:         int
+

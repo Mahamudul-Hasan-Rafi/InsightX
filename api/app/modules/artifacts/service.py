@@ -1,0 +1,279 @@
+"""
+app/modules/artifacts/service.py
+
+Backs the "Shared files" sidebar drawer — a per-user index of every
+downloadable thing a chat turn has produced (CSV exports of query results,
+and the JSON chart spec behind any visualization), stored in MinIO and
+indexed in the `chat_artifacts` table (app/db/models/artifact.py).
+
+Two artifacts are created AUTOMATICALLY, best-effort, at the end of every
+successful chat turn — see app/modules/chat/service.py's
+`run_message_pipeline()`, which calls `create_artifacts_for_message()`
+below after it commits the assistant's ChatMessage:
+  - a CSV export of the result rows, if the query returned any rows
+  - a JSON snapshot of the chart spec, if the turn produced a visualization
+
+A third artifact type, 'chart_image', is a rendered PNG of that same chart —
+but rendering happens client-side (vega-lite, see
+web/lib/utils/chart-image.utils.ts), not here, since matplotlib server-side
+rendering was dropped in favor of reusing the same charting library the UI
+already renders with. See save_chart_image_artifact() and router.py's
+POST /chart-image for that upload path.
+
+Nothing here ever blocks or fails a chat turn — artifact creation runs
+AFTER the chat message is already committed, and any failure (MinIO down,
+etc.) is logged and swallowed rather than surfaced to the user, since the
+chat answer itself already succeeded independently of whether its artifact
+got archived.
+"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import logging
+import uuid
+from typing import Any, Optional
+
+from sqlalchemy import delete as sa_delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.object_storage import delete_object, presigned_download_url, upload_bytes
+from app.db.models.artifact import ChatArtifact
+
+logger = logging.getLogger(__name__)
+
+
+def _parse_uuid(value: str, field: str = "id") -> uuid.UUID:
+    try:
+        return uuid.UUID(value)
+    except (ValueError, AttributeError, TypeError):
+        raise ValueError(f"Invalid {field}: {value!r}")
+
+
+_EXT_BY_ARTIFACT_TYPE = {"csv": "csv", "chart_spec": "json", "chart_image": "png"}
+
+
+def _object_key(tenant_id: str, user_id: str, conversation_id: Optional[str], artifact_id: uuid.UUID, ext: str) -> str:
+    # Hierarchical key: partitions naturally by tenant/user/conversation for
+    # anyone browsing the bucket directly with an S3 client, and guarantees
+    # uniqueness via the artifact's own UUID regardless of naming collisions
+    # in `title`.
+    conv_part = conversation_id or "adhoc"
+    return f"{tenant_id}/{user_id}/{conv_part}/{artifact_id}.{ext}"
+
+
+def _rows_to_csv_bytes(columns: list[str], rows: list[list[Any]]) -> bytes:
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(columns)
+    for row in rows:
+        writer.writerow(["" if cell is None else cell for cell in row])
+    return buf.getvalue().encode("utf-8")
+
+
+async def _save_artifact(
+    *,
+    tenant_id: str,
+    user_id: str,
+    conversation_id: Optional[str],
+    message_id: Optional[str],
+    artifact_type: str,
+    title: str,
+    filename: str,
+    data: bytes,
+    mime_type: str,
+    db: AsyncSession,
+) -> dict:
+    artifact_id = uuid.uuid4()
+    object_key = _object_key(
+        tenant_id, user_id, conversation_id, artifact_id,
+        ext=_EXT_BY_ARTIFACT_TYPE.get(artifact_type, "bin"),
+    )
+
+    await upload_bytes(object_key, data, content_type=mime_type)
+
+    row = ChatArtifact(
+        id=artifact_id,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        conversation_id=_parse_uuid(conversation_id) if conversation_id else None,
+        message_id=_parse_uuid(message_id) if message_id else None,
+        artifact_type=artifact_type,
+        title=title[:255],
+        filename=filename[:255],
+        object_key=object_key,
+        mime_type=mime_type,
+        size_bytes=len(data),
+    )
+    db.add(row)
+    await db.flush()
+    return _to_summary_dict(row)
+
+
+async def create_artifacts_for_message(
+    *,
+    tenant_id:       str,
+    user_id:         str,
+    conversation_id: str,
+    message_id:      str,
+    title:           str,
+    columns:         Optional[list[str]],
+    rows:            Optional[list[list[Any]]],
+    visualization:   Optional[dict],
+    db:              AsyncSession,
+) -> None:
+    """
+    Best-effort: creates a CSV artifact (if there are rows) and a chart-spec
+    artifact (if there's a visualization) for one finished chat turn. Called
+    from app/modules/chat/service.py's run_message_pipeline() AFTER the
+    assistant ChatMessage is already committed — any failure here is logged
+    and swallowed, never raised, so a MinIO outage cannot break chat itself.
+    """
+    safe_title = (title or "Query result").strip()[:200] or "Query result"
+
+    if columns and rows:
+        try:
+            csv_bytes = _rows_to_csv_bytes(columns, rows)
+            await _save_artifact(
+                tenant_id=tenant_id, user_id=user_id,
+                conversation_id=conversation_id, message_id=message_id,
+                artifact_type="csv",
+                title=safe_title,
+                filename=f"{_slugify(safe_title)}.csv",
+                data=csv_bytes,
+                mime_type="text/csv",
+                db=db,
+            )
+        except Exception:
+            logger.exception(
+                "Failed to archive CSV artifact for message %s (non-fatal).", message_id,
+            )
+
+    if visualization:
+        try:
+            viz_bytes = json.dumps(visualization, default=str, indent=2).encode("utf-8")
+            viz_title = visualization.get("title") or safe_title
+            await _save_artifact(
+                tenant_id=tenant_id, user_id=user_id,
+                conversation_id=conversation_id, message_id=message_id,
+                artifact_type="chart_spec",
+                title=viz_title,
+                filename=f"{_slugify(viz_title)}.json",
+                data=viz_bytes,
+                mime_type="application/json",
+                db=db,
+            )
+        except Exception:
+            logger.exception(
+                "Failed to archive chart-spec artifact for message %s (non-fatal).", message_id,
+            )
+
+
+async def save_chart_image_artifact(
+    *,
+    tenant_id:       str,
+    user_id:         str,
+    conversation_id: Optional[str],
+    message_id:      Optional[str],
+    title:           str,
+    data:            bytes,
+    db:              AsyncSession,
+) -> dict:
+    """
+    Stores a chart PNG rendered client-side (vega-lite, see
+    web/lib/utils/chart-image.utils.ts) as a 'chart_image' artifact.
+
+    Unlike create_artifacts_for_message() (fired automatically after a chat
+    turn, from the chat socket handler's own DB session), this is invoked
+    directly from a normal authenticated HTTP request — see
+    app/modules/artifacts/router.py's POST /chart-image — right after the
+    frontend renders the turn's visualization to a PNG. The caller commits.
+    """
+    safe_title = (title or "Chart").strip()[:200] or "Chart"
+    return await _save_artifact(
+        tenant_id=tenant_id, user_id=user_id,
+        conversation_id=conversation_id, message_id=message_id,
+        artifact_type="chart_image",
+        title=safe_title,
+        filename=f"{_slugify(safe_title)}.png",
+        data=data,
+        mime_type="image/png",
+        db=db,
+    )
+
+
+def _slugify(text: str) -> str:
+    slug = "".join(c if c.isalnum() else "-" for c in text.lower()).strip("-")
+    while "--" in slug:
+        slug = slug.replace("--", "-")
+    return (slug or "artifact")[:80]
+
+
+async def list_artifacts(tenant_id: str, user_id: str, limit: int, offset: int, db: AsyncSession) -> dict:
+    total = (
+        await db.execute(
+            select(func.count()).select_from(
+                select(ChatArtifact.id)
+                .where(ChatArtifact.tenant_id == tenant_id, ChatArtifact.user_id == user_id)
+                .subquery()
+            )
+        )
+    ).scalar_one()
+
+    rows = (
+        await db.execute(
+            select(ChatArtifact)
+            .where(ChatArtifact.tenant_id == tenant_id, ChatArtifact.user_id == user_id)
+            .order_by(ChatArtifact.created_at.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+    ).scalars().all()
+
+    return {
+        "items":  [_to_summary_dict(r) for r in rows],
+        "total":  int(total),
+        "limit":  limit,
+        "offset": offset,
+    }
+
+
+async def get_download_url(artifact_id: str, tenant_id: str, user_id: str, db: AsyncSession) -> str:
+    row = await _get_owned_artifact(artifact_id, tenant_id, user_id, db)
+    return await presigned_download_url(row.object_key)
+
+
+async def delete_artifact(artifact_id: str, tenant_id: str, user_id: str, db: AsyncSession) -> None:
+    row = await _get_owned_artifact(artifact_id, tenant_id, user_id, db)
+    await delete_object(row.object_key)
+    await db.execute(sa_delete(ChatArtifact).where(ChatArtifact.id == row.id))
+
+
+async def _get_owned_artifact(artifact_id: str, tenant_id: str, user_id: str, db: AsyncSession) -> ChatArtifact:
+    art_uuid = _parse_uuid(artifact_id, "artifact_id")
+    row = (
+        await db.execute(
+            select(ChatArtifact).where(
+                ChatArtifact.id == art_uuid,
+                ChatArtifact.tenant_id == tenant_id,
+                ChatArtifact.user_id == user_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise ValueError(f"Artifact {artifact_id!r} not found")
+    return row
+
+
+def _to_summary_dict(row: ChatArtifact) -> dict:
+    return {
+        "id":               str(row.id),
+        "artifact_type":    row.artifact_type,
+        "title":            row.title,
+        "filename":         row.filename,
+        "mime_type":        row.mime_type,
+        "size_bytes":       row.size_bytes,
+        "conversation_id":  str(row.conversation_id) if row.conversation_id else None,
+        "created_at":       row.created_at.isoformat(),
+    }

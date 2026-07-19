@@ -239,6 +239,17 @@
 .topbar .crumb { color: var(--text-faint); font-weight: 500; font-size: 13px; }
 .topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 9px; }
 
+/* Teams-style "Shared files" tab, sat right beside the page breadcrumb */
+.topbar-shared-btn {
+  display: flex; align-items: center; gap: 6px;
+  height: 30px; padding: 0 12px; margin-left: 4px;
+  border: none; border-radius: var(--r-sm); background: none; cursor: pointer;
+  font-size: 12.5px; font-weight: 600; color: var(--text-muted);
+  transition: background .14s, color .14s;
+}
+.topbar-shared-btn svg { width: 14px; height: 14px; }
+.topbar-shared-btn:hover { background: var(--surface-2); color: var(--text); }
+
 /* page inner containers */
 .page-inner { padding: calc(28px * var(--pad)) 26px calc(48px * var(--pad)); max-width: 1180px; margin: 0 auto; }
 .page-inner.wide { max-width: 1320px; }

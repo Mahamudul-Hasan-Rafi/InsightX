@@ -1,5 +1,3 @@
-# api/app/modules/datasources/schema_inspector.py
-#
 # PURPOSE
 # -------
 # Implements User Story 107151:
@@ -46,15 +44,16 @@
 
 import asyncio
 import struct
+import sys
 from abc import ABC, abstractmethod
 from typing import Any
 
 import asyncpg
 
+from app.core.datasource_pool import pool_manager
 from app.modules.datasources.drivers.mssql_driver import _get_odbc_driver
 from app.modules.datasources.drivers.oracle_driver import _build_connect_string
 from app.modules.datasources.drivers.postgres_driver import _build_ssl_context
-
 
 _SCHEMA_TIMEOUT = 30
 
@@ -89,6 +88,14 @@ _SCHEMA_TIMEOUT = 30
 class EngineDriver(ABC):
     def __init__(self, config: dict):
         self.config = config
+        # Injected by app/modules/datasources/service.py's
+        # _datasource_runtime_config() — used to key the shared connection
+        # pool (app/core/datasource_pool.py) per datasource. May be None for
+        # ad-hoc/unregistered configs (e.g. the pre-save connection test
+        # path never reaches this class), in which case _connect_pooled()
+        # below raises a clear error rather than pooling against a blank key.
+        self.datasource_id = config.get("datasource_id")
+        self._pool_cm = None   # set by _connect_pooled(), consumed by _release()
 
     @abstractmethod
     async def inspect(self) -> dict:
@@ -101,12 +108,11 @@ class EngineDriver(ABC):
     @abstractmethod
     async def search(self, schema_name: str, search_query: str) -> dict:
         """Return tables/views matching a name search within a schema."""
-
+        
     @abstractmethod
     async def columns(self, schema_name: str, table_name: str) -> list[dict]:
         """
         Return column metadata for a single table.
-
         Each dict in the returned list contains:
           name           str   — column name
           type           str   — formatted type string, e.g. "NUMBER(18)", "VARCHAR(12)", "DATE"
@@ -116,15 +122,56 @@ class EngineDriver(ABC):
           fk_table       str|None — target table name (only when is_foreign_key=True)
           fk_column      str|None — target column name (only when is_foreign_key=True)
         """
-
     @abstractmethod
     async def discover_relationships(self, schema_name: str) -> list[dict]:
         """
         Discover all FK relationships defined in the schema.
-
         Each dict: {from_table, from_column, to_table, to_column}
         relationship_type is always 'many-to-one' (FK semantics).
         """
+
+    # ── Pooling helpers shared by PostgresDriver and OracleDriver ──────────
+    # (MSSQLDriver runs its DB-API calls on a worker thread via
+    # asyncio.to_thread and is intentionally left on its own per-call
+    # connect/close for now — see the note above MSSQLDriver below.)
+    #
+    # Every inspect/browse/search/columns/discover_relationships method
+    # below is UNCHANGED in structure from the pre-pooling version — each
+    # still does `conn = await self._connect()` then `finally: await
+    # self._release()` (previously `_close_async(conn)`). Only what those
+    # two calls DO changed: instead of opening/closing a fresh connection
+    # every time, they borrow from and return to the shared per-datasource
+    # pool (app/core/datasource_pool.py).
+    async def _connect_pooled(self) -> Any:
+        if not self.datasource_id:
+            raise ValueError(
+                "Schema inspection requires config['datasource_id'] for "
+                "connection pooling — build config via "
+                "app.modules.datasources.service._datasource_runtime_config()."
+            )
+        self._pool_cm = pool_manager.connection(self.datasource_id, self.config)
+        return await self._pool_cm.__aenter__()
+
+    async def _release(self) -> None:
+        """
+        Releases the connection _connect_pooled() borrowed, back to the pool.
+
+        Manually forwards the CURRENTLY-HANDLED exception (if any — this is
+        exactly what sys.exc_info() reports when called from inside a
+        `finally:` block following a `try:` that raised) to the pool
+        manager's __aexit__. That's what lets
+        DatasourcePoolManager.connection() correctly tell "this borrow ended
+        in an error" and discard a broken connection instead of silently
+        returning it to circulation — the same thing a plain `async with
+        pool_manager.connection(...) as conn:` block would do automatically,
+        reproduced manually here so the existing try/finally method bodies
+        below don't each need to be reindented into `async with` blocks.
+        """
+        if self._pool_cm is None:
+            return
+        exc_type, exc_val, exc_tb = sys.exc_info()
+        cm, self._pool_cm = self._pool_cm, None
+        await cm.__aexit__(exc_type, exc_val, exc_tb)
 
 # ---------------------------------------------------------------------------
 # PostgreSQL Metadata Driver
@@ -157,16 +204,8 @@ class EngineDriver(ABC):
 #   pg_*
 class PostgresDriver(EngineDriver):
     async def _connect(self) -> asyncpg.Connection:
-        credentials = self.config["credentials"]
-        return await asyncpg.connect(
-            host=self.config["host"],
-            port=int(self.config["port"]),
-            database=self.config["database"],
-            user=credentials["username"],
-            password=credentials["password"],
-            ssl=_build_ssl_context(self.config.get("tls") or {}),
-            timeout=10.0,
-        )
+        return await self._connect_pooled()
+    
     # Retrieve all visible user schemas, tables, and views.
     # Column counts are computed using information_schema.columns.
     # Only permission-visible objects are returned.
@@ -197,7 +236,7 @@ class PostgresDriver(EngineDriver):
                 count_col="column_count",
             )
         finally:
-            await _close_async(conn)
+            await self._release()
 
     async def browse(self, schema_name: str, offset: int, limit: int) -> dict:
         conn = await self._connect()
@@ -240,7 +279,7 @@ class PostgresDriver(EngineDriver):
                 limit,
             )
         finally:
-            await _close_async(conn)
+            await self._release()
 
     async def search(self, schema_name: str, search_query: str) -> dict:
         conn = await self._connect()
@@ -269,8 +308,8 @@ class PostgresDriver(EngineDriver):
             objects = [_postgres_object(row) for row in rows]
             return {"objects": objects, "total": len(objects)}
         finally:
-            await _close_async(conn)
-
+            await self._release()
+    
     async def columns(self, schema_name: str, table_name: str) -> list[dict]:
         conn = await self._connect()
         try:
@@ -376,7 +415,7 @@ class PostgresDriver(EngineDriver):
                 for row in rows
             ]
         finally:
-            await _close_async(conn)
+            await self._release()
 
     async def discover_relationships(self, schema_name: str) -> list[dict]:
         conn = await self._connect()
@@ -407,7 +446,7 @@ class PostgresDriver(EngineDriver):
                 for row in rows
             ]
         finally:
-            await _close_async(conn)
+            await self._release()
 
 # ---------------------------------------------------------------------------
 # Oracle Metadata Driver
@@ -434,45 +473,8 @@ class PostgresDriver(EngineDriver):
 # visibility and therefore satisfy User Story 107151.
 class OracleDriver(EngineDriver):
     async def _connect(self):
-        import oracledb
+        return await self._connect_pooled()
 
-        auth_method = self.config["auth_method"]
-        credentials = self.config["credentials"]
-        dsn = _build_connect_string(self.config)
-
-        if auth_method == "password":
-            return await oracledb.connect_async(
-                user=credentials["username"],
-                password=credentials["password"],
-                dsn=dsn,
-                tcp_connect_timeout=10,
-            )
-
-        if auth_method == "wallet":
-            return await oracledb.connect_async(
-                dsn=dsn,
-                wallet_location=credentials["wallet_location"],
-                wallet_password=credentials.get("wallet_password"),
-                user=credentials.get("username") or None,
-                tcp_connect_timeout=10,
-            )
-
-        if auth_method == "kerberos":
-            return await oracledb.connect_async(
-                user=f"/{credentials['principal']}",
-                dsn=dsn,
-                externalauth=True,
-                tcp_connect_timeout=10,
-            )
-
-        raise ValueError(f"Oracle schema inspection not supported for auth method: {auth_method}")
-
-    # Discover all visible Oracle TABLE and VIEW objects.
-    # ALL_OBJECTS:
-    #     Lists all objects accessible to current user.
-    # ALL_TAB_COLUMNS:
-    #     Used to compute column counts.
-    # Results are grouped by OWNER, which corresponds to the schema name.
     async def inspect(self) -> dict:
         conn = await self._connect()
         try:
@@ -506,7 +508,7 @@ class OracleDriver(EngineDriver):
                 count_col="column_count",
             )
         finally:
-            await _close_async(conn)
+            await self._release()
 
     async def browse(self, schema_name: str, offset: int, limit: int) -> dict:
         conn = await self._connect()
@@ -558,7 +560,7 @@ class OracleDriver(EngineDriver):
                 limit,
             )
         finally:
-            await _close_async(conn)
+            await self._release()
 
     async def search(self, schema_name: str, search_query: str) -> dict:
         conn = await self._connect()
@@ -594,8 +596,8 @@ class OracleDriver(EngineDriver):
             objects = [_oracle_object(row) for row in rows]
             return {"objects": objects, "total": len(objects)}
         finally:
-            await _close_async(conn)
-
+            await self._release()
+    
     async def columns(self, schema_name: str, table_name: str) -> list[dict]:
         conn = await self._connect()
         try:
@@ -690,7 +692,7 @@ class OracleDriver(EngineDriver):
                 for r in rows_as_dicts
             ]
         finally:
-            await _close_async(conn)
+            await self._release()
 
     async def discover_relationships(self, schema_name: str) -> list[dict]:
         conn = await self._connect()
@@ -733,7 +735,7 @@ class OracleDriver(EngineDriver):
                 for r in rows_as_dicts
             ]
         finally:
-            await _close_async(conn)
+            await self._release()
 
 # ---------------------------------------------------------------------------
 # Microsoft SQL Server Metadata Driver
@@ -785,7 +787,7 @@ class MSSQLDriver(EngineDriver):
             return pyodbc.connect(conn_str, attrs_before={1256: token_struct})
 
         return pyodbc.connect(conn_str)
-    
+
     # Build an engine-specific ODBC connection string.
     # Handles:
     #   SQL Authentication
@@ -1094,7 +1096,6 @@ class MSSQLDriver(EngineDriver):
         finally:
             conn.close()
 
-
 _DRIVERS: dict[str, type[EngineDriver]] = {
     "postgresql": PostgresDriver,
     "oracle": OracleDriver,
@@ -1109,6 +1110,7 @@ _DRIVERS: dict[str, type[EngineDriver]] = {
 #
 # Timeout protection prevents metadata queries from hanging
 # indefinitely against large or unhealthy databases.
+
 async def discover_schema(config: dict) -> dict:
     driver = _get_driver(config)
     return await asyncio.wait_for(driver.inspect(), timeout=_SCHEMA_TIMEOUT)
@@ -1162,7 +1164,6 @@ async def search_schema_tables(
         timeout=_SCHEMA_TIMEOUT,
     )
 
-
 async def inspect_table_columns(
     config: dict,
     schema_name: str,
@@ -1192,7 +1193,6 @@ def _get_driver(config: dict) -> EngineDriver:
     engine = _engine_value(config.get("engine", ""))
     driver_cls = _DRIVERS.get(engine)
     if driver_cls is None:
-        print(f"Schema inspection not supported for engine: '{engine}'")
         raise ValueError(f"Schema inspection not supported for engine: '{engine}'")
     return driver_cls(config)
 
@@ -1201,6 +1201,11 @@ def _engine_value(engine: Any) -> str:
     return engine.value if hasattr(engine, "value") else str(engine)
 
 
+# No longer called internally — PostgresDriver/OracleDriver now release
+# their connections back to the shared pool via EngineDriver._release()
+# instead of closing them outright (see the pooling helpers on EngineDriver
+# near the top of this file). Left in place in case anything outside this
+# module still imports it.
 async def _close_async(conn: Any) -> None:
     try:
         await conn.close()
@@ -1241,6 +1246,7 @@ def _row_get(row: Any, key: str, default: Any = None) -> Any:
 #
 # This ensures the frontend receives identical JSON
 # regardless of database engine.
+
 def _build_result(rows: list, *, schema_col: str, name_col: str, type_col: str, count_col: str) -> dict:
     namespaces: dict[str, dict] = {}
 
@@ -1274,6 +1280,7 @@ def _build_result(rows: list, *, schema_col: str, name_col: str, type_col: str, 
 #
 # has_more is computed server-side so the frontend
 # does not need to calculate pagination state.
+
 def _build_browse_result(
     objects: list,
     total_tables: int,
@@ -1317,3 +1324,4 @@ def _mssql_object(row: Any) -> dict:
         "column_count": int(row[2] or 0),
         "row_count": int(row[3] or 0),
     }
+

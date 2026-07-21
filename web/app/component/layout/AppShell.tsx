@@ -24,6 +24,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         <Sidebar onOpenModal={setModal} />
       </Suspense>
       <div className="ix-main">
+        {/* Topbar has its own "Shared files" button (topbar-shared-btn) that
+            calls onOpenModal — must receive the same setter Sidebar does,
+            or clicking it throws "onOpenModal is not a function". */}
         <Topbar onOpenModal={setModal} />
         <main className="ix-page">{children}</main>
       </div>

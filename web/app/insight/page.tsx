@@ -31,6 +31,7 @@ import SqlBlock from "@/app/component/insight/SqlBlock";
 import VisualizationRenderer from "@/app/component/visualization/VisualizationRenderer";
 import InsightViewer from "@/app/component/insight/InsightViewer";
 import SaveInsightModal from "@/app/component/insight/SaveInsightModal";
+import GlossaryMentionPicker from "@/app/component/glossary/GlossaryMentionPicker";
 import { get, post } from "@/lib/utils/fetch.utils";
 import { getSocket } from "@/lib/utils/socket.utils";
 import { renderMarkdown } from "@/lib/utils/markdown.utils";
@@ -63,6 +64,7 @@ import type {
   DoneEvent,
 } from "@/lib/types/interface/features/chat.interface";
 import type { Visualization } from "@/lib/types/interface/features/visualization.interface";
+import type { GlossaryTerm } from "@/lib/types/interface/features/glossary.interface";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -238,7 +240,11 @@ function SourceSelector({ onSelect }: SourceSelectorProps) {
           <Icon name="warning" size={22} />
         </div>
         <h3>Could not load data sources</h3>
-        <p>{error instanceof Error ? error.message : "Failed to load datasources"}</p>
+        <p>
+          {error instanceof Error
+            ? error.message
+            : "Failed to load datasources"}
+        </p>
       </div>
     );
   }
@@ -686,12 +692,17 @@ function useChatSocket(
     };
   }, []);
 
+  // M8 — glossaryTermIds: IDs of glossary terms attached via the composer's
+  // "@" picker (see InsightChat's attachedGlossaryTerms state below).
+  // Optional so any other future caller of this hook isn't forced to know
+  // about glossary terms.
   const sendMessage = useCallback(
-    (question: string) => {
+    (question: string, glossaryTermIds?: string[]) => {
       if (!conversationId) return;
       getSocket().emit("send_message", {
         conversation_id: conversationId,
         question,
+        glossary_term_ids: glossaryTermIds ?? [],
       });
     },
     [conversationId],
@@ -722,6 +733,13 @@ function InsightChat() {
   const [indexing, setIndexing] = useState(false);
   const [streamingNarrative, setStreamingNarrative] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
+  // M8 — glossary terms attached to the NEXT message via the composer's "@"
+  // picker. Cleared once the message is actually sent (see send() below) —
+  // each message carries only the terms explicitly attached to it.
+  const [attachedGlossaryTerms, setAttachedGlossaryTerms] = useState<
+    GlossaryTerm[]
+  >([]);
+  const [showGlossaryPicker, setShowGlossaryPicker] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
   // The backend always yields "done" after the graph finishes — even when it
@@ -750,7 +768,8 @@ function InsightChat() {
   // triggerRetest/triggerDeactivate.
   const { trigger: triggerUploadChartImage } = useSWRMutation(
     postChartImageArtifact(),
-    (url: string, { arg }: { arg: FormData }) => post<unknown, FormData>(url, arg),
+    (url: string, { arg }: { arg: FormData }) =>
+      post<unknown, FormData>(url, arg),
   );
   const { trigger: triggerIndexSchema } = useSWRMutation(
     "index-schema",
@@ -768,8 +787,13 @@ function InsightChat() {
   );
   const { trigger: triggerFeedback } = useSWRMutation(
     "nl-query-feedback",
-    (_key: string, { arg }: { arg: { dsId: string; queryId: string; isCorrect: boolean } }) =>
-      post(postNLQueryFeedback(arg.dsId, arg.queryId), { is_correct: arg.isCorrect }),
+    (
+      _key: string,
+      { arg }: { arg: { dsId: string; queryId: string; isCorrect: boolean } },
+    ) =>
+      post(postNLQueryFeedback(arg.dsId, arg.queryId), {
+        is_correct: arg.isCorrect,
+      }),
   );
 
   // Renders this turn's chart client-side with vega-lite and archives the
@@ -795,7 +819,10 @@ function InsightChat() {
         await triggerUploadChartImage(form);
         mutate(getArtifacts(50, 0));
       } catch (err) {
-        console.warn("[InsightX] Failed to archive chart image (non-fatal):", err);
+        console.warn(
+          "[InsightX] Failed to archive chart image (non-fatal):",
+          err,
+        );
       }
     },
     [triggerUploadChartImage],
@@ -939,29 +966,38 @@ function InsightChat() {
         console.error("[InsightX] Failed to create conversation:", e);
       }
     },
-    [triggerIndexSchema, triggerCreateConversation, mutateConversations, router],
+    [
+      triggerIndexSchema,
+      triggerCreateConversation,
+      mutateConversations,
+      router,
+    ],
   );
 
   // ── Resume a past conversation (selected via the Sidebar's ?chat= link) ────
 
-  const loadConversation = useCallback(async (id: string) => {
-    setPendingTurn(null);
-    try {
-      const [detail, dsList] = await Promise.all([
-        triggerLoadConversation({ id }),
-        triggerLoadDatasources(),
-      ]);
-      if (!detail || !dsList) return;
+  const loadConversation = useCallback(
+    async (id: string) => {
+      setPendingTurn(null);
+      try {
+        const [detail, dsList] = await Promise.all([
+          triggerLoadConversation({ id }),
+          triggerLoadDatasources(),
+        ]);
+        if (!detail || !dsList) return;
 
-      const ds = dsList.data.find((d) => d.id === detail.datasource_id) ?? null;
-      setDatasource(ds);
-      setSchema(detail.schema_name);
-      setConversationId(detail.id);
-      setMessages(detail.messages.map(chatMessageToLocal));
-    } catch (e) {
-      console.error("[InsightX] Failed to load conversation:", e);
-    }
-  }, [triggerLoadConversation, triggerLoadDatasources]);
+        const ds =
+          dsList.data.find((d) => d.id === detail.datasource_id) ?? null;
+        setDatasource(ds);
+        setSchema(detail.schema_name);
+        setConversationId(detail.id);
+        setMessages(detail.messages.map(chatMessageToLocal));
+      } catch (e) {
+        console.error("[InsightX] Failed to load conversation:", e);
+      }
+    },
+    [triggerLoadConversation, triggerLoadDatasources],
+  );
 
   // ── Reconnect reconciliation ─────────────────────────────────────────────────
   // The socket is a notification hint, not the source of truth — the pipeline
@@ -1083,7 +1119,11 @@ function InsightChat() {
       setMessages((m) => [...m, { role: "user", text: q }]);
       setInput("");
       if (taRef.current) taRef.current.style.height = "auto";
-      sendMessage(q);
+      sendMessage(
+        q,
+        attachedGlossaryTerms.map((t) => t.id),
+      );
+      setAttachedGlossaryTerms([]);
     },
     [
       input,
@@ -1093,6 +1133,7 @@ function InsightChat() {
       conversationId,
       connected,
       sendMessage,
+      attachedGlossaryTerms,
     ],
   );
 
@@ -1104,7 +1145,19 @@ function InsightChat() {
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    setInput(e.target.value);
+    const value = e.target.value;
+    // M8 — typing "@" opens the same picker the button does. Only triggers
+    // when "@" is the character that was JUST typed at the end of the
+    // input (value grew by one and now ends with "@"), not when "@"
+    // appears elsewhere already in the text (e.g. loaded from a draft) —
+    // a simple, good-enough heuristic for "the person just pressed @"
+    // without needing full cursor-position tracking on a plain textarea.
+    if (value.length === input.length + 1 && value.endsWith("@")) {
+      setInput(value.slice(0, -1));
+      setShowGlossaryPicker(true);
+    } else {
+      setInput(value);
+    }
     e.target.style.height = "auto";
     e.target.style.height = Math.min(e.target.scrollHeight, 160) + "px";
   };
@@ -1116,6 +1169,22 @@ function InsightChat() {
     } catch (e) {
       console.warn("[InsightX] Feedback failed:", e);
     }
+  };
+
+  // M8 — attach/remove a glossary term for the NEXT message being composed.
+  const handleAttachGlossaryTerm = (term: GlossaryTerm) => {
+    setAttachedGlossaryTerms((prev) =>
+      prev.some((t) => t.id === term.id) ? prev : [...prev, term],
+    );
+    setShowGlossaryPicker(false);
+    // The picker's own search input steals focus while open (see
+    // GlossaryMentionPicker) — return it to the composer so typing
+    // continues naturally, whether the picker was opened via the button or
+    // by typing "@".
+    taRef.current?.focus();
+  };
+  const handleRemoveGlossaryTerm = (termId: string) => {
+    setAttachedGlossaryTerms((prev) => prev.filter((t) => t.id !== termId));
   };
 
   // ── Render ────────────────────────────────────────────────────────────────
@@ -1315,7 +1384,57 @@ function InsightChat() {
             {/* Composer */}
             <div className="composer-wrap">
               <div className="composer">
-                <div className={pendingTurn ? "ai-border-wrapper" : undefined}>
+                {/* M8 — attached glossary terms show as removable chips just
+                    above the input, since selecting one attaches a REFERENCE
+                    (not inline text) — see GlossaryMentionPicker's docstring
+                    for why this isn't an inline "@"-while-typing autocomplete. */}
+                {attachedGlossaryTerms.length > 0 && (
+                  <div
+                    className="row"
+                    style={{ gap: 6, flexWrap: "wrap", marginBottom: 8 }}
+                  >
+                    {attachedGlossaryTerms.map((term) => (
+                      <span
+                        key={term.id}
+                        className="pill pill-blue"
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 5,
+                        }}
+                      >
+                        <Icon name="at" size={10} />
+                        {term.keyword}
+                        <button
+                          onClick={() => handleRemoveGlossaryTerm(term.id)}
+                          title="Remove reference"
+                          style={{
+                            background: "none",
+                            border: "none",
+                            cursor: "pointer",
+                            padding: 0,
+                            display: "inline-flex",
+                            color: "inherit",
+                          }}
+                        >
+                          <Icon name="x" size={10} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div
+                  className={pendingTurn ? "ai-border-wrapper" : undefined}
+                  style={{ position: "relative" }}
+                >
+                  {showGlossaryPicker && (
+                    <GlossaryMentionPicker
+                      datasourceId={datasource.id}
+                      excludeIds={attachedGlossaryTerms.map((t) => t.id)}
+                      onSelect={handleAttachGlossaryTerm}
+                      onClose={() => setShowGlossaryPicker(false)}
+                    />
+                  )}
                   <div className="composer-box">
                     <textarea
                       ref={taRef}
@@ -1327,6 +1446,15 @@ function InsightChat() {
                       disabled={!!pendingTurn}
                     />
                     <div className="composer-bar">
+                      {/* M8 — reference a glossary term for this message */}
+                      <button
+                        className="icon-btn"
+                        onClick={() => setShowGlossaryPicker((s) => !s)}
+                        title="Reference a glossary term"
+                        disabled={!!pendingTurn}
+                      >
+                        <Icon name="at" size={16} />
+                      </button>
                       {/* Functional source chip */}
                       <button
                         className="source-chip"

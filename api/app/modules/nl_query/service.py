@@ -79,6 +79,7 @@ def _initial_state(
     user_id:        str,
     history:        list[BaseMessage] | None = None,
     allowed_tables: set[str] | None = None,
+    glossary_context: str = "",
 ) -> dict[str, Any]:
     """
     Return a fully-initialised NLQueryState dict for a fresh graph invocation.
@@ -92,6 +93,12 @@ def _initial_state(
 
     allowed_tables: from guards.get_allowed_tables(current_user) — table:{name}:read
     client roles. None means unrestricted (admin bypass).
+
+    glossary_context: pre-formatted business-term definitions the user
+    explicitly attached via the chat composer's "@" picker (M8 — Tools
+    Glossary) — see app/modules/glossary/service.py's
+    format_glossary_context(). Defaults to "" for callers that don't use
+    this (the stateless one-shot endpoint, and any pre-M8 caller).
     """
     return {
         "question":         question,
@@ -107,6 +114,7 @@ def _initial_state(
         "schema_context":   "",
         "join_paths":       [],
         "few_shot_examples": "",
+        "glossary_context": glossary_context,
         "generated_sql":    "",
         "sql_explanation":  "",
         "retry_count":      0,
@@ -499,3 +507,4 @@ def _history_to_dict(h: NLQueryHistory) -> dict[str, Any]:
         "error_message":   h.error_message,
         "created_at":      h.created_at.isoformat() if h.created_at else None,
     }
+

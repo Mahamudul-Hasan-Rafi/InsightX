@@ -3,8 +3,9 @@ app/modules/artifacts/service.py
 
 Backs the "Shared files" sidebar drawer — a per-user index of every
 downloadable thing a chat turn has produced (CSV exports of query results,
-and the JSON chart spec behind any visualization), stored in MinIO and
-indexed in the `chat_artifacts` table (app/db/models/artifact.py).
+the JSON chart spec behind any visualization, and a client-rendered PNG of
+the chart), stored in MinIO and indexed in the `chat_artifacts` table
+(app/db/models/artifact.py).
 
 Two artifacts are created AUTOMATICALLY, best-effort, at the end of every
 successful chat turn — see app/modules/chat/service.py's
@@ -13,12 +14,11 @@ below after it commits the assistant's ChatMessage:
   - a CSV export of the result rows, if the query returned any rows
   - a JSON snapshot of the chart spec, if the turn produced a visualization
 
-A third artifact type, 'chart_image', is a rendered PNG of that same chart —
-but rendering happens client-side (vega-lite, see
-web/lib/utils/chart-image.utils.ts), not here, since matplotlib server-side
-rendering was dropped in favor of reusing the same charting library the UI
-already renders with. See save_chart_image_artifact() and router.py's
-POST /chart-image for that upload path.
+A third type, 'chart_image', is created on a SEPARATE, explicit path — the
+frontend renders the chart to a PNG client-side (there's no server-side
+rendering pipeline for this) and uploads it directly via
+`POST /api/v1/artifacts/chart-image` — see `save_chart_image_artifact()`
+below and app/modules/artifacts/router.py.
 
 Nothing here ever blocks or fails a chat turn — artifact creation runs
 AFTER the chat message is already committed, and any failure (MinIO down,
@@ -51,9 +51,6 @@ def _parse_uuid(value: str, field: str = "id") -> uuid.UUID:
         raise ValueError(f"Invalid {field}: {value!r}")
 
 
-_EXT_BY_ARTIFACT_TYPE = {"csv": "csv", "chart_spec": "json", "chart_image": "png"}
-
-
 def _object_key(tenant_id: str, user_id: str, conversation_id: Optional[str], artifact_id: uuid.UUID, ext: str) -> str:
     # Hierarchical key: partitions naturally by tenant/user/conversation for
     # anyone browsing the bucket directly with an S3 client, and guarantees
@@ -83,13 +80,11 @@ async def _save_artifact(
     filename: str,
     data: bytes,
     mime_type: str,
+    ext: str,
     db: AsyncSession,
 ) -> dict:
     artifact_id = uuid.uuid4()
-    object_key = _object_key(
-        tenant_id, user_id, conversation_id, artifact_id,
-        ext=_EXT_BY_ARTIFACT_TYPE.get(artifact_type, "bin"),
-    )
+    object_key = _object_key(tenant_id, user_id, conversation_id, artifact_id, ext=ext)
 
     await upload_bytes(object_key, data, content_type=mime_type)
 
@@ -129,6 +124,16 @@ async def create_artifacts_for_message(
     from app/modules/chat/service.py's run_message_pipeline() AFTER the
     assistant ChatMessage is already committed — any failure here is logged
     and swallowed, never raised, so a MinIO outage cannot break chat itself.
+
+    Each artifact type is saved in its own try/except with an explicit
+    rollback on failure. This is important because both saves share the same
+    SQLAlchemy session (passed in from the caller): if the CSV INSERT fails
+    (e.g. 'permission denied for table chat_artifacts'), SQLAlchemy marks the
+    session as PendingRollbackError. Without a rollback between the two saves,
+    the chart-spec attempt immediately fails with that secondary error rather
+    than the real one, and the exception propagates in a confusing way. An
+    explicit rollback resets the session state so each artifact gets a clean
+    attempt.
     """
     safe_title = (title or "Query result").strip()[:200] or "Query result"
 
@@ -143,12 +148,18 @@ async def create_artifacts_for_message(
                 filename=f"{_slugify(safe_title)}.csv",
                 data=csv_bytes,
                 mime_type="text/csv",
+                ext="csv",
                 db=db,
             )
         except Exception:
             logger.exception(
                 "Failed to archive CSV artifact for message %s (non-fatal).", message_id,
             )
+            # Rollback so the session is clean for the chart-spec attempt below.
+            try:
+                await db.rollback()
+            except Exception:
+                pass
 
     if visualization:
         try:
@@ -162,12 +173,17 @@ async def create_artifacts_for_message(
                 filename=f"{_slugify(viz_title)}.json",
                 data=viz_bytes,
                 mime_type="application/json",
+                ext="json",
                 db=db,
             )
         except Exception:
             logger.exception(
                 "Failed to archive chart-spec artifact for message %s (non-fatal).", message_id,
             )
+            try:
+                await db.rollback()
+            except Exception:
+                pass
 
 
 async def save_chart_image_artifact(
@@ -175,20 +191,21 @@ async def save_chart_image_artifact(
     tenant_id:       str,
     user_id:         str,
     conversation_id: Optional[str],
-    message_id:      Optional[str],
+    message_id:      str,
     title:           str,
     data:            bytes,
+    mime_type:       str = "image/png",
     db:              AsyncSession,
 ) -> dict:
     """
-    Stores a chart PNG rendered client-side (vega-lite, see
-    web/lib/utils/chart-image.utils.ts) as a 'chart_image' artifact.
-
-    Unlike create_artifacts_for_message() (fired automatically after a chat
-    turn, from the chat socket handler's own DB session), this is invoked
-    directly from a normal authenticated HTTP request — see
-    app/modules/artifacts/router.py's POST /chart-image — right after the
-    frontend renders the turn's visualization to a PNG. The caller commits.
+    Stores a chart image the FRONTEND already rendered client-side (there's
+    no server-side chart rendering pipeline in this codebase) — called
+    directly from app/modules/artifacts/router.py's
+    POST /api/v1/artifacts/chart-image, not from the automatic
+    create_artifacts_for_message() path above. Unlike that path, a failure
+    here IS surfaced to the caller (as an HTTP error, by the router) rather
+    than swallowed — this is a direct, user-initiated upload, not a
+    best-effort side effect of an already-successful chat turn.
     """
     safe_title = (title or "Chart").strip()[:200] or "Chart"
     return await _save_artifact(
@@ -198,7 +215,8 @@ async def save_chart_image_artifact(
         title=safe_title,
         filename=f"{_slugify(safe_title)}.png",
         data=data,
-        mime_type="image/png",
+        mime_type=mime_type,
+        ext="png",
         db=db,
     )
 

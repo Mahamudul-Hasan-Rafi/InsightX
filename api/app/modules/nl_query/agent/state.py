@@ -13,6 +13,7 @@ SQL_INTENTS / CONVERSATIONAL_INTENTS are used by edges.py to route
 after intent classification without repeating the string literals.
 """
 
+
 from __future__ import annotations
 
 from typing import Annotated, Any
@@ -83,6 +84,12 @@ class NLQueryState(TypedDict):
     schema_context:    str
     join_paths:        list[dict[str, Any]]
     few_shot_examples: str          # formatted block injected into SQL prompt
+    # Business-term definitions the user explicitly attached via the chat
+    # composer's "@" picker (M8 — Tools Glossary), pre-formatted the same
+    # way as few_shot_examples above. Empty string when none were attached.
+    # See app/modules/nl_query/agent/nodes/sql_generator.py and
+    # app/modules/glossary/service.py's format_glossary_context().
+    glossary_context:  str
 
     # ── SQL generation ────────────────────────────────────────────────────────
     generated_sql:   str
@@ -123,3 +130,4 @@ class NLQueryState(TypedDict):
 
     # ── Conversation history (append-only via add_messages) ───────────────────
     messages: Annotated[list[BaseMessage], add_messages]
+

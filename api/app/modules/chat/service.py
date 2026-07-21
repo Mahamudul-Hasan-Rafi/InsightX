@@ -1,41 +1,3 @@
-"""
-api/app/modules/chat/service.py
-────────────────────────────────
-Real-time chat message pipeline — transport-agnostic core.
-
-Core idea
-─────────
-LangGraph's graph.astream(stream_mode="updates") yields one dict per node
-completion:  {node_name: {key: updated_value, ...}}
-
-We translate each node's output into a typed (event_name, data) tuple so any
-transport (Socket.IO, previously SSE) can render progressive pipeline state
-rather than waiting for the full response.
-
-Event protocol — (event_name, data) tuples yielded by run_message_pipeline()
-──────────────────────────────────────────────────────────────────────────────
-  ("start",     {message_id, question})   ← user message saved
-  ("intent",    {intent, reason})          ← intent classified
-  ("tables",    {tables: [...]})           ← context selected
-  ("sql",       {sql})                     ← SQL generated
-  ("result",    {columns, rows, row_count, exec_ms})
-  ("visualization", {...})                 ← chart/table payload, if any
-  ("narrative_chunk", {chunk})             ← live token as it's generated (0+)
-  ("narrative", {narrative})               ← final, complete text
-  ("error",     {message})                 ← pipeline error
-  ("done",      {message_id, query_id})    ← assistant msg saved
-
-The caller (api/app/modules/chat/socket_handlers.py) is responsible for
-actually emitting each tuple over the wire (`sio.emit(event_name, data, ...)`).
-
-Session management
-──────────────────
-The generator opens its own AsyncSession via AsyncSessionLocal() because
-Socket.IO event handlers (like the old SSE StreamingResponse before them)
-have no request-scoped session that stays open for the handler's lifetime.
-This is the same pattern used by annotation background tasks.
-"""
-
 from __future__ import annotations
 
 import json
@@ -52,9 +14,10 @@ from sqlalchemy.orm import selectinload
 from app.db.models.chat import ChatMessage, Conversation
 from app.db.models.nl_query import NLQueryHistory
 from app.db.session import AsyncSessionLocal
+from app.modules.artifacts.service import create_artifacts_for_message
+from app.modules.glossary.service import fetch_terms_for_prompt, format_glossary_context, mark_applied
 from app.modules.nl_query.agent.graph import get_graph
 from app.modules.nl_query.service import _initial_state
-from app.modules.artifacts.service import create_artifacts_for_message
 
 logger = logging.getLogger(__name__)
 
@@ -223,6 +186,7 @@ async def run_message_pipeline(
     tenant_id:       str,
     user_id:         str,
     allowed_tables:  set[str] | None = None,
+    glossary_term_ids: list[str] | None = None,
 ) -> AsyncGenerator[tuple[str, dict], None]:
     """
     Async generator — drives the LangGraph pipeline and yields
@@ -234,6 +198,13 @@ async def run_message_pipeline(
 
     allowed_tables: from guards.get_allowed_tables(session["user"]) — table:{name}:read
     client roles. None means unrestricted (admin bypass).
+
+    glossary_term_ids: IDs of glossary terms the user attached via the
+    composer's "@" picker (M8 — Tools Glossary). Their definitions are
+    injected into the SQL-generation prompt (see
+    app/modules/nl_query/agent/nodes/sql_generator.py) and, on a successful
+    run, their last_applied_at is updated — see the "Applied in chat" badge
+    on /glossary.
     """
     async with AsyncSessionLocal() as db:
         try:
@@ -267,12 +238,23 @@ async def run_message_pipeline(
             await db.flush()
             query_id = str(history.id)
 
+            # ── 1c. Resolve any glossary terms attached via the "@" picker ──────
+            # Fetched with the main `db` session (a plain SELECT — no risk to
+            # the transaction the way the artifact writes below are), then
+            # formatted into the same kind of prepended text block
+            # few_shot_examples/known_mistakes already use in sql_generator.py.
+            glossary_terms = await fetch_terms_for_prompt(
+                glossary_term_ids or [], tenant_id, db,
+            )
+            glossary_context = format_glossary_context(glossary_terms)
+
             # ── 2. Run the LangGraph pipeline with per-node streaming ──────────
             graph       = get_graph()
             state       = _initial_state(
                 datasource_id, schema_name, question, tenant_id, user_id,
                 history=history_messages,
                 allowed_tables=allowed_tables,
+                glossary_context=glossary_context,
             )
             run_config  = RunnableConfig(configurable={"db": db})
             final: dict[str, Any] = {}
@@ -372,36 +354,65 @@ async def run_message_pipeline(
             await db.flush()
             await db.commit()
 
-            # Best-effort: archive this turn's result as "Shared files"
-            # artifacts (a CSV export, and/or the chart spec behind its
-            # visualization). Deliberately AFTER the commit above and in its
-            # own try/except — an artifact-storage hiccup (e.g. MinIO
-            # temporarily unreachable) must never roll back or fail a chat
-            # answer that already succeeded. Skipped entirely for turns that
-            # ended in an error (nothing meaningful to archive).
+            # Best-effort artifact archiving — runs AFTER the chat answer is
+            # already committed (above) and uses its OWN independent session.
+            #
+            # WHY A SEPARATE SESSION:
+            # The main `db` session's current transaction closed cleanly with
+            # the commit above. But if we reuse the same session object below
+            # and any DB operation fails (permission error, transient connection
+            # issue, etc.), SQLAlchemy marks the session as needing rollback
+            # (PendingRollbackError). That error then propagates back into the
+            # generator body and is caught by the outer pipeline error handler,
+            # appearing as a "Chat pipeline error" even though the actual chat
+            # answer already succeeded. Using AsyncSessionLocal() here gives the
+            # artifact work its own session lifecycle; any failure stays
+            # completely isolated — the context manager cleans up on exception.
             if not final.get("error_message"):
                 try:
-                    await create_artifacts_for_message(
-                        tenant_id=tenant_id,
-                        user_id=user_id,
-                        conversation_id=str(conv_uuid),
-                        message_id=str(assistant_msg.id),
-                        title=question,
-                        columns=final.get("columns") or [],
-                        rows=final.get("rows") or [],
-                        visualization=final.get("visualization"),
-                        db=db,
-                    )
-                    await db.commit()
+                    async with AsyncSessionLocal() as artifact_db:
+                        await create_artifacts_for_message(
+                            tenant_id=tenant_id,
+                            user_id=user_id,
+                            conversation_id=str(conv_uuid),
+                            message_id=str(assistant_msg.id),
+                            title=question,
+                            columns=final.get("columns") or [],
+                            rows=final.get("rows") or [],
+                            visualization=final.get("visualization"),
+                            db=artifact_db,
+                        )
+                        await artifact_db.commit()
                 except Exception:
                     logger.exception(
-                        "Artifact archiving failed for message %s (non-fatal).",
+                        "Artifact archiving failed for message %s (non-fatal). "
+                        "If you see 'permission denied for table chat_artifacts', "
+                        "run: GRANT ALL PRIVILEGES ON TABLE chat_artifacts TO "
+                        "<your_db_user>; as a PostgreSQL superuser.",
                         assistant_msg.id,
                     )
-                    try:
-                        await db.rollback()
-                    except Exception:
-                        pass
+                    # No explicit rollback needed: the 'async with
+                    # AsyncSessionLocal()' context manager rolls back and closes
+                    # the artifact session automatically on any exception.
+
+            # Best-effort: mark any attached glossary terms as "applied in
+            # chat" (M8). Same isolated-session rationale as the artifact
+            # archiving block above — a glossary write failure (e.g. a
+            # missing GRANT on glossary_terms, the same class of issue that
+            # bit chat_artifacts) must never surface as a chat pipeline error.
+            if not final.get("error_message") and glossary_term_ids:
+                try:
+                    async with AsyncSessionLocal() as glossary_db:
+                        await mark_applied(glossary_term_ids, tenant_id, glossary_db)
+                        await glossary_db.commit()
+                except Exception:
+                    logger.exception(
+                        "Failed to mark glossary terms as applied for message %s "
+                        "(non-fatal). If you see 'permission denied for table "
+                        "glossary_terms', run: GRANT ALL PRIVILEGES ON TABLE "
+                        "glossary_terms TO <your_db_user>; as a PostgreSQL superuser.",
+                        assistant_msg.id,
+                    )
 
             # query_id is the NLQueryHistory ID — frontend uses it for feedback
             yield ("done", {"message_id": str(assistant_msg.id), "query_id": query_id})

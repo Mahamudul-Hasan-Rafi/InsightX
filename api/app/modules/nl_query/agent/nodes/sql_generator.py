@@ -55,12 +55,6 @@ async def sql_generator_node(
     state: NLQueryState,
     config: RunnableConfig,
 ) -> dict[str, Any]:
-    """
-    LangGraph node — produces generated_sql (raw LLM output, not yet validated).
-
-    On retry (retry_count > 0) the previous syntax_error is appended so the
-    LLM can correct the mistake without a full context rebuild.
-    """
     db: AsyncSession = config["configurable"]["db"]
 
     datasource_id  = state["datasource_id"]
@@ -80,8 +74,6 @@ async def sql_generator_node(
             "generated_sql": "",
             "error_message": "No tables selected — cannot generate SQL.",
         }
-
-    # ── 1. Few-shot examples ──────────────────────────────────────────────────
     few_shot = await fetch_few_shot_examples(
         datasource_id=datasource_id,
         schema_name=schema_name,
@@ -89,11 +81,6 @@ async def sql_generator_node(
         question=question,
         db=db,
     )
-
-    # ── 1b. Known mistakes — the negative-example counterpart to few-shot ─────
-    # Past execution failures whose SQL touched any of THIS turn's selected
-    # tables, so a mistake made once (e.g. a hallucinated column) doesn't
-    # silently recur in an unrelated future conversation on the same table.
     known_mistakes = await fetch_known_mistakes(
         datasource_id=datasource_id,
         schema_name=schema_name,
@@ -101,8 +88,6 @@ async def sql_generator_node(
         selected_tables=selected_tables,
         db=db,
     )
-
-    # ── 2 & 3. Schema context + join paths ────────────────────────────────────
     schema_ctx, join_paths = await context_builder.build_schema_context(
         datasource_id=datasource_id,
         schema_name=schema_name,
@@ -111,12 +96,6 @@ async def sql_generator_node(
         db=db,
         engine=engine,
     )
-
-    # ── 4. Assemble prompt ────────────────────────────────────────────────────
-    # Conversation history (previous turns' questions + generated SQL) lets a
-    # follow-up like "give me the count of all" be generated as a refinement
-    # of the last query instead of a fresh, context-free one. Empty for the
-    # first turn or for the stateless one-shot /nl-query/{id}/query endpoint.
     conversation_history = context_builder.format_conversation_history(
         state.get("messages") or []
     )
@@ -130,16 +109,19 @@ async def sql_generator_node(
         engine=engine,
         conversation_history=conversation_history,
     )
-
-    # Inject few-shot examples if any
     if few_shot:
         prompt = few_shot + "\n\n" + prompt
-
-    # Inject known past mistakes for these tables, if any — placed right
-    # before the schema/rules block so it reads as a warning about to be
-    # acted on, not buried above the (usually longer) few-shot section.
     if known_mistakes:
         prompt = known_mistakes + "\n\n" + prompt
+    # M8 — glossary terms the user explicitly attached via the "@" picker.
+    # Placed closest to the actual question (last thing prepended) so it's
+    # the most prominent context immediately before the SQL prompt itself —
+    # these are terms the user went out of their way to disambiguate, which
+    # deserves more weight than the automatically-retrieved few-shot/
+    # known-mistakes blocks above.
+    glossary_ctx = state.get("glossary_context", "")
+    if glossary_ctx:
+        prompt = glossary_ctx + "\n\n" + prompt
 
     # Inject previous error on retry so the model can self-correct
     if retry_count > 0 and prev_error:
@@ -153,12 +135,6 @@ async def sql_generator_node(
             "SQL retry %d/%d for: %.80s | error: %s",
             retry_count, MAX_SYNTAX_RETRIES, question, prev_error[:120],
         )
-
-    # Inject the real database's rejection on an execution retry. Framed
-    # differently from a syntax error — the SQL was grammatically fine, so
-    # the model needs to be told this is a "the schema disagrees with you"
-    # class of mistake (most commonly a hallucinated column/table name),
-    # not a grammar one.
     if exec_retry_count > 0 and prev_exec_error:
         prompt = (
             prompt.rstrip()
@@ -175,8 +151,6 @@ async def sql_generator_node(
             "SQL exec-retry %d/%d for: %.80s | db error: %s",
             exec_retry_count, MAX_EXECUTION_RETRIES, question, prev_exec_error[:120],
         )
-
-    # ── 5. Call LLM ───────────────────────────────────────────────────────────
     llm = ChatOllama(
         model=settings.ollama_sql_model,
         base_url=settings.ollama_base_url,
@@ -194,8 +168,6 @@ async def sql_generator_node(
     raw_output: str = response.content.strip()
 
     logger.debug("Raw SQL output (first 300): %s", raw_output[:300])
-
-    # Store context for downstream nodes
     return {
         "schema_context":    schema_ctx,
         "join_paths":        join_paths,

@@ -1,33 +1,3 @@
-"""
-api/app/modules/chat/socket_handlers.py
-─────────────────────────────────────────
-Socket.IO event handlers for realtime chat messaging.
-
-Why Socket.IO here (not a bare WebSocket)?
-  Socket.IO negotiates HTTP long-polling first and transparently upgrades to
-  a WebSocket connection when available — the "long-polling fallback"
-  requirement, with no custom reconnection/fallback code of our own.
-  socket.io-client on the frontend speaks the same protocol.
-
-Auth
-────
-Socket.IO's `connect` handler has no FastAPI `Request` object, so the
-access_token HttpOnly cookie is parsed manually from the raw ASGI environ's
-Cookie header and verified via the same app.core.security.resolve_user()
-used by the HTTP get_current_user() dependency — one auth implementation,
-two entry points.
-
-Session management
-───────────────────
-Every event handler opens its own AsyncSession — there is no per-connection
-request-scoped session the way HTTP has one. The LangGraph pipeline itself
-is fired as an independent asyncio.Task rather than awaited directly inside
-the handler, so it keeps running — and still persists the assistant's
-message — even if the client disconnects mid-stream (a strict improvement
-over the old SSE endpoint, where an aborted fetch could lose the in-flight
-generator).
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -82,17 +52,22 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     @sio.on("send_message")
     async def send_message(sid: str, data: dict) -> None:
         """
-        data: {conversation_id: str, question: str}
+        data: {conversation_id: str, question: str, glossary_term_ids?: list[str]}
 
         Validates conversation ownership, then runs the LangGraph pipeline
         as an independent task, emitting each (event_name, data) tuple from
         run_message_pipeline() to the caller as it becomes available.
+
+        glossary_term_ids (M8): IDs of glossary terms the user attached via
+        the composer's "@" picker. Optional — omitted or empty means no
+        terms were referenced for this message.
         """
         session = await sio.get_session(sid)
         user = session["user"]
 
-        conversation_id = data.get("conversation_id", "")
-        question        = (data.get("question") or "").strip()
+        conversation_id  = data.get("conversation_id", "")
+        question         = (data.get("question") or "").strip()
+        glossary_term_ids = data.get("glossary_term_ids") or []
 
         if not question:
             await sio.emit("error", {"message": "question must not be empty"}, room=sid)
@@ -121,6 +96,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     tenant_id=user["tenant_id"],
                     user_id=user["id"],
                     allowed_tables=get_allowed_tables(user),
+                    glossary_term_ids=glossary_term_ids,
                 ):
                     await sio.emit(event_name, event_data, room=sid)
             except Exception as exc:

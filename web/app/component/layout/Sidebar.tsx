@@ -61,7 +61,9 @@ function groupConversationsByDay(
 }
 
 interface SidebarProps {
-  onOpenModal: (modal: "settings" | "notifications" | "profile") => void;
+  onOpenModal: (
+    modal: "settings" | "notifications" | "profile" | "artifacts",
+  ) => void;
 }
 function parseRole(
   role: string,
@@ -321,6 +323,13 @@ export default function Sidebar({ onOpenModal }: SidebarProps) {
           </div>
         </button>
         <div className="sb-foot-actions">
+          <button
+            className="sb-foot-btn"
+            title="Shared files"
+            onClick={() => onOpenModal("artifacts")}
+          >
+            <Icon name="doc" />
+          </button>
           <button
             className="sb-foot-btn has-dot"
             title="Notifications"

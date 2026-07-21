@@ -11,17 +11,7 @@ artifacts are visible across different users).
 from __future__ import annotations
 
 from typing import Annotated, Optional
-from fastapi import (
-    APIRouter,
-    Depends,
-    File,
-    Form,
-    HTTPException,
-    Query,
-    Response,
-    UploadFile,
-    status,
-)
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -38,6 +28,15 @@ CurrentUser = Annotated[dict, Depends(get_current_user)]
 DB          = Annotated[AsyncSession, Depends(get_db)]
 
 router = APIRouter()
+
+# Chart images are rendered client-side (see web/lib/utils/chart-image.utils.ts)
+# and uploaded directly rather than server-generated — unlike CSV/chart-spec
+# archiving, this is a real, arbitrary-sized file from the browser, so it
+# gets a size cap. Reuses the same MAX_UPLOAD_SIZE_MB setting M1's
+# cert/wallet/keytab uploads already use (app/modules/datasources/router.py),
+# for one consistent upload-size policy across the app rather than a second,
+# separate limit just for this endpoint.
+_MAX_CHART_IMAGE_BYTES = settings.max_upload_size_mb * 1024 * 1024
 
 
 @router.get(
@@ -59,63 +58,6 @@ async def list_artifacts(
         db=db,
     )
     return ArtifactListResponse(**result)
-
-
-@router.post(
-    "/chart-image",
-    response_model=ArtifactSummary,
-    summary="Archive a client-rendered chart PNG (vega-lite) as a Shared files artifact",
-    description=(
-        "The frontend renders each turn's visualization to a PNG with "
-        "vega-lite (see web/lib/utils/chart-image.utils.ts) and uploads the "
-        "resulting image here right after the chat turn completes — this "
-        "endpoint never renders anything itself, it only stores bytes the "
-        "caller already produced."
-    ),
-)
-async def upload_chart_image(
-    current_user:    CurrentUser,
-    db:               DB,
-    file:             UploadFile = File(..., description="Rendered chart PNG"),
-    title:            str        = Form(...),
-    conversation_id:  Optional[str] = Form(None),
-    message_id:       Optional[str] = Form(None),
-) -> ArtifactSummary:
-    if file.content_type not in ("image/png", "image/jpeg", "application/octet-stream"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported content type '{file.content_type}' — expected an image.",
-        )
-
-    data = await file.read()
-    if not data:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Empty file")
-
-    max_bytes = settings.max_upload_size_mb * 1024 * 1024
-    if len(data) > max_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"File exceeds the {settings.max_upload_size_mb} MB limit",
-        )
-
-    try:
-        result = await service.save_chart_image_artifact(
-            tenant_id=current_user["tenant_id"],
-            user_id=current_user["id"],
-            conversation_id=conversation_id,
-            message_id=message_id,
-            title=title,
-            data=data,
-            db=db,
-        )
-        await db.commit()
-    except Exception as exc:
-        await db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Could not store chart image: {exc}",
-        )
-    return ArtifactSummary(**result)
 
 
 @router.get(
@@ -163,3 +105,65 @@ async def delete_artifact(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/chart-image",
+    response_model=ArtifactSummary,
+    status_code=status.HTTP_201_CREATED,
+    summary="Upload a client-rendered chart image (PNG) as a shared artifact",
+)
+async def upload_chart_image(
+    current_user:    CurrentUser,
+    db:              DB,
+    file:            UploadFile = File(...),
+    title:           str = Form(...),
+    message_id:      str = Form(...),
+    conversation_id: Optional[str] = Form(None),
+) -> ArtifactSummary:
+    """
+    Called from web/app/insight/page.tsx's archiveChartImage() right after a
+    chat turn's chart renders — the browser rasterizes the chart to a PNG
+    (there's no server-side chart-rendering pipeline here) and posts the
+    bytes directly. Unlike the automatic CSV/chart-spec archiving in
+    create_artifacts_for_message(), a failure here IS surfaced to the caller
+    as an HTTP error — this is a direct upload the frontend awaits and can
+    retry or report, not a fire-and-forget side effect of an already-
+    successful chat turn (the frontend's own comment confirms it treats this
+    as best-effort and swallows errors client-side, but the API contract
+    itself stays honest about success/failure either way).
+    """
+    if file.content_type not in ("image/png", "image/jpeg", "image/webp"):
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail=f"Unsupported image type: {file.content_type!r}. Expected PNG, JPEG, or WEBP.",
+        )
+
+    data = await file.read()
+    if len(data) > _MAX_CHART_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"Chart image exceeds the {settings.max_upload_size_mb}MB upload limit.",
+        )
+    if not data:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Empty file upload.")
+
+    try:
+        result = await service.save_chart_image_artifact(
+            tenant_id=current_user["tenant_id"],
+            user_id=current_user["id"],
+            conversation_id=conversation_id,
+            message_id=message_id,
+            title=title,
+            data=data,
+            mime_type=file.content_type,
+            db=db,
+        )
+        await db.commit()
+        return ArtifactSummary(**result)
+    except Exception as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to store chart image: {exc}",
+        )

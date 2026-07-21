@@ -529,7 +529,8 @@ export function ArtifactsDrawer({ onClose }: { onClose: () => void }) {
                   {a.title}
                 </b>
                 <p style={{ margin: "2px 0 0" }}>
-                  {formatBytes(a.size_bytes)} · {ARTIFACT_TYPE_LABEL[a.artifact_type]}
+                  {formatBytes(a.size_bytes)} ·{" "}
+                  {ARTIFACT_TYPE_LABEL[a.artifact_type]}
                 </p>
                 <span className="t">{timeAgo(a.created_at)}</span>
               </div>

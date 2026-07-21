@@ -271,6 +271,29 @@ export const getArtifactDownloadUrl = (id: string) =>
 export const deleteArtifact = (id: string) =>
   `${baseURL}/api/v1/artifacts/${id}`;
 
-/** POST a client-rendered chart PNG (vega-lite) to archive as a 'chart_image' artifact. */
+/** POST a client-rendered chart PNG (multipart/form-data) as a shared artifact. */
 export const postChartImageArtifact = () =>
   `${baseURL}/api/v1/artifacts/chart-image`;
+
+// ---------------------------------------------------------------------------
+// Glossary (M8) — shared vocabulary + composer "@" mentions.
+// ---------------------------------------------------------------------------
+
+/** GET list, optionally scoped to one datasource (used by the "@" picker). */
+export const getGlossaryTerms = (datasourceId?: string) =>
+  `${baseURL}/api/v1/glossary/` +
+  (datasourceId ? `?datasource_id=${datasourceId}` : "");
+/** POST create shares the collection URL (unfiltered). */
+export const postGlossaryTerm = `${baseURL}/api/v1/glossary/`;
+
+/** GET one term. */
+export const getGlossaryTerm = (id: string) =>
+  `${baseURL}/api/v1/glossary/${id}`;
+
+/** PUT edit a term. */
+export const putGlossaryTerm = (id: string) =>
+  `${baseURL}/api/v1/glossary/${id}`;
+
+/** DELETE a term. */
+export const deleteGlossaryTerm = (id: string) =>
+  `${baseURL}/api/v1/glossary/${id}`;

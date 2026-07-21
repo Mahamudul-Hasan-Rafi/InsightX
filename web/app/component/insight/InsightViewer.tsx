@@ -1,4 +1,4 @@
-'use client';
+"use client";
 
 /**
  * component/insight/InsightViewer.tsx
@@ -16,19 +16,23 @@
  * result, so it renders the same way one does.
  */
 
-import { useEffect } from 'react';
-import useSWR from 'swr';
-import useSWRMutation from 'swr/mutation';
-import Icon from '@/app/component/common/Icon';
-import SqlBlock from '@/app/component/insight/SqlBlock';
-import VisualizationRenderer from '@/app/component/visualization/VisualizationRenderer';
-import { del, get, post } from '@/lib/utils/fetch.utils';
-import { toast } from '@/lib/utils/toast.utils';
-import { deleteInsight, getInsight, postInsightRerun } from '@/config/url.config';
+import { useEffect } from "react";
+import useSWR from "swr";
+import useSWRMutation from "swr/mutation";
+import Icon from "@/app/component/common/Icon";
+import SqlBlock from "@/app/component/insight/SqlBlock";
+import VisualizationRenderer from "@/app/component/visualization/VisualizationRenderer";
+import { del, get, post } from "@/lib/utils/fetch.utils";
+import { toast } from "@/lib/utils/toast.utils";
+import {
+  deleteInsight,
+  getInsight,
+  postInsightRerun,
+} from "@/config/url.config";
 import type {
   InsightDetail,
   InsightRerunResult,
-} from '@/lib/types/interface/features/insight.interface';
+} from "@/lib/types/interface/features/insight.interface";
 
 interface InsightViewerProps {
   insightId: string;
@@ -39,27 +43,33 @@ interface InsightViewerProps {
 
 function downloadSnapshotCSV(insight: InsightDetail) {
   const { columns, rows } = insight.result_schema;
-  const header = columns.join(',');
+  const header = columns.join(",");
   const body = rows
     .map((row) =>
       row
         .map((cell) => {
-          const s = cell == null ? '' : String(cell);
-          return s.includes(',') || s.includes('"') ? `"${s.replace(/"/g, '""')}"` : s;
+          const s = cell == null ? "" : String(cell);
+          return s.includes(",") || s.includes('"')
+            ? `"${s.replace(/"/g, '""')}"`
+            : s;
         })
-        .join(','),
+        .join(","),
     )
-    .join('\n');
-  const blob = new Blob([header + '\n' + body], { type: 'text/csv' });
+    .join("\n");
+  const blob = new Blob([header + "\n" + body], { type: "text/csv" });
   const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
+  const a = document.createElement("a");
   a.href = url;
-  a.download = `${insight.title.replace(/[^a-z0-9]+/gi, '_').slice(0, 60) || 'insight'}.csv`;
+  a.download = `${insight.title.replace(/[^a-z0-9]+/gi, "_").slice(0, 60) || "insight"}.csv`;
   a.click();
   URL.revokeObjectURL(url);
 }
 
-export default function InsightViewer({ insightId, onClose, onDeleted }: InsightViewerProps) {
+export default function InsightViewer({
+  insightId,
+  onClose,
+  onDeleted,
+}: InsightViewerProps) {
   // Disable retries: a failed load closes the drawer (see the effect below),
   // so retrying on a 404/network error would just fire that toast+onClose
   // repeatedly instead of once, the way the original single fetch did.
@@ -68,11 +78,15 @@ export default function InsightViewer({ insightId, onClose, onDeleted }: Insight
     isLoading: loading,
     error,
     mutate: mutateInsight,
-  } = useSWR<InsightDetail>(getInsight(insightId), get, { shouldRetryOnError: false });
+  } = useSWR<InsightDetail>(getInsight(insightId), get, {
+    shouldRetryOnError: false,
+  });
 
   useEffect(() => {
     if (error) {
-      toast.error(error instanceof Error ? error.message : 'Failed to load insight');
+      toast.error(
+        error instanceof Error ? error.message : "Failed to load insight",
+      );
       onClose();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -92,23 +106,30 @@ export default function InsightViewer({ insightId, onClose, onDeleted }: Insight
     if (!insight) return;
     try {
       const fresh = await triggerRerun();
-      if (fresh) mutateInsight({ ...insight, result_schema: fresh.result_schema }, { revalidate: false });
-      toast.success('Insight refreshed with live data.');
+      if (fresh)
+        mutateInsight(
+          { ...insight, result_schema: fresh.result_schema },
+          { revalidate: false },
+        );
+      toast.success("Insight refreshed with live data.");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Re-run failed');
+      toast.error(err instanceof Error ? err.message : "Re-run failed");
     }
   }
 
   async function handleDelete() {
     if (!insight) return;
-    if (!window.confirm(`Delete "${insight.title}"? This cannot be undone.`)) return;
+    if (!window.confirm(`Delete "${insight.title}"? This cannot be undone.`))
+      return;
     try {
       await triggerDelete();
-      toast.success('Insight deleted.');
+      toast.success("Insight deleted.");
       onDeleted?.(insight.id);
       onClose();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to delete insight');
+      toast.error(
+        err instanceof Error ? err.message : "Failed to delete insight",
+      );
     }
   }
 
@@ -120,37 +141,62 @@ export default function InsightViewer({ insightId, onClose, onDeleted }: Insight
     );
   }
 
-  const { columns, rows, visualization, row_count, snapshot_truncated } = insight.result_schema;
-  const showRawTable = columns.length > 0 && visualization?.vizType !== 'data_table';
+  const { columns, rows, visualization, row_count, snapshot_truncated } =
+    insight.result_schema;
+  const showRawTable =
+    columns.length > 0 && visualization?.vizType !== "data_table";
 
   return (
     <div className="insight-body fade-up">
       {/* Header */}
-      <div className="row" style={{ alignItems: 'flex-start', gap: 12, marginBottom: 4 }}>
+      <div
+        className="row"
+        style={{ alignItems: "flex-start", gap: 12, marginBottom: 4 }}
+      >
         <button className="icon-btn" onClick={onClose} title="Back to chat">
           <Icon name="chevronL" size={18} />
         </button>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <h2 style={{ margin: 0, fontSize: 19, display: 'flex', alignItems: 'center', gap: 8 }}>
+          <h2
+            style={{
+              margin: 0,
+              fontSize: 19,
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+            }}
+          >
             <Icon name="star" size={17} />
             {insight.title}
           </h2>
-          <div className="row" style={{ gap: 10, marginTop: 6, flexWrap: 'wrap' }}>
+          <div
+            className="row"
+            style={{ gap: 10, marginTop: 6, flexWrap: "wrap" }}
+          >
             {insight.datasource_name && (
               <span className="pill pill-blue">
                 <Icon name="database" size={11} /> {insight.datasource_name}
               </span>
             )}
-            <span style={{ fontSize: 12, color: 'var(--text-faint)' }}>
+            <span style={{ fontSize: 12, color: "var(--text-faint)" }}>
               Saved {new Date(insight.created_at).toLocaleString()}
             </span>
           </div>
         </div>
         <div className="toolbar" style={{ gap: 6 }}>
-          <button className="btn btn-subtle btn-sm" onClick={handleRerun} disabled={rerunning}>
-            <Icon name="refresh" size={13} /> {rerunning ? 'Running…' : 'Re-run'}
+          <button
+            className="btn btn-subtle btn-sm"
+            onClick={handleRerun}
+            disabled={rerunning}
+          >
+            <Icon name="refresh" size={13} />{" "}
+            {rerunning ? "Running…" : "Re-run"}
           </button>
-          <button className="btn btn-subtle btn-sm" onClick={handleDelete} disabled={deleting}>
+          <button
+            className="btn btn-subtle btn-sm"
+            onClick={handleDelete}
+            disabled={deleting}
+          >
             <Icon name="trash" size={13} /> Delete
           </button>
         </div>
@@ -161,8 +207,9 @@ export default function InsightViewer({ insightId, onClose, onDeleted }: Insight
 
       {snapshot_truncated && (
         <div className="pill pill-amber" style={{ marginBottom: 8 }}>
-          Showing a saved preview ({rows.length.toLocaleString()} of {row_count.toLocaleString()} rows).
-          Click Re-run for the full, live result.
+          Showing a saved preview ({rows.length.toLocaleString()} of{" "}
+          {row_count.toLocaleString()} rows). Click Re-run for the full, live
+          result.
         </div>
       )}
 
@@ -178,7 +225,7 @@ export default function InsightViewer({ insightId, onClose, onDeleted }: Insight
             <span className="pill" style={{ marginLeft: 8 }}>
               {row_count.toLocaleString()} rows
             </span>
-            <div className="toolbar" style={{ marginLeft: 'auto' }}>
+            <div className="toolbar" style={{ marginLeft: "auto" }}>
               <button
                 className="icon-btn"
                 title="Download CSV"
@@ -188,25 +235,36 @@ export default function InsightViewer({ insightId, onClose, onDeleted }: Insight
               </button>
             </div>
           </div>
-          <div className="insight-table" style={{ maxHeight: 380, overflowY: 'auto' }}>
+          <div
+            className="insight-table"
+            style={{ maxHeight: 380, overflowY: "auto" }}
+          >
             <table>
               <thead>
                 <tr>
-                  {columns.map((c, i) => <th key={i}>{c}</th>)}
+                  {columns.map((c, i) => (
+                    <th key={i}>{c}</th>
+                  ))}
                 </tr>
               </thead>
               <tbody>
                 {rows.slice(0, 200).map((row, i) => (
                   <tr key={i}>
                     {row.map((cell, j) => (
-                      <td key={j}>{cell == null ? '—' : String(cell)}</td>
+                      <td key={j}>{cell == null ? "—" : String(cell)}</td>
                     ))}
                   </tr>
                 ))}
               </tbody>
             </table>
             {rows.length > 200 && (
-              <div style={{ padding: '8px 12px', fontSize: 12, color: 'var(--text-faint)' }}>
+              <div
+                style={{
+                  padding: "8px 12px",
+                  fontSize: 12,
+                  color: "var(--text-faint)",
+                }}
+              >
                 Showing first 200 of {row_count.toLocaleString()} rows.
               </div>
             )}
@@ -219,8 +277,13 @@ export default function InsightViewer({ insightId, onClose, onDeleted }: Insight
 
       {/* Meta row */}
       <div className="insight-meta">
-        <span><Icon name="table" size={13} /> {row_count.toLocaleString()} rows</span>
-        <span><Icon name="chart" size={13} /> {insight.chart_type.replace(/_/g, ' ')}</span>
+        <span>
+          <Icon name="table" size={13} /> {row_count.toLocaleString()} rows
+        </span>
+        <span>
+          <Icon name="chart" size={13} />{" "}
+          {insight.chart_type.replace(/_/g, " ")}
+        </span>
       </div>
     </div>
   );

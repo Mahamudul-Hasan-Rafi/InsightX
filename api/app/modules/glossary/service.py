@@ -134,6 +134,13 @@ async def update_term(term_id: str, payload, tenant_id: str, db: AsyncSession) -
         raise ValueError(
             f"A glossary term for '{term.keyword}' already exists for this datasource."
         ) from exc
+    # updated_at is onupdate=func.now() (server-computed) — after an UPDATE,
+    # SQLAlchemy expires it rather than refreshing it in place, and reading
+    # an expired attribute from the plain sync _to_response_dict() below
+    # would try to lazy-load it outside any awaited context, raising
+    # MissingGreenlet. await db.refresh() reloads it safely here instead —
+    # same fix already applied to datasources/service.py::deactivate_datasource().
+    await db.refresh(term)
     return _to_response_dict(term, ds)
 
 

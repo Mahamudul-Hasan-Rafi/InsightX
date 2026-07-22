@@ -199,6 +199,19 @@ export const getNLQueryHistory = (datasourceId: string, limit = 20) =>
   `${baseURL}/api/v1/nl-query/${datasourceId}/history?limit=${limit}`;
 
 /**
+ * GET distinct, previously thumbs-up'd questions for a datasource/schema —
+ * for populating the chat empty-state "suggested prompt" cards with real,
+ * validated queries instead of hardcoded examples.
+ * Query params: schema_name (required), limit (1-20, default 4)
+ */
+export const getNLQuerySuggestions = (
+  datasourceId: string,
+  schemaName: string,
+  limit = 4,
+) =>
+  `${baseURL}/api/v1/nl-query/${datasourceId}/suggestions?schema_name=${encodeURIComponent(schemaName)}&limit=${limit}`;
+
+/**
  * POST record thumbs-up/thumbs-down on a query result.
  * Body: { is_correct: boolean }
  */
@@ -236,23 +249,20 @@ export const deleteConversation = (id: string) =>
   `${baseURL}/api/v1/chat/conversations/${id}`;
 
 // ---------------------------------------------------------------------------
-// Insights (M4) — "Save as Insight" from a chat result, and the saved list.
+// Insights (M4) — "Save as Insight" generates a whole-conversation PDF report.
 // ---------------------------------------------------------------------------
 
-/** GET list / POST create share the collection URL. */
+/** GET list / POST generate share the collection URL. */
 export const getInsights = (limit = 20, offset = 0) =>
   `${baseURL}/api/v1/insights/?limit=${limit}&offset=${offset}`;
+/** POST { conversation_id, title } — generates the report PDF (synchronous; can take a moment). */
 export const postInsight = `${baseURL}/api/v1/insights/`;
 
-/** GET one saved insight, including its result snapshot. */
+/** GET one saved insight — includes a fresh pre-signed PDF download URL. */
 export const getInsight = (id: string) => `${baseURL}/api/v1/insights/${id}`;
 
-/** DELETE a saved insight. */
+/** DELETE a saved insight (and its PDF). */
 export const deleteInsight = (id: string) => `${baseURL}/api/v1/insights/${id}`;
-
-/** POST re-execute the insight's saved SQL and refresh its result snapshot. */
-export const postInsightRerun = (id: string) =>
-  `${baseURL}/api/v1/insights/${id}/rerun`;
 
 // ---------------------------------------------------------------------------
 // Shared chat artifacts (M4) — the "Shared files" sidebar drawer.
@@ -274,6 +284,9 @@ export const deleteArtifact = (id: string) =>
 /** POST a client-rendered chart PNG (multipart/form-data) as a shared artifact. */
 export const postChartImageArtifact = () =>
   `${baseURL}/api/v1/artifacts/chart-image`;
+
+/** POST { title, columns, rows, message_id, conversation_id } — saves a result table as a CSV artifact. */
+export const postCsvArtifact = () => `${baseURL}/api/v1/artifacts/csv`;
 
 // ---------------------------------------------------------------------------
 // Glossary (M8) — shared vocabulary + composer "@" mentions.

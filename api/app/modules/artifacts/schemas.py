@@ -1,7 +1,7 @@
 """app/modules/artifacts/schemas.py — "Shared files" sidebar (MinIO-backed chat artifacts)."""
 from __future__ import annotations
-from typing import Optional
-from pydantic import BaseModel
+from typing import Any, Optional
+from pydantic import BaseModel, Field
 
 
 class ArtifactSummary(BaseModel):
@@ -25,3 +25,12 @@ class ArtifactListResponse(BaseModel):
 class ArtifactDownloadResponse(BaseModel):
     download_url:        str
     expires_in_seconds:  int
+
+
+class CsvArtifactCreate(BaseModel):
+    """POST /api/v1/artifacts/csv — explicit "save this table to Shared files" action."""
+    title:            str = Field(..., min_length=1, max_length=255)
+    columns:          list[str]
+    rows:             list[list[Any]]
+    message_id:       str
+    conversation_id:  Optional[str] = None

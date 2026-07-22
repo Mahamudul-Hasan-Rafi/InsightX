@@ -14,7 +14,6 @@ from sqlalchemy.orm import selectinload
 from app.db.models.chat import ChatMessage, Conversation
 from app.db.models.nl_query import NLQueryHistory
 from app.db.session import AsyncSessionLocal
-from app.modules.artifacts.service import create_artifacts_for_message
 from app.modules.glossary.service import fetch_terms_for_prompt, format_glossary_context, mark_applied
 from app.modules.nl_query.agent.graph import get_graph
 from app.modules.nl_query.service import _initial_state
@@ -354,47 +353,6 @@ async def run_message_pipeline(
             await db.flush()
             await db.commit()
 
-            # Best-effort artifact archiving — runs AFTER the chat answer is
-            # already committed (above) and uses its OWN independent session.
-            #
-            # WHY A SEPARATE SESSION:
-            # The main `db` session's current transaction closed cleanly with
-            # the commit above. But if we reuse the same session object below
-            # and any DB operation fails (permission error, transient connection
-            # issue, etc.), SQLAlchemy marks the session as needing rollback
-            # (PendingRollbackError). That error then propagates back into the
-            # generator body and is caught by the outer pipeline error handler,
-            # appearing as a "Chat pipeline error" even though the actual chat
-            # answer already succeeded. Using AsyncSessionLocal() here gives the
-            # artifact work its own session lifecycle; any failure stays
-            # completely isolated — the context manager cleans up on exception.
-            if not final.get("error_message"):
-                try:
-                    async with AsyncSessionLocal() as artifact_db:
-                        await create_artifacts_for_message(
-                            tenant_id=tenant_id,
-                            user_id=user_id,
-                            conversation_id=str(conv_uuid),
-                            message_id=str(assistant_msg.id),
-                            title=question,
-                            columns=final.get("columns") or [],
-                            rows=final.get("rows") or [],
-                            visualization=final.get("visualization"),
-                            db=artifact_db,
-                        )
-                        await artifact_db.commit()
-                except Exception:
-                    logger.exception(
-                        "Artifact archiving failed for message %s (non-fatal). "
-                        "If you see 'permission denied for table chat_artifacts', "
-                        "run: GRANT ALL PRIVILEGES ON TABLE chat_artifacts TO "
-                        "<your_db_user>; as a PostgreSQL superuser.",
-                        assistant_msg.id,
-                    )
-                    # No explicit rollback needed: the 'async with
-                    # AsyncSessionLocal()' context manager rolls back and closes
-                    # the artifact session automatically on any exception.
-
             # Best-effort: mark any attached glossary terms as "applied in
             # chat" (M8). Same isolated-session rationale as the artifact
             # archiving block above — a glossary write failure (e.g. a
@@ -424,3 +382,4 @@ async def run_message_pipeline(
             except Exception:
                 pass
             yield ("error", {"message": str(exc)})
+

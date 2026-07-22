@@ -31,9 +31,11 @@ import SqlBlock from "@/app/component/insight/SqlBlock";
 import VisualizationRenderer from "@/app/component/visualization/VisualizationRenderer";
 import InsightViewer from "@/app/component/insight/InsightViewer";
 import SaveInsightModal from "@/app/component/insight/SaveInsightModal";
+import DownloadOrSharePopup from "@/app/component/insight/DownloadOrSharePopup";
 import GlossaryMentionPicker from "@/app/component/glossary/GlossaryMentionPicker";
 import { get, post } from "@/lib/utils/fetch.utils";
 import { getSocket } from "@/lib/utils/socket.utils";
+import { toast } from "@/lib/utils/toast.utils";
 import { renderMarkdown } from "@/lib/utils/markdown.utils";
 import { renderVisualizationToPng } from "@/lib/utils/chart-image.utils";
 import {
@@ -46,6 +48,8 @@ import {
   getInsights,
   getArtifacts,
   postChartImageArtifact,
+  postCsvArtifact,
+  getNLQuerySuggestions,
 } from "@/config/url.config";
 import type {
   ConversationSummary,
@@ -65,6 +69,7 @@ import type {
 } from "@/lib/types/interface/features/chat.interface";
 import type { Visualization } from "@/lib/types/interface/features/visualization.interface";
 import type { GlossaryTerm } from "@/lib/types/interface/features/glossary.interface";
+import type { CsvArtifactPayload } from "@/lib/types/interface/features/artifact.interface";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -240,11 +245,7 @@ function SourceSelector({ onSelect }: SourceSelectorProps) {
           <Icon name="warning" size={22} />
         </div>
         <h3>Could not load data sources</h3>
-        <p>
-          {error instanceof Error
-            ? error.message
-            : "Failed to load datasources"}
-        </p>
+        <p>{error instanceof Error ? error.message : "Failed to load datasources"}</p>
       </div>
     );
   }
@@ -381,26 +382,83 @@ function SourceSelector({ onSelect }: SourceSelectorProps) {
 function QueryResultCard({
   result,
   onFeedback,
-  question,
   datasourceId,
-  schemaName,
-  conversationId,
 }: {
   result: NLQueryResponse;
   onFeedback: (queryId: string, isCorrect: boolean) => void;
-  /** The NL question that produced this result — used to pre-fill the Save-as-Insight title. */
-  question: string;
   datasourceId: string;
-  schemaName: string | null;
-  conversationId: string | null;
 }) {
   const [feedbackGiven, setFeedbackGiven] = useState<boolean | null>(null);
-  const [showSaveModal, setShowSaveModal] = useState(false);
+  const [showTablePopup, setShowTablePopup] = useState(false);
+  const [showChartPopup, setShowChartPopup] = useState(false);
+
+  const { trigger: triggerSaveCsv } = useSWRMutation(
+    postCsvArtifact(),
+    (url: string, { arg }: { arg: CsvArtifactPayload }) => post<unknown, CsvArtifactPayload>(url, arg),
+  );
+  const { trigger: triggerSaveChartImage } = useSWRMutation(
+    postChartImageArtifact(),
+    (url: string, { arg }: { arg: FormData }) => post<unknown, FormData>(url, arg),
+  );
 
   const handleFeedback = (isCorrect: boolean) => {
     setFeedbackGiven(isCorrect);
     onFeedback(result.query_id, isCorrect);
   };
+
+  async function handleSaveTableToShared() {
+    try {
+      await triggerSaveCsv({
+        title: result.question || result.narrative.slice(0, 60) || "Query result",
+        columns: result.columns,
+        rows: result.rows,
+        message_id: result.query_id,
+      });
+      mutate(getArtifacts(50, 0));
+      toast.success("Saved to Shared files.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to save to Shared files");
+    }
+  }
+
+  async function handleSaveChartToShared() {
+    if (!result.visualization) return;
+    try {
+      const blob = await renderVisualizationToPng(result.visualization);
+      if (!blob) {
+        toast.error("Could not render this chart as an image.");
+        return;
+      }
+      const form = new FormData();
+      form.append("file", blob, "chart.png");
+      form.append("title", result.visualization.title || "Chart");
+      form.append("message_id", result.query_id);
+      await triggerSaveChartImage(form);
+      mutate(getArtifacts(50, 0));
+      toast.success("Saved to Shared files.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to save to Shared files");
+    }
+  }
+
+  async function handleDownloadChart() {
+    if (!result.visualization) return;
+    try {
+      const blob = await renderVisualizationToPng(result.visualization);
+      if (!blob) {
+        toast.error("Could not render this chart as an image.");
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${(result.visualization.title || "chart").replace(/[^a-z0-9]+/gi, "_")}.png`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to render chart image");
+    }
+  }
 
   // The visualization's own data_table component already renders a nicer
   // (paginated, format-aware) table than the raw grid below — showing both
@@ -416,9 +474,33 @@ function QueryResultCard({
         {renderMarkdown(result.narrative)}
       </div>
 
-      {/* Visualization — VisualizationRenderer supplies its own card shell (VizCard) */}
+      {/* Visualization — VisualizationRenderer supplies its own card shell
+          (VizCard). The download button below is an external overlay
+          rather than something added inside VisualizationRenderer itself,
+          so this works without needing to modify that component. */}
       {result.visualization && (
-        <VisualizationRenderer {...result.visualization} />
+        <div style={{ position: "relative" }}>
+          <button
+            className="icon-btn"
+            title="Download or share this chart"
+            onClick={() => setShowChartPopup((s) => !s)}
+            style={{
+              position: "absolute", top: 10, right: 10, zIndex: 5,
+              background: "var(--surface)", border: "1px solid var(--border-soft)",
+            }}
+          >
+            <Icon name="download" size={14} />
+          </button>
+          {showChartPopup && (
+            <DownloadOrSharePopup
+              downloadLabel="Download image"
+              onDownload={handleDownloadChart}
+              onSaveToShared={handleSaveChartToShared}
+              onClose={() => setShowChartPopup(false)}
+            />
+          )}
+          <VisualizationRenderer {...result.visualization} />
+        </div>
       )}
 
       {/* Result table */}
@@ -430,14 +512,22 @@ function QueryResultCard({
             <span className="pill" style={{ marginLeft: 8 }}>
               {result.row_count.toLocaleString()} rows
             </span>
-            <div className="toolbar" style={{ marginLeft: "auto" }}>
+            <div className="toolbar" style={{ marginLeft: "auto", position: "relative" }}>
               <button
                 className="icon-btn"
-                title="Download CSV"
-                onClick={() => downloadCSV(result)}
+                title="Download or share this table"
+                onClick={() => setShowTablePopup((s) => !s)}
               >
                 <Icon name="download" size={15} />
               </button>
+              {showTablePopup && (
+                <DownloadOrSharePopup
+                  downloadLabel="Download CSV"
+                  onDownload={() => downloadCSV(result)}
+                  onSaveToShared={handleSaveTableToShared}
+                  onClose={() => setShowTablePopup(false)}
+                />
+              )}
             </div>
           </div>
           <div
@@ -488,16 +578,6 @@ function QueryResultCard({
         <span>
           <Icon name="clock" /> {(result.exec_ms / 1000).toFixed(2)}s
         </span>
-        {/* "Save as Insight" (US 111863) — only meaningful once a query has
-            actually run; datasourceId is guaranteed non-empty by the time a
-            result exists, since a conversation can't be created without one. */}
-        <button
-          className="btn btn-subtle btn-sm"
-          onClick={() => setShowSaveModal(true)}
-          title="Save this result as a named insight"
-        >
-          <Icon name="star" size={13} /> Save as Insight
-        </button>
         {result.model_used && (
           <span style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>
             {result.model_used}
@@ -543,29 +623,6 @@ function QueryResultCard({
           </span>
         )}
       </div>
-
-      {showSaveModal && (
-        <SaveInsightModal
-          defaultTitle={
-            question || result.narrative.slice(0, 80) || "Untitled insight"
-          }
-          nlQuery={question}
-          sql={result.sql}
-          datasourceId={datasourceId}
-          schemaName={schemaName}
-          chartType={result.visualization?.vizType ?? "data_table"}
-          resultSchema={{
-            columns: result.columns,
-            rows: result.rows,
-            row_count: result.row_count,
-            visualization: result.visualization ?? null,
-          }}
-          sourceConversationId={conversationId}
-          sourceMessageId={result.query_id}
-          onClose={() => setShowSaveModal(false)}
-          onSaved={() => mutate(getInsights(10, 0))}
-        />
-      )}
     </div>
   );
 }
@@ -736,10 +793,11 @@ function InsightChat() {
   // M8 — glossary terms attached to the NEXT message via the composer's "@"
   // picker. Cleared once the message is actually sent (see send() below) —
   // each message carries only the terms explicitly attached to it.
-  const [attachedGlossaryTerms, setAttachedGlossaryTerms] = useState<
-    GlossaryTerm[]
-  >([]);
+  const [attachedGlossaryTerms, setAttachedGlossaryTerms] = useState<GlossaryTerm[]>([]);
   const [showGlossaryPicker, setShowGlossaryPicker] = useState(false);
+  // "Save as Insight" is now conversation-level (generates a whole-chat PDF
+  // report), not per-turn — see component/insight/SaveInsightModal.tsx.
+  const [showSaveInsightModal, setShowSaveInsightModal] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
   // The backend always yields "done" after the graph finishes — even when it
@@ -753,24 +811,22 @@ function InsightChat() {
   // (web/app/component/Sidebar.tsx) — it subscribes to the same SWR key.
   const mutateConversations = useCallback(() => mutate(getConversations), []);
 
+  // Real, previously thumbs-up'd questions for the empty-state suggestion
+  // cards below, scoped to the current datasource+schema — the key is
+  // `null` (no fetch) until a datasource is picked, and SWR automatically
+  // re-fetches whenever `datasource`/`schema` change (same pattern as
+  // GlossaryMentionPicker's datasource-scoped fetch).
+  const { data: suggestionsData } = useSWR<{ items: { id: string; question: string }[] }>(
+    datasource ? getNLQuerySuggestions(datasource.id, schema) : null,
+    get,
+  );
+
   const { trigger: triggerCreateConversation } = useSWRMutation(
     postConversation,
     (url: string, { arg }: { arg: CreateConversationPayload }) =>
       post<ConversationSummary, CreateConversationPayload>(url, arg),
   );
 
-  // Imperative triggers (useSWRMutation) over the common fetcher — each is
-  // an on-demand load/action driven by an event or effect (source pick,
-  // URL navigation, socket reconnect), not a "render this resource"
-  // declarative read, so a trigger fits better here than useSWR directly.
-  // Keyed on a constant string (not the target URL) wherever the target
-  // varies per call — same convention as web/app/datasource/page.tsx's
-  // triggerRetest/triggerDeactivate.
-  const { trigger: triggerUploadChartImage } = useSWRMutation(
-    postChartImageArtifact(),
-    (url: string, { arg }: { arg: FormData }) =>
-      post<unknown, FormData>(url, arg),
-  );
   const { trigger: triggerIndexSchema } = useSWRMutation(
     "index-schema",
     (_key: string, { arg }: { arg: { dsId: string; schemaName: string } }) =>
@@ -787,45 +843,8 @@ function InsightChat() {
   );
   const { trigger: triggerFeedback } = useSWRMutation(
     "nl-query-feedback",
-    (
-      _key: string,
-      { arg }: { arg: { dsId: string; queryId: string; isCorrect: boolean } },
-    ) =>
-      post(postNLQueryFeedback(arg.dsId, arg.queryId), {
-        is_correct: arg.isCorrect,
-      }),
-  );
-
-  // Renders this turn's chart client-side with vega-lite and archives the
-  // resulting PNG as a 'chart_image' Shared-files artifact (see
-  // web/lib/utils/chart-image.utils.ts and api/app/modules/artifacts/
-  // router.py's POST /chart-image). Fire-and-forget and best-effort — a
-  // render/upload failure here must never surface as a chat-turn error.
-  const archiveChartImage = useCallback(
-    async (
-      visualization: Visualization,
-      convId: string | null,
-      messageId: string,
-      title: string,
-    ) => {
-      try {
-        const blob = await renderVisualizationToPng(visualization);
-        if (!blob) return; // vizType has no chart-image mapping, or render failed
-        const form = new FormData();
-        form.append("file", blob, "chart.png");
-        form.append("title", title || visualization.title || "Chart");
-        if (convId) form.append("conversation_id", convId);
-        form.append("message_id", messageId);
-        await triggerUploadChartImage(form);
-        mutate(getArtifacts(50, 0));
-      } catch (err) {
-        console.warn(
-          "[InsightX] Failed to archive chart image (non-fatal):",
-          err,
-        );
-      }
-    },
-    [triggerUploadChartImage],
+    (_key: string, { arg }: { arg: { dsId: string; queryId: string; isCorrect: boolean } }) =>
+      post(postNLQueryFeedback(arg.dsId, arg.queryId), { is_correct: arg.isCorrect }),
   );
 
   // Scroll to bottom whenever messages or the in-flight turn changes.
@@ -911,23 +930,6 @@ function InsightChat() {
         setStreamingNarrative("");
         setIsStreaming(false);
         mutateConversations();
-        // The backend archives this turn's CSV/chart-spec artifacts
-        // (best-effort, see api/app/modules/artifacts/service.py) right
-        // before it commits and emits "done" — revalidate so the Shared
-        // files drawer reflects them without needing to be closed/reopened.
-        mutate(getArtifacts(50, 0));
-        // The chart *image* isn't rendered by the backend at all — render it
-        // here (vega-lite) from the same visualization payload the UI just
-        // displayed, and archive it too. archiveChartImage revalidates the
-        // artifacts list again once its upload lands.
-        if (pendingTurn?.visualization) {
-          archiveChartImage(
-            pendingTurn.visualization,
-            conversationId,
-            e.message_id,
-            pendingTurn.question ?? pendingTurn.visualization.title,
-          );
-        }
       },
     },
   );
@@ -966,38 +968,29 @@ function InsightChat() {
         console.error("[InsightX] Failed to create conversation:", e);
       }
     },
-    [
-      triggerIndexSchema,
-      triggerCreateConversation,
-      mutateConversations,
-      router,
-    ],
+    [triggerIndexSchema, triggerCreateConversation, mutateConversations, router],
   );
 
   // ── Resume a past conversation (selected via the Sidebar's ?chat= link) ────
 
-  const loadConversation = useCallback(
-    async (id: string) => {
-      setPendingTurn(null);
-      try {
-        const [detail, dsList] = await Promise.all([
-          triggerLoadConversation({ id }),
-          triggerLoadDatasources(),
-        ]);
-        if (!detail || !dsList) return;
+  const loadConversation = useCallback(async (id: string) => {
+    setPendingTurn(null);
+    try {
+      const [detail, dsList] = await Promise.all([
+        triggerLoadConversation({ id }),
+        triggerLoadDatasources(),
+      ]);
+      if (!detail || !dsList) return;
 
-        const ds =
-          dsList.data.find((d) => d.id === detail.datasource_id) ?? null;
-        setDatasource(ds);
-        setSchema(detail.schema_name);
-        setConversationId(detail.id);
-        setMessages(detail.messages.map(chatMessageToLocal));
-      } catch (e) {
-        console.error("[InsightX] Failed to load conversation:", e);
-      }
-    },
-    [triggerLoadConversation, triggerLoadDatasources],
-  );
+      const ds = dsList.data.find((d) => d.id === detail.datasource_id) ?? null;
+      setDatasource(ds);
+      setSchema(detail.schema_name);
+      setConversationId(detail.id);
+      setMessages(detail.messages.map(chatMessageToLocal));
+    } catch (e) {
+      console.error("[InsightX] Failed to load conversation:", e);
+    }
+  }, [triggerLoadConversation, triggerLoadDatasources]);
 
   // ── Reconnect reconciliation ─────────────────────────────────────────────────
   // The socket is a notification hint, not the source of truth — the pipeline
@@ -1223,6 +1216,14 @@ function InsightChat() {
     ) : (
       (() => {
         const empty = messages.length === 0 && !pendingTurn;
+        const suggestions = suggestionsData?.items.length
+          ? suggestionsData.items.map((s) => ({ icon: "history", text: s.question }))
+          : [
+              { icon: "chart", text: "Show total deposits by branch this month" },
+              { icon: "table", text: "List top 10 customers by loan balance" },
+              { icon: "coins", text: "What are the NPL ratios by sector this quarter?" },
+              { icon: "trend", text: "Show me monthly transaction volume for the last 6 months" },
+            ];
         return (
           <div className="insight-page">
             <div className="chat-scroll" ref={scrollRef}>
@@ -1258,24 +1259,7 @@ function InsightChat() {
                     SQL, runs it, and explains the result.
                   </p>
                   <div className="suggest-grid">
-                    {[
-                      {
-                        icon: "chart",
-                        text: "Show total deposits by branch this month",
-                      },
-                      {
-                        icon: "table",
-                        text: "List top 10 customers by loan balance",
-                      },
-                      {
-                        icon: "coins",
-                        text: "What are the NPL ratios by sector this quarter?",
-                      },
-                      {
-                        icon: "trend",
-                        text: "Show me monthly transaction volume for the last 6 months",
-                      },
-                    ].map((s, i) => (
+                    {suggestions.map((s, i) => (
                       <button
                         className="suggest-card"
                         key={i}
@@ -1320,15 +1304,7 @@ function InsightChat() {
                           <QueryResultCard
                             result={m.queryResult}
                             onFeedback={handleFeedback}
-                            question={
-                              m.queryResult.question ||
-                              (messages[i - 1]?.role === "user"
-                                ? messages[i - 1].text
-                                : "")
-                            }
                             datasourceId={datasource?.id ?? ""}
-                            schemaName={schema || null}
-                            conversationId={conversationId}
                           />
                         ) : (
                           <div className="insight-narrative fade-up">
@@ -1397,11 +1373,7 @@ function InsightChat() {
                       <span
                         key={term.id}
                         className="pill pill-blue"
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 5,
-                        }}
+                        style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
                       >
                         <Icon name="at" size={10} />
                         {term.keyword}
@@ -1455,6 +1427,18 @@ function InsightChat() {
                       >
                         <Icon name="at" size={16} />
                       </button>
+                      {/* Generates a whole-conversation PDF report — see
+                          component/insight/SaveInsightModal.tsx. Disabled
+                          until there's at least one completed turn to
+                          report on. */}
+                      <button
+                        className="btn btn-subtle btn-sm"
+                        onClick={() => setShowSaveInsightModal(true)}
+                        title="Generate a report for this whole conversation"
+                        disabled={messages.length === 0 || !!pendingTurn}
+                      >
+                        <Icon name="star" size={13} /> Save as Insight
+                      </button>
                       {/* Functional source chip */}
                       <button
                         className="source-chip"
@@ -1481,6 +1465,14 @@ function InsightChat() {
                 </p>
               </div>
             </div>
+            {showSaveInsightModal && conversationId && (
+              <SaveInsightModal
+                conversationId={conversationId}
+                defaultTitle={`${datasource.name} — ${new Date().toLocaleDateString()}`}
+                onClose={() => setShowSaveInsightModal(false)}
+                onSaved={() => mutate(getInsights(10, 0))}
+              />
+            )}
           </div>
         );
       })()

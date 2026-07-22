@@ -43,6 +43,7 @@ from app.modules.nl_query import context_builder
 from app.modules.nl_query.agent.graph import get_graph
 from app.modules.nl_query.executor import execute_sql
 from app.modules.nl_query.sql_validator import find_unauthorized_tables, qualify_oracle_tables, validate_sql
+from app.modules.nl_query.visualization_builder import build_visualization
 
 logger = logging.getLogger(__name__)
 
@@ -377,33 +378,49 @@ async def execute_confirmed_sql(
 
     exec_result = await execute_sql(config=config, sql=exec_sql)
 
+    # Loaded once up front (rather than only in the history-update block
+    # below) so its `question` can inform both the narrative and the
+    # visualization tie-break — this path runs outside the LangGraph, so
+    # unlike run_query() it has no `question` in scope otherwise.
+    hist = None
+    if query_id:
+        try:
+            hist = await db.get(NLQueryHistory, uuid.UUID(query_id))
+            if hist and hist.tenant_id != tenant_id:
+                hist = None
+        except Exception as exc:
+            logger.warning("Could not load history %s: %s", query_id, exc)
+    question = hist.question if hist else ""
+
     narrative = await _generate_narrative(
-        question="",
+        question=question,
         sql=exec_sql,
         columns=exec_result["columns"],
         rows=exec_result["rows"],
         row_count=exec_result["row_count"],
     )
+    visualization = await build_visualization(
+        question=question,
+        columns=exec_result["columns"],
+        rows=exec_result["rows"],
+        row_count=exec_result["row_count"],
+    )
 
-    if query_id:
-        try:
-            hist = await db.get(NLQueryHistory, uuid.UUID(query_id))
-            if hist and hist.tenant_id == tenant_id:
-                hist.executed_sql = exec_sql
-                hist.row_count    = exec_result["row_count"]
-                hist.exec_ms      = exec_result["exec_ms"]
-                await db.flush()
-        except Exception as exc:
-            logger.warning("Could not update history %s: %s", query_id, exc)
+    if hist:
+        hist.executed_sql = exec_sql
+        hist.row_count    = exec_result["row_count"]
+        hist.exec_ms      = exec_result["exec_ms"]
+        await db.flush()
 
     return {
-        "query_id":  query_id,
-        "sql":       exec_sql,
-        "columns":   exec_result["columns"],
-        "rows":      exec_result["rows"],
-        "row_count": exec_result["row_count"],
-        "exec_ms":   exec_result["exec_ms"],
-        "narrative": narrative,
+        "query_id":      query_id,
+        "sql":           exec_sql,
+        "columns":       exec_result["columns"],
+        "rows":          exec_result["rows"],
+        "row_count":     exec_result["row_count"],
+        "exec_ms":       exec_result["exec_ms"],
+        "narrative":     narrative,
+        "visualization": visualization,
     }
 
 
@@ -447,6 +464,70 @@ async def get_query_history(
         .limit(limit)
     )
     return [_history_to_dict(r) for r in result.scalars().all()]
+
+
+async def get_suggested_questions(
+    datasource_id: str,
+    schema_name:   str,
+    tenant_id:     str,
+    limit:         int,
+    db:            AsyncSession,
+) -> list[dict[str, Any]]:
+    """
+    Distinct, previously-successful questions for the chat empty-state
+    "suggested prompt" cards — replaces a set of hardcoded example strings
+    with real questions someone actually asked and explicitly thumbs-up'd
+    (NLQueryHistory.is_correct is NULL until a user rates a result; it is
+    NEVER set true automatically, so this is a genuine "confirmed useful"
+    signal, not just "ran without error").
+
+    Tenant-wide (not user-scoped), matching get_query_history()'s existing
+    scoping — the point of surfacing past-successful queries is to help
+    ANY user starting a fresh chat on this datasource, including one who's
+    never queried it before, benefit from what colleagues already validated.
+
+    Deduplicated case-insensitively via ROW_NUMBER()... PARTITION BY, kept
+    query-side rather than in Python: NLQueryHistory has no UNIQUE
+    constraint on (datasource_id, tenant_id, question), so the same
+    question can appear dozens of times — without dedup this would just
+    return N copies of whatever was asked most repeatedly, not N distinct
+    useful prompts.
+    """
+    from sqlalchemy import desc, func
+    from sqlalchemy import select as sa_select
+
+    row_number = func.row_number().over(
+        partition_by=func.lower(NLQueryHistory.question),
+        order_by=desc(NLQueryHistory.created_at),
+    ).label("rn")
+
+    ranked = (
+        sa_select(
+            NLQueryHistory.id,
+            NLQueryHistory.question,
+            NLQueryHistory.created_at,
+            row_number,
+        )
+        .where(
+            NLQueryHistory.datasource_id == uuid.UUID(datasource_id),
+            NLQueryHistory.tenant_id     == tenant_id,
+            NLQueryHistory.schema_name   == schema_name,
+            NLQueryHistory.is_correct.is_(True),
+            NLQueryHistory.generated_sql.is_not(None),
+            NLQueryHistory.error_message.is_(None),
+        )
+        .subquery()
+    )
+    result = await db.execute(
+        sa_select(ranked.c.id, ranked.c.question, ranked.c.created_at)
+        .where(ranked.c.rn == 1)
+        .order_by(desc(ranked.c.created_at))
+        .limit(limit)
+    )
+    return [
+        {"id": str(r.id), "question": r.question}
+        for r in result.all()
+    ]
 
 
 # ─────────────────────────────────────────────────────────────────────────────

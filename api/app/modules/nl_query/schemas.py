@@ -139,6 +139,7 @@ class ExecuteSQLResponse(BaseModel):
     row_count: int
     exec_ms:   int
     narrative: str
+    visualization: Optional[dict] = None   # envelope per VISUALIZATION_SPEC.md
 
 
 class IndexSchemaResponse(BaseModel):
@@ -168,6 +169,15 @@ class HistoryItem(BaseModel):
 class HistoryResponse(BaseModel):
     items: List[HistoryItem]
     count: int
+
+
+class SuggestedQuestion(BaseModel):
+    id:       str
+    question: str
+
+
+class SuggestedQuestionsResponse(BaseModel):
+    items: List[SuggestedQuestion]
 
 
 class OllamaHealthResponse(BaseModel):

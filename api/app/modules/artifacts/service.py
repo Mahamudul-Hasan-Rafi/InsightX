@@ -2,35 +2,31 @@
 app/modules/artifacts/service.py
 
 Backs the "Shared files" sidebar drawer — a per-user index of every
-downloadable thing a chat turn has produced (CSV exports of query results,
-the JSON chart spec behind any visualization, and a client-rendered PNG of
-the chart), stored in MinIO and indexed in the `chat_artifacts` table
+downloadable thing a chat turn has produced (CSV exports of a result table,
+the JSON chart spec behind a visualization, and client-rendered PNGs of
+charts), stored in MinIO and indexed in the `chat_artifacts` table
 (app/db/models/artifact.py).
 
-Two artifacts are created AUTOMATICALLY, best-effort, at the end of every
-successful chat turn — see app/modules/chat/service.py's
-`run_message_pipeline()`, which calls `create_artifacts_for_message()`
-below after it commits the assistant's ChatMessage:
-  - a CSV export of the result rows, if the query returned any rows
-  - a JSON snapshot of the chart spec, if the turn produced a visualization
+Every artifact here is EXPLICIT and user-initiated — pressing the small
+download button on a table or chart and choosing "Save to Shared files"
+(see web/app/insight/page.tsx's DownloadOrSharePopup). Nothing is archived
+automatically anymore: an earlier version of this module auto-saved a CSV
++ chart-spec after every successful chat turn, which was removed on
+request (every save is now a deliberate action, not a background side
+effect the user didn't ask for).
 
-A third type, 'chart_image', is created on a SEPARATE, explicit path — the
-frontend renders the chart to a PNG client-side (there's no server-side
-rendering pipeline for this) and uploads it directly via
-`POST /api/v1/artifacts/chart-image` — see `save_chart_image_artifact()`
-below and app/modules/artifacts/router.py.
+  - save_csv_artifact()         — 'csv',        POST /api/v1/artifacts/csv
+  - save_chart_image_artifact() — 'chart_image', POST /api/v1/artifacts/chart-image
 
-Nothing here ever blocks or fails a chat turn — artifact creation runs
-AFTER the chat message is already committed, and any failure (MinIO down,
-etc.) is logged and swallowed rather than surfaced to the user, since the
-chat answer itself already succeeded independently of whether its artifact
-got archived.
+Unlike the old best-effort auto-archiving, failures here ARE surfaced to
+the caller (as an HTTP error) rather than logged and swallowed — these are
+direct actions the user is actively waiting on, not a side effect of an
+already-successful chat turn.
 """
 from __future__ import annotations
 
 import csv
 import io
-import json
 import logging
 import uuid
 from typing import Any, Optional
@@ -106,84 +102,37 @@ async def _save_artifact(
     return _to_summary_dict(row)
 
 
-async def create_artifacts_for_message(
+async def save_csv_artifact(
     *,
     tenant_id:       str,
     user_id:         str,
-    conversation_id: str,
+    conversation_id: Optional[str],
     message_id:      str,
     title:           str,
-    columns:         Optional[list[str]],
-    rows:            Optional[list[list[Any]]],
-    visualization:   Optional[dict],
+    columns:         list[str],
+    rows:            list[list[Any]],
     db:              AsyncSession,
-) -> None:
+) -> dict:
     """
-    Best-effort: creates a CSV artifact (if there are rows) and a chart-spec
-    artifact (if there's a visualization) for one finished chat turn. Called
-    from app/modules/chat/service.py's run_message_pipeline() AFTER the
-    assistant ChatMessage is already committed — any failure here is logged
-    and swallowed, never raised, so a MinIO outage cannot break chat itself.
-
-    Each artifact type is saved in its own try/except with an explicit
-    rollback on failure. This is important because both saves share the same
-    SQLAlchemy session (passed in from the caller): if the CSV INSERT fails
-    (e.g. 'permission denied for table chat_artifacts'), SQLAlchemy marks the
-    session as PendingRollbackError. Without a rollback between the two saves,
-    the chart-spec attempt immediately fails with that secondary error rather
-    than the real one, and the exception propagates in a confusing way. An
-    explicit rollback resets the session state so each artifact gets a clean
-    attempt.
+    Explicit, user-initiated CSV save — called from
+    POST /api/v1/artifacts/csv when someone presses the download button on
+    a result table and chooses "Save to Shared files" rather than a plain
+    local download. A failure here IS surfaced to the caller as an HTTP
+    error, unlike the old best-effort auto-archiving this replaced.
     """
     safe_title = (title or "Query result").strip()[:200] or "Query result"
-
-    if columns and rows:
-        try:
-            csv_bytes = _rows_to_csv_bytes(columns, rows)
-            await _save_artifact(
-                tenant_id=tenant_id, user_id=user_id,
-                conversation_id=conversation_id, message_id=message_id,
-                artifact_type="csv",
-                title=safe_title,
-                filename=f"{_slugify(safe_title)}.csv",
-                data=csv_bytes,
-                mime_type="text/csv",
-                ext="csv",
-                db=db,
-            )
-        except Exception:
-            logger.exception(
-                "Failed to archive CSV artifact for message %s (non-fatal).", message_id,
-            )
-            # Rollback so the session is clean for the chart-spec attempt below.
-            try:
-                await db.rollback()
-            except Exception:
-                pass
-
-    if visualization:
-        try:
-            viz_bytes = json.dumps(visualization, default=str, indent=2).encode("utf-8")
-            viz_title = visualization.get("title") or safe_title
-            await _save_artifact(
-                tenant_id=tenant_id, user_id=user_id,
-                conversation_id=conversation_id, message_id=message_id,
-                artifact_type="chart_spec",
-                title=viz_title,
-                filename=f"{_slugify(viz_title)}.json",
-                data=viz_bytes,
-                mime_type="application/json",
-                ext="json",
-                db=db,
-            )
-        except Exception:
-            logger.exception(
-                "Failed to archive chart-spec artifact for message %s (non-fatal).", message_id,
-            )
-            try:
-                await db.rollback()
-            except Exception:
-                pass
+    csv_bytes = _rows_to_csv_bytes(columns, rows)
+    return await _save_artifact(
+        tenant_id=tenant_id, user_id=user_id,
+        conversation_id=conversation_id, message_id=message_id,
+        artifact_type="csv",
+        title=safe_title,
+        filename=f"{_slugify(safe_title)}.csv",
+        data=csv_bytes,
+        mime_type="text/csv",
+        ext="csv",
+        db=db,
+    )
 
 
 async def save_chart_image_artifact(

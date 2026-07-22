@@ -22,6 +22,7 @@ from app.modules.artifacts.schemas import (
     ArtifactDownloadResponse,
     ArtifactListResponse,
     ArtifactSummary,
+    CsvArtifactCreate,
 )
 
 CurrentUser = Annotated[dict, Depends(get_current_user)]
@@ -122,16 +123,13 @@ async def upload_chart_image(
     conversation_id: Optional[str] = Form(None),
 ) -> ArtifactSummary:
     """
-    Called from web/app/insight/page.tsx's archiveChartImage() right after a
-    chat turn's chart renders — the browser rasterizes the chart to a PNG
-    (there's no server-side chart-rendering pipeline here) and posts the
-    bytes directly. Unlike the automatic CSV/chart-spec archiving in
-    create_artifacts_for_message(), a failure here IS surfaced to the caller
-    as an HTTP error — this is a direct upload the frontend awaits and can
-    retry or report, not a fire-and-forget side effect of an already-
-    successful chat turn (the frontend's own comment confirms it treats this
-    as best-effort and swallows errors client-side, but the API contract
-    itself stays honest about success/failure either way).
+    Called from web/app/insight/page.tsx's DownloadOrSharePopup right after
+    a chat turn's chart renders and the user chooses "Save to Shared
+    files" — the browser rasterizes the chart to a PNG (there's no
+    server-side chart-rendering pipeline here) and posts the bytes
+    directly. A failure here IS surfaced to the caller as an HTTP error —
+    this is a direct action the user is actively waiting on, not a
+    fire-and-forget side effect.
     """
     if file.content_type not in ("image/png", "image/jpeg", "image/webp"):
         raise HTTPException(
@@ -166,4 +164,46 @@ async def upload_chart_image(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to store chart image: {exc}",
+        )
+
+
+@router.post(
+    "/csv",
+    response_model=ArtifactSummary,
+    status_code=status.HTTP_201_CREATED,
+    summary="Save a result table to Shared files as a CSV",
+)
+async def upload_csv(
+    payload:      CsvArtifactCreate,
+    current_user: CurrentUser,
+    db:           DB,
+) -> ArtifactSummary:
+    """
+    Called when someone presses the download button on a result table and
+    chooses "Save to Shared files" instead of a plain local download (see
+    web/app/insight/page.tsx's DownloadOrSharePopup). The frontend sends
+    the raw columns/rows it already has on screen; the backend builds the
+    CSV bytes (reusing the same _rows_to_csv_bytes() the old auto-archiving
+    path used) rather than the browser building and uploading a file.
+    """
+    if not payload.columns or not payload.rows:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="No data to save.")
+    try:
+        result = await service.save_csv_artifact(
+            tenant_id=current_user["tenant_id"],
+            user_id=current_user["id"],
+            conversation_id=payload.conversation_id,
+            message_id=payload.message_id,
+            title=payload.title,
+            columns=payload.columns,
+            rows=payload.rows,
+            db=db,
+        )
+        await db.commit()
+        return ArtifactSummary(**result)
+    except Exception as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to save CSV: {exc}",
         )

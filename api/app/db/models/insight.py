@@ -1,28 +1,24 @@
 """
 app/db/models/insight.py
 
-M4 — Create Insight / US 111863: Insight Data Model, Persistence & Save
-from Chat Query.
+M4 — Create Insight. REDESIGNED: an Insight is now a whole-conversation PDF
+REPORT, not a single-query snapshot. Pressing "Save as Insight" hands the
+entire chat history to the narrative LLM (the same one used for per-turn
+narratives — see app/core/report_generator.py) to write a longer-form
+summary of everything discussed, which is then assembled into a PDF via
+reportlab and stored in MinIO. This model is the metadata row pointing at
+that PDF — the actual report content lives in the object, not this table.
 
-An Insight is a named, persisted snapshot of one successful chat query: the
-question that was asked, the SQL that answered it, which datasource/schema
-it ran against, how to chart it, and a snapshot of the result so it can be
-viewed again immediately without waiting on a re-run (see
-app/modules/insights/service.py's `get_insight` for how `result_schema` is
-used, and `POST /api/v1/insights/{id}/rerun` for how a fresh copy is fetched
-on demand).
+Previously this table stored a per-query snapshot (nl_query, sql,
+chart_type, result_schema). That data model is gone — see
+database/migrations/011_insights_become_reports.sql for the transition.
 """
 import uuid
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import (
-    Index,
-    String,
-    Text,
-    Uuid,
-)
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy import BigInteger, ForeignKey, Index, String, Text
+from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
@@ -33,50 +29,39 @@ class Insight(Base):
     __tablename__ = "insights"
 
     __table_args__ = (
-        # Every list/browse query is scoped to one tenant, usually further
-        # filtered to "my insights" — mirrors the indexing pattern used by
-        # chat_conversations (idx_conv_tenant_user) and nl_query_history
-        # (idx_nlq_user) elsewhere in this schema.
         Index("idx_insights_tenant_user", "tenant_id", "user_id", "created_at"),
-        Index("idx_insights_datasource",  "datasource_id", "tenant_id"),
+        Index("idx_insights_conversation", "conversation_id"),
     )
 
-    id:        Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id:        Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[str]       = mapped_column(String(100), nullable=False)
     user_id:   Mapped[str]       = mapped_column(String(100), nullable=False,
-                                                  comment="Owner — the user who clicked 'Save as Insight'.")
+                                                  comment="Owner — reports are listed and fetched per-user (see app/modules/insights/service.py).")
 
-    title:     Mapped[str]       = mapped_column(String(255), nullable=False)
-    nl_query:  Mapped[str]       = mapped_column(Text, nullable=False,
-                                                  comment="The original natural-language question.")
-    sql:       Mapped[str]       = mapped_column(Text, nullable=False,
-                                                  comment="The generated (and possibly user-edited) SQL that was executed.")
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
 
+    # The conversation this report summarises. Nullable + ON DELETE SET NULL
+    # (not CASCADE, not NOT NULL) even though the API always requires it at
+    # creation time — matches ChatArtifact.conversation_id's reasoning: a
+    # finished report is a self-contained PDF that shouldn't vanish just
+    # because its source conversation was later deleted; it just loses the
+    # "jump back to this chat" link.
+    conversation_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("chat_conversations.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    # Bare UUID (no FK), same as the old design — lets
+    # app/modules/insights/service.py reuse the exact
+    # get_allowed_datasources() ABAC check chat/insights already applied,
+    # and lets the list/detail views show a datasource badge without an
+    # extra join through chat_conversations every time.
     datasource_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
-    schema_name:   Mapped[Optional[str]] = mapped_column(String(255), nullable=True,
-                                                  comment="Needed to re-run the SQL later via the same executor path chat uses.")
 
-    chart_type: Mapped[str] = mapped_column(String(50), nullable=False, default="data_table",
-                                             comment="A visualization.interface.ts VizType, e.g. 'bar_chart', 'kpi_card', 'data_table'.")
-
-    # A point-in-time snapshot so the insight can be opened and viewed
-    # instantly, without re-running the SQL first. Shape:
-    #   {
-    #     "columns": [...], "rows": [...], "row_count": int,
-    #     "visualization": {...} | null   # the full Visualization envelope, if any
-    #   }
-    # "rows" is capped (see app/modules/insights/service.py's
-    # MAX_SNAPSHOT_ROWS) — this is a preview snapshot, not a data warehouse;
-    # the "Re-run" action (US 111864) re-executes `sql` for the current,
-    # complete result set.
-    result_schema: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
-
-    # Optional back-reference to the chat turn this was saved from, for
-    # traceability. Nullable because an insight's originating conversation
-    # may later be deleted (chat_conversations cascades message deletes,
-    # but an insight should survive that — it's now its own artifact).
-    source_conversation_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
-    source_message_id:      Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
+    pdf_object_key:  Mapped[str] = mapped_column(Text, nullable=False,
+                                                  comment="MinIO object key within settings.minio_bucket.")
+    pdf_filename:    Mapped[str] = mapped_column(String(255), nullable=False)
+    pdf_size_bytes:  Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
 
     created_at: Mapped[datetime] = mapped_column(nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(nullable=False, server_default=func.now(), onupdate=func.now())

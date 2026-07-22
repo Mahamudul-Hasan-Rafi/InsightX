@@ -26,13 +26,18 @@ export default function Topbar({ onOpenModal }: TopbarProps) {
     <header className="topbar">
       <h1>{meta.title}</h1>
       {meta.crumb && <span className="crumb">/ {meta.crumb}</span>}
-      <button
-        className="topbar-shared-btn"
-        title="Shared files"
-        onClick={() => onOpenModal('artifacts')}
-      >
-        <Icon name="doc" size={14} /> Shared files
-      </button>
+      {/* Shared files is chat-specific (every artifact — CSV/chart/PDF report —
+          comes out of the /insight chat), so it only makes sense to show the
+          shortcut there, not on every page in the app. */}
+      {page === 'insight' && (
+        <button
+          className="topbar-shared-btn"
+          title="Shared files"
+          onClick={() => onOpenModal('artifacts')}
+        >
+          <Icon name="doc" size={14} /> Shared files
+        </button>
+      )}
       <div className="topbar-actions">
         {page === 'dashboard' && (
           <button className="btn btn-ghost btn-sm">

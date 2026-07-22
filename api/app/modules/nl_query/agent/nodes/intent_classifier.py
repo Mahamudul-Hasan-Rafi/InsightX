@@ -75,6 +75,22 @@ Classify the user question into EXACTLY ONE of these intents:
                       e.g. "thank you", "help me understand SQL", "what can you do"
   ambiguous         — The question is unclear or requires clarification
 
+IMPORTANT: a request to CHART, PLOT, GRAPH, or VISUALIZE data is still a data
+question — classify it by the underlying analytical intent it asks for, never
+as conversational just because it names a chart type. Examples:
+  "plot monthly revenue as a line chart"        -> trend_analysis
+  "pie chart of loans by product"               -> aggregation
+  "bar chart comparing Q1 vs Q2 sales"          -> comparison
+  "show branch deposits on a map"               -> aggregation
+  "visualize the outliers in transaction size"  -> anomaly_detection
+
+Don't confuse this with schema_exploration, which is about the STRUCTURE of
+the database, not its data VALUES: "what tables/columns exist", "describe
+the accounts table". A question about what the actual data looks like —
+even phrased as "what does X look like" — wants the data itself and should
+be classified by its analytical intent, not schema_exploration. Example:
+  "what does branch deposit data look like, chart it"  -> aggregation
+
 Respond with ONLY valid JSON — no markdown, no preamble, no explanation outside the JSON:
 {"intent": "<intent_value>", "reason": "<one sentence>", "confidence": <0.0-1.0>}
 """

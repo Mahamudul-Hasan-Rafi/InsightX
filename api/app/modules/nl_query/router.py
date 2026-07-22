@@ -12,6 +12,7 @@ Endpoints:
   POST /{datasource_id}/execute        — execute a previously-generated SQL
   POST /{datasource_id}/index          — build pgvector + AGE index for a schema
   GET  /{datasource_id}/history        — list recent queries for a datasource
+  GET  /{datasource_id}/suggestions    — list distinct thumbs-up'd questions (chat empty-state)
   POST /{datasource_id}/feedback/{id}  — record thumbs-up/down on a result
   GET  /health                         — check Ollama availability + model status
 
@@ -44,6 +45,8 @@ from app.modules.nl_query.schemas import (
     NLQueryRequest,
     NLQueryResponse,
     OllamaHealthResponse,
+    SuggestedQuestion,
+    SuggestedQuestionsResponse,
 )
 
 logger  = logging.getLogger(__name__)
@@ -297,6 +300,35 @@ async def get_history(
         db=db,
     )
     return HistoryResponse(items=[HistoryItem(**i) for i in items], count=len(items))
+
+
+@router.get(
+    "/{datasource_id}/suggestions",
+    response_model=SuggestedQuestionsResponse,
+    summary="List distinct, previously thumbs-up'd questions for chat empty-state suggestions",
+    description=(
+        "Returns up to `limit` distinct questions on this datasource/schema "
+        "that a user explicitly marked correct (thumbs-up), most recent "
+        "first — for populating 'suggested prompt' cards with real, "
+        "validated queries instead of generic hardcoded examples."
+    ),
+)
+async def get_suggestions(
+    datasource_id: str,
+    db:            DB,
+    current_user:  dict = Depends(require_role("api:datasource:read")),
+    schema_name:   str = Query(..., min_length=1, max_length=30),
+    limit:         int = Query(4, ge=1, le=20, description="Max items to return"),
+) -> SuggestedQuestionsResponse:
+    """Distinct previously-successful (thumbs-up'd) questions, most recent first."""
+    items = await service.get_suggested_questions(
+        datasource_id=datasource_id,
+        schema_name=schema_name,
+        tenant_id=current_user["tenant_id"],
+        limit=limit,
+        db=db,
+    )
+    return SuggestedQuestionsResponse(items=[SuggestedQuestion(**i) for i in items])
 
 
 # ──────────────────────────────────────────────────────────────────────────────

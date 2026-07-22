@@ -10,7 +10,7 @@
  * Download button, and Delete. No more re-run/chart/table/SQL block — a
  * report is a finished document, not a live, re-executable query.
  */
-
+import { useState } from 'react';
 import { useEffect } from 'react';
 import useSWR from 'swr';
 import useSWRMutation from 'swr/mutation';
@@ -38,6 +38,8 @@ export default function InsightViewer({ insightId, onClose, onDeleted }: Insight
     isLoading: loading,
     error,
   } = useSWR<InsightDetail>(getInsight(insightId), get, { shouldRetryOnError: false });
+
+  const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
 
   useEffect(() => {
     if (error) {
@@ -103,6 +105,9 @@ export default function InsightViewer({ insightId, onClose, onDeleted }: Insight
             )}
             <span style={{ fontSize: 12, color: 'var(--text-faint)' }}>
               {formatBytes(insight.pdf_size_bytes)} · Generated {new Date(insight.created_at).toLocaleString()}
+            </span>
+            <span style={{ fontSize: 12, color: "var(--text-faint)" }}>
+              {formatBytes(insight.pdf_size_bytes)}
             </span>
           </div>
         </div>

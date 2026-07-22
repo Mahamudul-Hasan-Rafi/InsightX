@@ -36,15 +36,16 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.guards import get_allowed_datasources
 from app.core.security import get_current_user
 from app.db.session import get_db
 from app.modules.insights import service
 from app.modules.insights.schemas import (
     InsightDetail,
+    InsightDownloadResponse,
     InsightGenerateRequest,
     InsightListResponse,
-    InsightSummary,
 )
 
 CurrentUser = Annotated[dict, Depends(get_current_user)]
@@ -123,6 +124,36 @@ async def get_insight(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Could not reach object storage: {exc}",
         )
+
+
+@router.get(
+    "/{insight_id}/download",
+    response_model=InsightDownloadResponse,
+    summary="Get a short-lived, pre-signed download URL for the insight's PDF",
+)
+async def get_download_url(
+    insight_id:   str,
+    current_user: CurrentUser,
+    db:           DB,
+) -> InsightDownloadResponse:
+    try:
+        url = await service.get_download_url(
+            insight_id, current_user["tenant_id"], db,
+            allowed_datasources=get_allowed_datasources(current_user),
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Could not reach object storage: {exc}",
+        )
+    return InsightDownloadResponse(
+        download_url=url,
+        expires_in_seconds=settings.minio_presigned_url_expiry_seconds,
+    )
 
 
 @router.delete(

@@ -141,11 +141,17 @@ async def sql_generator_node(
             + f"\n\n-- PREVIOUS ATTEMPT FAILED WHEN RUN AGAINST THE REAL DATABASE "
             f"(attempt {exec_retry_count}/{MAX_EXECUTION_RETRIES}):\n"
             f"-- Database error: {prev_exec_error}\n"
-            "-- This SQL was grammatically valid but the database rejected it — "
-            "usually this means a column or table name was used that doesn't "
-            "actually exist. Re-check the schema above carefully and do NOT "
-            "invent identifiers that aren't explicitly listed there. "
-            "Generate a corrected query:\n"
+            "-- This SQL was grammatically valid but the database rejected it. "
+            "Two distinct possibilities — check BOTH before regenerating:\n"
+            "--   1. The column/table was invented and doesn't exist anywhere "
+            "in the schema above — do NOT reuse it.\n"
+            "--   2. The column IS real but you referenced it on the WRONG "
+            "table (a very common mistake, e.g. 'gender' living on the "
+            "applicant/customer table, not on a transaction/verification "
+            "table). If so, find which table in the schema above actually "
+            "has it and ADD A JOIN to that table instead of dropping the "
+            "requirement or guessing a different wrong column.\n"
+            "-- Generate a corrected query:\n"
         )
         logger.info(
             "SQL exec-retry %d/%d for: %.80s | db error: %s",
@@ -164,8 +170,21 @@ async def sql_generator_node(
         settings.ollama_sql_model, retry_count, question,
     )
 
-    response = await llm.ainvoke([HumanMessage(content=prompt)])
-    raw_output: str = response.content.strip()
+    # Streamed (not .ainvoke()) even though no token is surfaced to the UI —
+    # a non-streaming Ollama call only writes its response back at the very
+    # end, so if the caller's asyncio.Task is cancelled mid-generation (the
+    # chat "Stop" button), Ollama has no chance to notice the client
+    # disconnected until it's already finished the whole response. Streaming
+    # writes each chunk as it's generated, so a broken connection is caught
+    # much sooner — not a 100% guarantee (depends on the Ollama version),
+    # but the best available mechanism. See socket_handlers.py's
+    # cancel_message / chat/service.py's CancelledError handling.
+    parts: list[str] = []
+    async for chunk in llm.astream([HumanMessage(content=prompt)]):
+        text = chunk.content if hasattr(chunk, "content") else ""
+        if text:
+            parts.append(text)
+    raw_output: str = "".join(parts).strip()
 
     logger.debug("Raw SQL output (first 300): %s", raw_output[:300])
     return {

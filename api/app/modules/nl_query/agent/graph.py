@@ -9,39 +9,52 @@ Graph topology
   START
     │
     ▼
-  intent_classifier ─────────────────────────────────┐
-    │ route_intent()                                  │
-    │ sql_pipeline                   conversation     │
-    ▼                                    ▼            │
-  context_loader                     chat_node        │
-    │                                    │            │
-    ▼                                   END           │
-  table_selector                                      │
-    │ route_table_selection()                         │
-    │ has_tables         no_tables                    │
-    ▼                       │                         │
-  sql_generator ◄───┐      END                       │
-    │               │ retry                           │
-    ▼               │                                 │
-  safety_validator  │                                 │
-    │ route_safety()│                                 │
-    │ safe   unsafe │                                 │
-    ▼       END    │                                  │
-  syntax_validator──┘                                 │
-    │ route_syntax()                                  │
-    │ valid    failed                                 │
-    ▼     END                                         │
-  sql_executor ──────► sql_generator (retry, ◄─────────┘  same cycle as above)
-    │ route_execution()
-    │ success   failed
-    ▼     END
-  visualization_node
+  intent_classifier
     │
     ▼
-  result_analyzer
-    │
-    ▼
-   END
+  export_detector ──────────────────────────────────────┐
+    │ route_after_export_detection()                     │
+    │ export_only    sql_pipeline      conversation      │
+    ▼                    ▼                  ▼            │
+  export_tool        context_loader      chat_node       │
+    │                    │                  │            │
+    ▼                    ▼                  ▼            │
+   END               table_selector    route_export()────┤
+                          │ route_table_selection()       │
+                          │ has_tables    no_tables        │
+                          ▼                  │             │
+                     sql_generator ◄───┐     END           │
+                          │            │ retry              │
+                          ▼            │                    │
+                     safety_validator  │                    │
+                          │ route_safety()                  │
+                          │ safe   unsafe │                  │
+                          ▼      END     │                  │
+                     syntax_validator────┘                  │
+                          │ route_syntax()                   │
+                          │ valid    failed                  │
+                          ▼      END                         │
+                     sql_executor ──────► sql_generator (retry, same cycle)
+                          │ route_execution()
+                          │ success   failed
+                          ▼      END
+                     visualization_node
+                          │
+                          ▼
+                     result_analyzer ─────► route_export() ──────────────────┘
+                                                │ export      none
+                                                ▼              ▼
+                                           export_tool        END
+                                                │
+                                                ▼
+                                               END
+
+export_detector_node (agent/nodes/export_detector.py) and export_tool_node
+(agent/nodes/export_tool_node.py) implement the report-export "agent
+looping" capability — a ReAct tool-calling sub-agent that decides which of
+generate_pdf_report / generate_excel_export to invoke, given either this
+turn's freshly-computed result or (for a standalone "now export that as
+excel" follow-up) the previous turn's stored result.
 
 The graph is compiled once at module import and cached as _COMPILED_GRAPH.
 Call get_graph() to retrieve the compiled instance.
@@ -54,14 +67,17 @@ import logging
 from langgraph.graph import END, START, StateGraph
 
 from app.modules.nl_query.agent.edges import (
+    route_after_export_detection,
     route_execution,
-    route_intent,
+    route_export,
     route_safety,
     route_syntax,
     route_table_selection,
 )
 from app.modules.nl_query.agent.nodes.chat_node import chat_node
 from app.modules.nl_query.agent.nodes.context_loader import context_loader_node
+from app.modules.nl_query.agent.nodes.export_detector import export_detector_node
+from app.modules.nl_query.agent.nodes.export_tool_node import export_tool_node
 from app.modules.nl_query.agent.nodes.intent_classifier import intent_classifier_node
 from app.modules.nl_query.agent.nodes.result_analyzer import result_analyzer_node
 from app.modules.nl_query.agent.nodes.safety_validator import safety_validator_node
@@ -83,6 +99,7 @@ def _build_graph():
 
     # ── Register nodes ────────────────────────────────────────────────────────
     builder.add_node("intent_classifier", intent_classifier_node)
+    builder.add_node("export_detector",   export_detector_node)
     builder.add_node("context_loader",    context_loader_node)
     builder.add_node("table_selector",    table_selector_node)
     builder.add_node("sql_generator",     sql_generator_node)
@@ -92,15 +109,18 @@ def _build_graph():
     builder.add_node("visualization",     visualization_node)
     builder.add_node("result_analyzer",   result_analyzer_node)
     builder.add_node("chat_node",         chat_node)
+    builder.add_node("export_tool",       export_tool_node)
 
     # ── Entry point ───────────────────────────────────────────────────────────
     builder.add_edge(START, "intent_classifier")
+    builder.add_edge("intent_classifier", "export_detector")
 
-    # ── Intent routing ────────────────────────────────────────────────────────
+    # ── Export-aware intent routing ───────────────────────────────────────────
     builder.add_conditional_edges(
-        "intent_classifier",
-        route_intent,
+        "export_detector",
+        route_after_export_detection,
         {
+            "export_only":  "export_tool",
             "sql_pipeline": "context_loader",
             "conversation": "chat_node",
         },
@@ -148,9 +168,23 @@ def _build_graph():
             "failed":  END,
         },
     )
-    builder.add_edge("visualization",   "result_analyzer")
-    builder.add_edge("result_analyzer", END)
-    builder.add_edge("chat_node",       END)
+    builder.add_edge("visualization", "result_analyzer")
+
+    # ── Export routing — after either terminal branch, check whether an
+    # export was requested for THIS turn's result (route_export()) before
+    # ending. export_only requests never reach here — they routed straight
+    # to export_tool above with the PRIOR turn's result already loaded.
+    builder.add_conditional_edges(
+        "result_analyzer",
+        route_export,
+        {"export": "export_tool", "none": END},
+    )
+    builder.add_conditional_edges(
+        "chat_node",
+        route_export,
+        {"export": "export_tool", "none": END},
+    )
+    builder.add_edge("export_tool", END)
 
     compiled = builder.compile()
     logger.info("NL2SQL LangGraph compiled successfully.")

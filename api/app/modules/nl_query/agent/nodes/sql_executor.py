@@ -97,6 +97,10 @@ async def sql_executor_node(
         msg         = f"Execution error: {exc}"
 
         update: dict[str, Any] = {
+            # Kept RAW (not user-facing) — this is what sql_generator.py
+            # injects into the retry prompt as prev_exec_error so the model
+            # can self-correct against the real DB error. error_message below
+            # is the separate, user-facing field; only that one gets cleaned up.
             "execution_error":  msg,
             "exec_retry_count": new_retries,
             "columns": [], "rows": [], "row_count": 0, "exec_ms": 0,
@@ -105,8 +109,18 @@ async def sql_executor_node(
         # will send us to END, not back to sql_generator) — set error_message
         # here so it's the terminal state, matching the same pattern already
         # used in syntax_validator_node for its own retry-exhaustion case.
+        #
+        # Deliberately NOT the raw exception text (ORA code, doc URL, failed
+        # SQL) — that's exactly what this module's own docstring says to
+        # avoid ("the model gets a real chance to self-correct instead of
+        # the error just being returned to the user as-is"), but the old
+        # message did precisely that. The technical detail is still fully
+        # captured by the logger.error() call above for debugging.
         if new_retries >= MAX_EXECUTION_RETRIES:
             update["error_message"] = (
-                f"Query failed after {new_retries} execution attempts. Last error: {exc}"
+                "I wasn't able to get a working query for that after a few "
+                "tries — the fields involved may not all live on the same "
+                "table, or may be named differently than expected. Try "
+                "rephrasing your question, or ask about one part of it at a time."
             )
         return update

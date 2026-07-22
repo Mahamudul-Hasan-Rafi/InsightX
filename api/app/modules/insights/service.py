@@ -1,8 +1,12 @@
 """
 app/modules/insights/service.py
 
-M4 — Create Insight / US 111863: Insight Data Model, Persistence & Save
-from Chat Query; US 111864: Insight List View & Chart Renderer.
+M4 — Create Insight: saves an entire chat conversation as a named,
+server-generated PDF report (app/modules/insights/pdf_generator.py),
+stored in MinIO and indexed in the `insights` table
+(app/db/models/insight.py). See
+api/database/migrations/011_insights_pdf_export.sql for the migration that
+moved this table away from a per-query SQL/chart/result_schema snapshot.
 
 PERMISSIONS: every function that touches a specific datasource's insight
 accepts an `allowed_datasources: set[str] | None` parameter — the same
@@ -38,10 +42,10 @@ from sqlalchemy import delete as sa_delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.object_storage import delete_object, presigned_download_url, upload_bytes
-from app.core.report_generator import build_report_pdf, generate_synthesis
 from app.db.models.chat import ChatMessage, Conversation
 from app.db.models.datasource import Datasource
 from app.db.models.insight import Insight
+from app.core.report_generator import build_report_pdf, generate_synthesis
 from app.modules.insights.schemas import InsightGenerateRequest
 
 logger = logging.getLogger(__name__)
@@ -54,11 +58,36 @@ def _parse_uuid(value: str, field: str = "id") -> uuid.UUID:
         raise ValueError(f"Invalid {field}: {value!r}")
 
 
+def _check_datasource_allowed(
+    ds_name: Optional[str], allowed_datasources: Optional[set[str]],
+) -> None:
+    """
+    Raises PermissionError unless the caller holds feat:{ds_name}:read (or
+    is unrestricted). Mirrors annotations/router.py's _require_table_access
+    pattern.
+    """
+    if allowed_datasources is None:
+        return  # unrestricted (admin bypass / dev mode)
+    if ds_name is None or ds_name not in allowed_datasources:
+        raise PermissionError(
+            "You don't have permission to access insights for this datasource."
+        )
+
+
+def _object_key(tenant_id: str, user_id: str, insight_id: uuid.UUID) -> str:
+    # Hierarchical key mirrors app/modules/artifacts/service.py's
+    # _object_key — partitions naturally by tenant/user for anyone browsing
+    # the bucket directly, and is unique via the insight's own UUID.
+    return f"{tenant_id}/{user_id}/insights/{insight_id}.pdf"
+
+
 def _slugify(text: str) -> str:
     slug = "".join(c if c.isalnum() else "-" for c in text.lower()).strip("-")
     while "--" in slug:
         slug = slug.replace("--", "-")
-    return (slug or "report")[:80]
+    return (slug or "insight")[:80]
+
+
 
 
 async def generate_report(
@@ -242,7 +271,33 @@ async def get_insight(insight_id: str, tenant_id: str, user_id: str, db: AsyncSe
     }
 
 
+async def get_download_url(
+    insight_id:           str,
+    tenant_id:             str,
+    db:                    AsyncSession,
+    allowed_datasources:  Optional[set[str]] = None,
+) -> str:
+    ins_uuid = _parse_uuid(insight_id, "insight_id")
+    stmt = (
+        select(Insight, Datasource.name)
+        .join(Datasource, Datasource.id == Insight.datasource_id, isouter=True)
+        .where(Insight.id == ins_uuid, Insight.tenant_id == tenant_id)
+    )
+    result = (await db.execute(stmt)).first()
+    if result is None:
+        raise ValueError(f"Insight {insight_id!r} not found")
+    insight, ds_name = result
+    _check_datasource_allowed(ds_name, allowed_datasources)
+    return await presigned_download_url(insight.pdf_object_key)
+
+
 async def delete_insight(insight_id: str, tenant_id: str, user_id: str, db: AsyncSession) -> bool:
+    # No datasource-access check here on purpose — an insight is the user's
+    # OWN saved artifact (already scoped to tenant_id + implicitly to the
+    # owning user via the router), so they can always remove their own
+    # reference to it even if their access to the underlying datasource was
+    # since revoked. Access to VIEW or DOWNLOAD it is what's gated, not
+    # cleanup.
     insight, _ = await _get_owned_insight(insight_id, tenant_id, user_id, db)
     try:
         await delete_object(insight.pdf_object_key)
@@ -268,5 +323,43 @@ async def _get_owned_insight(
     ).first()
     if row is None:
         raise ValueError(f"Insight {insight_id!r} not found")
-    return row[0], row[1]
+    insight, ds_name = row
+    return insight, ds_name
 
+
+async def _get_datasource_engine_and_name(
+    datasource_id: str, tenant_id: str, db: AsyncSession,
+) -> tuple[Optional[str], Optional[str]]:
+    try:
+        ds_uuid = _parse_uuid(datasource_id, "datasource_id")
+    except ValueError:
+        return None, None
+    result = await db.execute(
+        select(Datasource.engine, Datasource.name).where(
+            Datasource.id == ds_uuid, Datasource.tenant_id == tenant_id,
+        )
+    )
+    row = result.first()
+    return (row[0], row[1]) if row else (None, None)
+
+
+def _to_summary_dict(insight: Insight, ds_name: Optional[str]) -> dict:
+    return {
+        "id":               str(insight.id),
+        "title":            insight.title,
+        "datasource_id":    str(insight.datasource_id),
+        "datasource_name":  ds_name,
+        "conversation_id":  str(insight.conversation_id) if insight.conversation_id else None,
+        "pdf_filename":     insight.pdf_filename,
+        "pdf_size_bytes":   insight.pdf_size_bytes,
+        "created_at":       insight.created_at.isoformat(),
+    }
+
+
+def _to_detail_dict(insight: Insight, ds_name: Optional[str]) -> dict:
+    return {
+        **_to_summary_dict(insight, ds_name),
+        "tenant_id":  insight.tenant_id,
+        "user_id":    insight.user_id,
+        "updated_at": insight.updated_at.isoformat(),
+    }

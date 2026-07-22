@@ -155,10 +155,18 @@ async def syntax_validator_node(
     # set it otherwise. Without this, a retry-exhausted failure silently
     # falls through as if the pipeline had succeeded (empty narrative, no
     # error surfaced to the caller).
+    #
+    # Deliberately a clean, non-technical message — error_msg (sqlglot parse
+    # errors, "these columns don't exist" text) is useful for the retry
+    # prompt/logs (see syntax_error above and the logger.warning calls), but
+    # showing raw parser output as the user-facing chat bubble isn't
+    # actionable for someone who isn't reading SQL/sqlglot internals.
     if new_retries >= MAX_SYNTAX_RETRIES:
         update["error_message"] = (
-            f"Could not generate valid SQL after {new_retries} attempts. "
-            f"Last error: {error_msg}"
+            "I wasn't able to build a valid query for that after a few "
+            "tries — the fields involved may not all live on the same "
+            "table, or may be named differently than expected. Try "
+            "rephrasing your question, or ask about one part of it at a time."
         )
 
     return update

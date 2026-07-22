@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
@@ -47,6 +48,15 @@ async def _load_recent_history(conv_uuid: uuid.UUID, db: AsyncSession) -> list[B
     before this column existed, so this falls back to the full content —
     those are typically already short, so nothing is lost by not compacting
     them further.
+
+    Also attaches is_correct=False (thumbs-down feedback, via the soft FK
+    ChatMessage.query_id → NLQueryHistory.id) to any assistant turn the user
+    has since marked wrong — without this, a hallucinated answer sits in the
+    next _MAX_HISTORY_TURNS turns' context looking exactly as trustworthy as
+    a correct one, and a similar follow-up question can end up imitating the
+    same wrong SQL/answer instead of learning from it. See
+    context_builder.format_conversation_history()'s "MARKED INCORRECT"
+    rendering, which is what this flag drives.
     """
     result = await db.execute(
         select(ChatMessage)
@@ -55,6 +65,15 @@ async def _load_recent_history(conv_uuid: uuid.UUID, db: AsyncSession) -> list[B
         .limit(_MAX_HISTORY_TURNS * 2)
     )
     rows = list(reversed(result.scalars().all()))  # chronological order
+
+    query_ids = [row.query_id for row in rows if row.query_id is not None]
+    feedback_by_query_id: dict[uuid.UUID, bool] = {}
+    if query_ids:
+        fb_result = await db.execute(
+            select(NLQueryHistory.id, NLQueryHistory.is_correct)
+            .where(NLQueryHistory.id.in_(query_ids), NLQueryHistory.is_correct.is_not(None))
+        )
+        feedback_by_query_id = {qid: is_correct for qid, is_correct in fb_result.all()}
 
     history: list[BaseMessage] = []
     for row in rows:
@@ -70,9 +89,12 @@ async def _load_recent_history(conv_uuid: uuid.UUID, db: AsyncSession) -> list[B
             # but readable by context_builder.format_conversation_history()
             # for the SQL-generation prompt, which needs it for follow-up
             # corrections like "now filter by X".
+            kwargs: dict[str, Any] = {"sql": row.sql} if row.sql else {}
+            if feedback_by_query_id.get(row.query_id) is False:
+                kwargs["is_correct"] = False
             history.append(AIMessage(
                 content=row.narrative_summary or row.content,
-                additional_kwargs={"sql": row.sql} if row.sql else {},
+                additional_kwargs=kwargs,
             ))
     return history
 
@@ -204,8 +226,30 @@ async def run_message_pipeline(
     app/modules/nl_query/agent/nodes/sql_generator.py) and, on a successful
     run, their last_applied_at is updated — see the "Applied in chat" badge
     on /glossary.
+
+    Cancellation: socket_handlers.py's cancel_message handler cancels the
+    asyncio.Task this generator runs inside of. That raises
+    asyncio.CancelledError at whatever point this generator is currently
+    awaiting — including mid-Ollama-call inside the LangGraph pipeline,
+    since cancelling the task aborts the underlying HTTP connection langchain
+    holds open, which is what actually stops Ollama generating server-side.
+    Caught below (separately from the generic Exception handler, since
+    CancelledError is a BaseException in Python 3.8+ and would NOT be caught
+    by "except Exception") so a partial turn is persisted with a clear
+    "Cancelled by user" marker instead of silently vanishing, then re-raised
+    — required so asyncio actually sees the task as cancelled.
     """
     async with AsyncSessionLocal() as db:
+        # Populated as the pipeline progresses. Declared here (not just
+        # inside the try block) so the CancelledError handler below has safe
+        # defaults even if cancellation lands before they're ever assigned.
+        conv_uuid: uuid.UUID | None = None
+        user_msg: ChatMessage | None = None
+        history: NLQueryHistory | None = None
+        query_id = ""
+        final: dict[str, Any] = {}
+        streamed_narrative_parts: list[str] = []
+
         try:
             conv_uuid = uuid.UUID(conversation_id)
 
@@ -254,9 +298,16 @@ async def run_message_pipeline(
                 history=history_messages,
                 allowed_tables=allowed_tables,
                 glossary_context=glossary_context,
+                conversation_id=str(conv_uuid),
             )
             run_config  = RunnableConfig(configurable={"db": db})
-            final: dict[str, Any] = {}
+            # streamed_narrative_parts (declared above, outside the try
+            # block) mirrors what the frontend accumulates from
+            # narrative_chunk events — kept here too so a cancellation
+            # mid-stream can persist the same partial text the user already
+            # saw, instead of an empty content field (final["narrative"]
+            # only gets populated when the generating node RETURNS, which a
+            # cancellation preempts).
 
             async for stream_mode, chunk in graph.astream(
                 state, config=run_config, stream_mode=["updates", "custom"]
@@ -267,6 +318,7 @@ async def run_message_pipeline(
                     # forwarded immediately, not buffered until the node returns.
                     text = chunk.get("chunk", "")
                     if text:
+                        streamed_narrative_parts.append(text)
                         yield ("narrative_chunk", {"chunk": text})
                     continue
 
@@ -302,13 +354,16 @@ async def run_message_pipeline(
                         if viz:
                             yield ("visualization", viz)
 
-                    elif node_name in ("result_analyzer", "chat_node"):
+                    elif node_name in ("result_analyzer", "chat_node", "export_detector"):
                         narrative = node_out.get("narrative", "")
                         if narrative:
                             # Chunks (if any) already streamed live via the
                             # "custom" mode above — this is the final,
                             # authoritative full text (also the only event for
-                            # paths that don't stream, e.g. schema_exploration).
+                            # paths that don't stream, e.g. schema_exploration,
+                            # or a standalone export-only follow-up's short
+                            # "generating your export…" confirmation from
+                            # export_detector_node).
                             yield ("narrative", {"narrative": narrative})
 
                     # Surface any per-node error immediately
@@ -374,6 +429,48 @@ async def run_message_pipeline(
 
             # query_id is the NLQueryHistory ID — frontend uses it for feedback
             yield ("done", {"message_id": str(assistant_msg.id), "query_id": query_id})
+
+        except asyncio.CancelledError:
+            logger.info("Chat pipeline cancelled by user for conversation %s", conversation_id)
+            message_id = ""
+            try:
+                # user_msg is None only if cancellation landed before the
+                # user's own message was even flushed — nothing to persist.
+                if user_msg is not None:
+                    if history is not None:
+                        history.error_message = "Cancelled by user"
+                    cancelled_msg = ChatMessage(
+                        conversation_id=conv_uuid,
+                        role="assistant",
+                        content=final.get("narrative") or "".join(streamed_narrative_parts),
+                        intent=final.get("intent"),
+                        sql=final.get("generated_sql"),
+                        columns=final.get("columns") or [],
+                        rows=json.dumps(final.get("rows") or [], default=str),
+                        row_count=final.get("row_count"),
+                        exec_ms=final.get("exec_ms"),
+                        tables_used=final.get("selected_tables") or [],
+                        query_id=uuid.UUID(query_id) if query_id else None,
+                        error_message="Cancelled by user",
+                    )
+                    db.add(cancelled_msg)
+                    await db.flush()
+                    await db.commit()
+                    message_id = str(cancelled_msg.id)
+            except Exception:
+                logger.exception(
+                    "Failed to persist cancelled turn for conversation %s", conversation_id,
+                )
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+            yield ("cancelled", {"message_id": message_id, "query_id": query_id})
+            # Re-raise — swallowing this would stop the task from actually
+            # being reported as cancelled to asyncio (task.cancelled() would
+            # be wrong, and the caller's await would never see the
+            # cancellation complete).
+            raise
 
         except Exception as exc:
             logger.error("Chat pipeline error for conversation %s: %s", conversation_id, exc)

@@ -17,6 +17,8 @@ export interface InsightSummary {
   datasource_id: string;
   datasource_name: string | null;
   conversation_id: string | null;
+  pdf_filename: string;
+  pdf_size_bytes: number;
   created_at: string;
 }
 
@@ -35,7 +37,14 @@ export interface InsightDetail {
   conversation_id: string | null;
   pdf_filename: string;
   pdf_size_bytes: number;
-  /** Pre-signed, short-lived MinIO URL — fresh on every GET, safe to use directly in an <iframe>/download link. */
+  pdf_download_url: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InsightDownloadResult {
+  download_url: string;
+  expires_in_seconds: number;
   pdf_download_url: string;
   created_at: string;
   updated_at: string;

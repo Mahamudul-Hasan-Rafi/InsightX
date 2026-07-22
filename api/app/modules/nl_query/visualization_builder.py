@@ -312,11 +312,18 @@ async def _pick_viz_type(question: str, candidates: list[str], requested: str | 
             f"Candidate chart types: {candidates}\n"
             f"Which one best fits what the user is asking to see?"
         )
-        response = await llm.ainvoke([
+        # Streamed internally (not .ainvoke()) so a mid-generation
+        # cancellation has a chance of actually reaching Ollama — see
+        # sql_generator.py's node for the fuller explanation.
+        parts: list[str] = []
+        async for chunk in llm.astream([
             SystemMessage(content=_VIZ_PICK_SYSTEM_PROMPT),
             HumanMessage(content=prompt),
-        ])
-        choice = str(json.loads(response.content.strip()).get("vizType", "")).strip()
+        ]):
+            text = chunk.content if hasattr(chunk, "content") else ""
+            if text:
+                parts.append(text)
+        choice = str(json.loads("".join(parts).strip()).get("vizType", "")).strip()
         if choice in candidates:
             return choice
         logger.warning("Viz-type pick returned %r, not in candidates %s — using first.", choice, candidates)

@@ -100,3 +100,29 @@ export interface DoneEvent {
   message_id: string;
   query_id: string;
 }
+
+/** Emitted when the user stops an in-flight turn — see socket_handlers.py's cancel_message. */
+export interface CancelledEvent {
+  message_id: string;
+  query_id: string;
+}
+
+/**
+ * One PDF/Excel file produced by the report-export agent tool loop (see
+ * api/app/modules/nl_query/agent/nodes/export_tool_node.py) — already
+ * archived to the "Shared files" artifacts drawer by the time this event
+ * fires. Same shape as ArtifactSummary, restricted to the two export types.
+ */
+export interface ExportedArtifact {
+  id: string;
+  artifact_type: "pdf_report" | "excel_export";
+  title: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+}
+
+/** Emitted after "show X and generate a pdf/excel" (or a standalone export follow-up) finishes generating. */
+export interface ExportReadyEvent {
+  artifacts: ExportedArtifact[];
+}

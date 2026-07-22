@@ -35,7 +35,7 @@ class ChatArtifact(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "artifact_type IN ('csv', 'chart_spec', 'chart_image')",
+            "artifact_type IN ('csv', 'chart_spec', 'chart_image', 'pdf_report', 'excel_export')",
             name="chk_artifact_type",
         ),
         # The sidebar drawer's primary query: "every artifact for this user,
@@ -62,7 +62,7 @@ class ChatArtifact(Base):
     message_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
 
     artifact_type: Mapped[str] = mapped_column(String(20), nullable=False,
-                                                comment="'csv' | 'chart_spec' | 'chart_image'")
+                                                comment="'csv' | 'chart_spec' | 'chart_image' | 'pdf_report' | 'excel_export'")
     title:       Mapped[str]           = mapped_column(String(255), nullable=False,
                                                 comment="Human label, e.g. the NL question or chart title.")
     filename:    Mapped[str]           = mapped_column(String(255), nullable=False)

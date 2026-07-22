@@ -47,6 +47,7 @@ import {
   getConversation,
   getInsights,
   getArtifacts,
+  getArtifactDownloadUrl,
   postChartImageArtifact,
   postCsvArtifact,
   getNLQuerySuggestions,
@@ -66,9 +67,13 @@ import type {
   VisualizationEvent,
   ChatErrorEvent,
   DoneEvent,
+  CancelledEvent,
+  ExportReadyEvent,
+  ExportedArtifact,
 } from "@/lib/types/interface/features/chat.interface";
 import type { Visualization } from "@/lib/types/interface/features/visualization.interface";
 import type { GlossaryTerm } from "@/lib/types/interface/features/glossary.interface";
+import type { ArtifactDownloadResult } from "@/lib/types/interface/features/artifact.interface";
 import type { CsvArtifactPayload } from "@/lib/types/interface/features/artifact.interface";
 
 // ---------------------------------------------------------------------------
@@ -110,6 +115,8 @@ interface NLQueryResponse {
   tables_used: string[];
   model_used: string | null;
   visualization?: Visualization | null;
+  /** PDF/Excel files the report-export agent tool loop generated for this turn, if any. */
+  exportArtifacts?: ExportedArtifact[];
 }
 
 interface Message {
@@ -117,6 +124,8 @@ interface Message {
   text: string;
   queryResult?: NLQueryResponse;
   error?: string;
+  /** Stopped by the user mid-generation — distinct from `error` (not a failure). */
+  cancelled?: boolean;
 }
 
 /** In-flight assistant turn — progressively filled in as socket events arrive. */
@@ -129,11 +138,20 @@ interface PendingTurn {
   visualization?: Visualization;
   narrative?: string;
   narrativeComplete?: boolean;
+  exportArtifacts?: ExportedArtifact[];
 }
+
+// Matches chat/service.py's run_message_pipeline() CancelledError handler,
+// which persists a stopped-mid-generation turn with this exact
+// error_message string — distinguished here so reloading a conversation
+// doesn't render a past cancellation as a red error bubble.
+const CANCELLED_MARKER = "Cancelled by user";
 
 /** Converts one persisted ChatMessageRecord into the local Message shape used for rendering. */
 function chatMessageToLocal(m: ChatMessageRecord): Message {
   if (m.role === "user") return { role: "user", text: m.content };
+  if (m.error_message === CANCELLED_MARKER)
+    return { role: "assistant", text: m.content, cancelled: true };
   if (m.error_message)
     return { role: "assistant", text: "", error: m.error_message };
   return {
@@ -382,15 +400,21 @@ function SourceSelector({ onSelect }: SourceSelectorProps) {
 function QueryResultCard({
   result,
   onFeedback,
+  question,
+  conversationId,
   datasourceId,
 }: {
   result: NLQueryResponse;
-  onFeedback: (queryId: string, isCorrect: boolean) => void;
   datasourceId: string;
+  onFeedback: (queryId: string, isCorrect: boolean) => void;
+  /** The NL question that produced this result — used to pre-fill the Save-as-Insight title. */
+  question: string;
+  conversationId: string | null;
 }) {
   const [feedbackGiven, setFeedbackGiven] = useState<boolean | null>(null);
   const [showTablePopup, setShowTablePopup] = useState(false);
   const [showChartPopup, setShowChartPopup] = useState(false);
+  const [showSaveModal, setShowSaveModal] = useState(false);
 
   const { trigger: triggerSaveCsv } = useSWRMutation(
     postCsvArtifact(),
@@ -467,6 +491,8 @@ function QueryResultCard({
   const showRawTable =
     result.columns.length > 0 && result.visualization?.vizType !== "data_table";
 
+  
+
   return (
     <div className="insight-body fade-up">
       {/* Narrative */}
@@ -500,6 +526,28 @@ function QueryResultCard({
             />
           )}
           <VisualizationRenderer {...result.visualization} />
+        </div>
+      )}
+
+      {/* Report exports (PDF/Excel) — already saved to Shared Files by the
+          time this renders; the button here is just the "or download it
+          now" half of the save-vs-download choice. */}
+      {result.exportArtifacts && result.exportArtifacts.length > 0 && (
+        <div
+          className="row"
+          style={{ gap: 8, flexWrap: "wrap", marginBottom: 12 }}
+        >
+          {result.exportArtifacts.map((a) => (
+            <button
+              key={a.id}
+              className="btn btn-subtle btn-sm"
+              onClick={() => downloadExportedArtifact(a)}
+              title={`${a.filename} — also saved to Shared Files`}
+            >
+              <Icon name="download" size={13} />{" "}
+              {a.artifact_type === "pdf_report" ? "Download PDF" : "Download Excel"}
+            </button>
+          ))}
         </div>
       )}
 
@@ -623,6 +671,17 @@ function QueryResultCard({
           </span>
         )}
       </div>
+
+      {showSaveModal && conversationId && (
+        <SaveInsightModal
+          defaultTitle={
+            question || result.narrative.slice(0, 80) || "Untitled insight"
+          }
+          conversationId={conversationId}
+          onClose={() => setShowSaveModal(false)}
+          onSaved={() => mutate(getInsights(10, 0))}
+        />
+      )}
     </div>
   );
 }
@@ -654,6 +713,30 @@ function downloadCSV(result: NLQueryResponse) {
   URL.revokeObjectURL(url);
 }
 
+/**
+ * Downloads a PDF/Excel report the export tool loop generated (see
+ * ExportedArtifact) — resolves a short-lived pre-signed MinIO URL then
+ * hands off to the browser, same pattern as Modals.tsx's ArtifactsDrawer
+ * handleDownload. It's already archived to Shared Files by the time this
+ * button renders (see chat/service.py's export_ready event), so this is
+ * purely the "download it now" half of the save-vs-download choice.
+ */
+async function downloadExportedArtifact(artifact: ExportedArtifact) {
+  try {
+    const result = await get<ArtifactDownloadResult>(
+      getArtifactDownloadUrl(artifact.id),
+    );
+    const a = document.createElement("a");
+    a.href = result.download_url;
+    a.download = artifact.filename;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.click();
+  } catch (err) {
+    console.error("[InsightX] Failed to download exported artifact:", err);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Socket wiring hook
 // ---------------------------------------------------------------------------
@@ -669,10 +752,12 @@ interface ChatSocketHandlers {
   onNarrative: (e: NarrativeEvent) => void;
   onError: (e: ChatErrorEvent) => void;
   onDone: (e: DoneEvent) => void;
+  onCancelled: (e: CancelledEvent) => void;
+  onExportReady: (e: ExportReadyEvent) => void;
 }
 
 /**
- * Registers the 8 chat event listeners exactly once (the ref indirection
+ * Registers the chat event listeners exactly once (the ref indirection
  * avoids stale closures without re-subscribing on every render — handlers
  * passed in each render are always the ones actually invoked).
  */
@@ -706,6 +791,9 @@ function useChatSocket(
       handlersRef.current.onNarrative(e);
     const onErrorEvt = (e: ChatErrorEvent) => handlersRef.current.onError(e);
     const onDone = (e: DoneEvent) => handlersRef.current.onDone(e);
+    const onCancelled = (e: CancelledEvent) => handlersRef.current.onCancelled(e);
+    const onExportReady = (e: ExportReadyEvent) =>
+      handlersRef.current.onExportReady(e);
 
     const onConnect = () => {
       setConnected(true);
@@ -731,6 +819,8 @@ function useChatSocket(
     socket.on("narrative", onNarrative);
     socket.on("error", onErrorEvt);
     socket.on("done", onDone);
+    socket.on("cancelled", onCancelled);
+    socket.on("export_ready", onExportReady);
 
     return () => {
       socket.off("connect", onConnect);
@@ -746,6 +836,8 @@ function useChatSocket(
       socket.off("narrative", onNarrative);
       socket.off("error", onErrorEvt);
       socket.off("done", onDone);
+      socket.off("cancelled", onCancelled);
+      socket.off("export_ready", onExportReady);
     };
   }, []);
 
@@ -765,7 +857,12 @@ function useChatSocket(
     [conversationId],
   );
 
-  return { sendMessage, connected, connectError };
+  const cancelMessage = useCallback(() => {
+    if (!conversationId) return;
+    getSocket().emit("cancel_message", { conversation_id: conversationId });
+  }, [conversationId]);
+
+  return { sendMessage, cancelMessage, connected, connectError };
 }
 
 // ---------------------------------------------------------------------------
@@ -855,7 +952,7 @@ function InsightChat() {
 
   // ── Socket event handlers ──────────────────────────────────────────────────
 
-  const { sendMessage, connected, connectError } = useChatSocket(
+  const { sendMessage, cancelMessage, connected, connectError } = useChatSocket(
     conversationId,
     {
       onStart: (e) => {
@@ -872,6 +969,8 @@ function InsightChat() {
       onResult: (e) => setPendingTurn((p) => (p ? { ...p, result: e } : p)),
       onVisualization: (e) =>
         setPendingTurn((p) => (p ? { ...p, visualization: e } : p)),
+      onExportReady: (e) =>
+        setPendingTurn((p) => (p ? { ...p, exportArtifacts: e.artifacts } : p)),
       onNarrativeChunk: (e) => {
         // Real streaming from backend — each chunk is plain prose text emitted
         // as the model generates it, so this is a straight append.
@@ -895,6 +994,24 @@ function InsightChat() {
         setPendingTurn(null);
         setStreamingNarrative("");
         setIsStreaming(false);
+      },
+      onCancelled: () => {
+        // Same double-push guard as onError/onDone — see hadErrorRef's
+        // declaration. Persist whatever partial text had already streamed
+        // (matches what run_message_pipeline() saves server-side).
+        hadErrorRef.current = true;
+        setMessages((m) => [
+          ...m,
+          {
+            role: "assistant",
+            text: streamingNarrative || pendingTurn?.narrative || "",
+            cancelled: true,
+          },
+        ]);
+        setPendingTurn(null);
+        setStreamingNarrative("");
+        setIsStreaming(false);
+        mutateConversations();
       },
       onDone: (e) => {
         // onError already pushed the bubble for this turn — don't push a
@@ -923,6 +1040,7 @@ function InsightChat() {
               tables_used: pendingTurn?.tables ?? [],
               model_used: null,
               visualization: pendingTurn?.visualization ?? null,
+              exportArtifacts: pendingTurn?.exportArtifacts ?? [],
             },
           },
         ]);
@@ -1055,7 +1173,7 @@ function InsightChat() {
         },
       ]);
       setPendingTurn(null);
-    }, 60_000);
+    }, 180_000);
     return () => clearTimeout(timer);
   }, [pendingTurn]);
 
@@ -1285,7 +1403,33 @@ function InsightChat() {
                         <div className="msg-avatar">
                           <Icon name="sparkle" size={17} />
                         </div>
-                        {m.error ? (
+                        {m.cancelled ? (
+                          <div className="insight-body fade-up">
+                            {m.text && (
+                              <div
+                                className="insight-narrative"
+                                style={{ lineHeight: 1.65, marginBottom: 8 }}
+                              >
+                                {renderMarkdown(m.text)}
+                              </div>
+                            )}
+                            <div
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: 6,
+                                color: "var(--text-faint)",
+                                background: "var(--surface-2)",
+                                padding: "5px 11px",
+                                borderRadius: 99,
+                                fontSize: 12,
+                              }}
+                            >
+                              <Icon name="stop" size={11} />
+                              Stopped
+                            </div>
+                          </div>
+                        ) : m.error ? (
                           <div className="insight-body fade-up">
                             <div
                               className="insight-narrative"
@@ -1304,6 +1448,13 @@ function InsightChat() {
                           <QueryResultCard
                             result={m.queryResult}
                             onFeedback={handleFeedback}
+                            question={
+                              m.queryResult.question ||
+                              (messages[i - 1]?.role === "user"
+                                ? messages[i - 1].text
+                                : "")
+                            }
+                            conversationId={conversationId}
                             datasourceId={datasource?.id ?? ""}
                           />
                         ) : (
@@ -1449,13 +1600,23 @@ function InsightChat() {
                         {datasource.name} · {schema}
                         <Icon name="chevronD" />
                       </button>
-                      <button
-                        className="composer-send"
-                        disabled={!input.trim() || !!pendingTurn}
-                        onClick={() => send()}
-                      >
-                        <Icon name="send" size={17} />
-                      </button>
+                      {pendingTurn ? (
+                        <button
+                          className="composer-send composer-stop"
+                          onClick={() => cancelMessage()}
+                          title="Stop generating"
+                        >
+                          <Icon name="stop" size={15} />
+                        </button>
+                      ) : (
+                        <button
+                          className="composer-send"
+                          disabled={!input.trim()}
+                          onClick={() => send()}
+                        >
+                          <Icon name="send" size={17} />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

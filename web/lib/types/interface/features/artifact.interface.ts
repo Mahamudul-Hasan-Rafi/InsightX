@@ -4,11 +4,20 @@
  * "Shared files" sidebar — mirrors api/app/modules/artifacts/schemas.py.
  */
 
-/** All three are actually produced now: 'csv' and 'chart_image' via the
- * explicit per-item download-or-share popup (see DownloadOrSharePopup.tsx),
- * 'chart_spec' only exists on any older rows saved before that popup
- * replaced the previous automatic archiving. */
-export type ArtifactType = 'csv' | 'chart_spec' | 'chart_image';
+/**
+ * 'pdf_report' and 'excel_export' are produced by the NL-query agent's
+ * report-export tool loop (api/app/modules/nl_query/agent/nodes/
+ * export_tool_node.py) — a PDF insight report (narrative + chart, see
+ * chart_renderer.py's server-side matplotlib rendering) and an Excel
+ * workbook of the raw result rows, respectively. Both are archived via the
+ * SAME chat_artifacts table/MinIO bucket as csv/chart_spec/chart_image.
+ */
+export type ArtifactType =
+  | "csv"
+  | "chart_spec"
+  | "chart_image"
+  | "pdf_report"
+  | "excel_export";
 
 export interface ArtifactSummary {
   id: string;

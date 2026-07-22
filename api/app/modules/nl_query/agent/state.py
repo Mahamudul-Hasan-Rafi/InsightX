@@ -131,3 +131,38 @@ class NLQueryState(TypedDict):
     # ── Conversation history (append-only via add_messages) ───────────────────
     messages: Annotated[list[BaseMessage], add_messages]
 
+    # ── Report export (agent tool-calling loop) ───────────────────────────────
+    # "" for the stateless one-shot /nl-query/{id}/query endpoint (which has
+    # no conversation to draw a PRIOR result from); populated for every
+    # chat-driven invocation. See agent/nodes/export_detector.py and
+    # agent/nodes/export_tool_node.py.
+    conversation_id: str
+
+    # "" | "pdf" | "excel" | "both" — export_detector_node's deterministic
+    # keyword hint. The export_tool_node's ReAct tool-calling loop is the
+    # actual decision-maker (it sees the full original phrasing) and may end
+    # up calling a different/additional tool than this hint suggests — this
+    # value is only used as export_tool_node's fallback if tool-calling
+    # itself is unavailable or the model calls nothing.
+    export_format: str
+    # True when this message has NO fresh data component of its own (a
+    # standalone "now export that as excel" follow-up, as opposed to "show X
+    # and export it"). export_detector_node then pre-loads the PRIOR turn's
+    # result into columns/rows/visualization/report_narrative below and the
+    # graph routes straight to export_tool_node, skipping the SQL pipeline.
+    export_only: bool
+    # The text embedded INSIDE a generated PDF/Excel — distinct from
+    # `narrative` (always what's shown as THIS turn's chat reply). Empty for
+    # a combined request ("show X and export it"), where the freshly-
+    # generated `narrative` IS the report content too. Populated by
+    # export_detector_node with the PRIOR turn's full narrative for a
+    # standalone export-only follow-up, since `narrative` there is instead a
+    # short "generating your export…" confirmation, not the actual finding.
+    report_narrative: str
+    # Raw generated files (bytes + metadata) produced by export_tool_node —
+    # uploaded to MinIO and turned into chat_artifacts rows by
+    # chat/service.py AFTER the main assistant message commits (same
+    # best-effort, isolated-session pattern as the automatic CSV/chart-spec
+    # artifacts — see artifacts/service.py's create_artifacts_for_message()).
+    export_artifacts_pending: list[dict[str, Any]]
+

@@ -7,15 +7,20 @@ Why this exists
 ────────────────
 few_shot.py already captures "what worked" (nl_query_examples + queries the
 user thumbs-up'd). Nothing captured "what didn't" — a query that failed
-execution (e.g. a hallucinated column) taught the system nothing beyond the
-single request it happened in; the exact same mistake could recur in a
+execution (e.g. a hallucinated column), or one that ran fine but got a
+thumbs-down because the RESULT was wrong, taught the system nothing beyond
+the single request it happened in. The exact same mistake could recur in a
 completely different conversation days later, on the same table, for a
 similarly-phrased question.
 
 This closes that gap without any new infrastructure: nl_query_history
-already records every execution failure (error_message IS NOT NULL) — this
-module just retrieves the recent ones relevant to the CURRENT question's
-tables and surfaces them to the model as "don't do this again."
+already records both cases —
+  - execution failures (error_message IS NOT NULL), and
+  - human-reviewed wrong RESULTS (is_correct = FALSE, from the feedback
+    endpoint — the query ran without error, but the answer was wrong)
+— this module retrieves the recent ones relevant to the CURRENT question's
+tables and surfaces them to the model as "don't do this again," regardless
+of which of the two ways the mistake was caught.
 
 Scoping strategy
 ─────────────────
@@ -50,9 +55,10 @@ async def fetch_known_mistakes(
     db:              AsyncSession,
 ) -> str:
     """
-    Returns a formatted block of recent execution failures whose SQL
-    referenced any of `selected_tables` — empty string if none or if
-    selected_tables is empty (nothing to match against).
+    Returns a formatted block of recent mistakes whose SQL referenced any of
+    `selected_tables` — either a hard execution failure or a human-marked-
+    wrong result — empty string if none or if selected_tables is empty
+    (nothing to match against).
     """
     if not selected_tables:
         return ""
@@ -62,12 +68,12 @@ async def fetch_known_mistakes(
 
     result = await db.execute(
         text("""
-            SELECT question, executed_sql, generated_sql, error_message
+            SELECT question, executed_sql, generated_sql, error_message, is_correct
             FROM nl_query_history
             WHERE datasource_id = :ds_id
               AND tenant_id     = :tid
               AND schema_name   = :schema
-              AND error_message IS NOT NULL
+              AND (error_message IS NOT NULL OR is_correct = FALSE)
               AND (
                     executed_sql  ILIKE ANY(:patterns)
                  OR generated_sql ILIKE ANY(:patterns)
@@ -90,16 +96,21 @@ async def fetch_known_mistakes(
     lines = ["### Known Mistakes — do NOT repeat these on a similar question"]
     for r in rows:
         sql = (r["executed_sql"] or r["generated_sql"] or "").strip()
-        err = (r["error_message"] or "").strip()[:200]
-        if not sql or not err:
+        if not sql:
             continue
         lines.append(f"-- Question: {r['question']}")
-        lines.append(f"-- This failed: {sql}")
-        lines.append(f"-- Error: {err}")
+        if r["error_message"]:
+            lines.append(f"-- This failed: {sql}")
+            lines.append(f"-- Error: {r['error_message'].strip()[:200]}")
+        else:
+            # Ran without error, but a human reviewer thumbs-downed the
+            # RESULT — no error text to show, so say so explicitly rather
+            # than silently dropping a mistake that has no exception behind it.
+            lines.append(f"-- This ran without error but the RESULT was marked INCORRECT by the user: {sql}")
         lines.append("")
 
     if len(lines) == 1:
-        return ""   # every row was missing sql/error text — nothing usable
+        return ""   # every row was missing usable SQL text
 
     logger.info("Surfaced %d known mistake(s) for tables %s.", len(rows), selected_tables)
     return "\n".join(lines)

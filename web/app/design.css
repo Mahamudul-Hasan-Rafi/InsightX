@@ -736,6 +736,10 @@
 .composer-send:hover { background: var(--accent-hover); }
 .composer-send:disabled { background: var(--surface-3); color: var(--text-faint); cursor: default; }
 .composer-send:active:not(:disabled) { transform: scale(0.94); }
+/* Stop button — same slot as send while a turn is generating; danger-toned
+   so it reads as a distinct, deliberate "interrupt" action, not just "send". */
+.composer-stop { background: var(--danger); }
+.composer-stop:hover { background: color-mix(in oklab, var(--danger) 85%, black 15%); }
 .composer-hint { text-align: center; font-size: 11px; color: var(--text-faint); margin-top: 9px; }
 
 /* ── Dashboard ── */

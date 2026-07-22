@@ -174,12 +174,20 @@ async def intent_classifier_node(
     # the stateless one-shot /nl-query/{id}/query endpoint) give the model the
     # context to recognize them as continuations of a data question instead.
     history = context_builder.format_conversation_history(state.get("messages") or [])
-    user_content = (
-        f"Conversation so far:\n{history}\n\nQuestion: {question}"
-        if history
-        else f"Question: {question}"
-    )
+    glossary_context = state.get("glossary_context", "")
 
+    user_content = f"Question: {question}"
+    if history:
+        user_content = f"Conversation so far:\n{history}\n\n{user_content}"
+    if glossary_context:
+        # The user explicitly attached this term via the composer's "@"
+        # picker — surfacing it here lets the model recognize "What is
+        # EDD?" as a request to explain an already-defined business term,
+        # not a prompt to go explore the schema for something unfamiliar.
+        user_content = f"{glossary_context}\n\n{user_content}"
+
+    intent: str
+    reason: str
     try:
         llm = ChatOllama(
             model=settings.ollama_narrative_model,
@@ -188,19 +196,28 @@ async def intent_classifier_node(
             format="json",
         )
 
-        response = await llm.ainvoke([
+        # Streamed internally (not .ainvoke()) purely so a mid-generation
+        # cancellation (chat "Stop" button) has a chance of actually
+        # reaching Ollama — a non-streaming call only writes its response at
+        # the end, giving a broken client connection nothing to be noticed
+        # against until it's already too late. See sql_generator.py's node
+        # for the fuller explanation; same reasoning applies here.
+        parts: list[str] = []
+        async for chunk in llm.astream([
             SystemMessage(content=_SYSTEM_PROMPT),
             HumanMessage(content=user_content),
-        ])
-
-        raw = response.content.strip()
+        ]):
+            text = chunk.content if hasattr(chunk, "content") else ""
+            if text:
+                parts.append(text)
+        raw = "".join(parts).strip()
 
         # Strip markdown fences if the model wrapped JSON anyway
         raw = re.sub(r"```(?:json)?\s*|\s*```", "", raw).strip()
 
         parsed: dict[str, Any] = json.loads(raw)
-        intent: str = str(parsed.get("intent", "")).lower().strip()
-        reason: str = str(parsed.get("reason", "LLM classification"))
+        intent = str(parsed.get("intent", "")).lower().strip()
+        reason = str(parsed.get("reason", "LLM classification"))
 
         if intent not in _VALID_INTENTS:
             logger.warning(
@@ -210,16 +227,23 @@ async def intent_classifier_node(
             intent = _heuristic_classify(question)
             reason = "LLM returned unknown intent; heuristic fallback applied."
 
-        logger.info("Intent: %s | question=%.80s", intent, question)
-        return {"intent": intent, "intent_reason": reason}
-
     except Exception as exc:
         logger.warning(
             "Intent LLM failed (%s) — heuristic fallback for: %.80s",
             exc, question,
         )
         intent = _heuristic_classify(question)
-        return {
-            "intent":        intent,
-            "intent_reason": f"heuristic fallback (LLM error: {type(exc).__name__})",
-        }
+        reason = f"heuristic fallback (LLM error: {type(exc).__name__})"
+
+    # A glossary term attached via "@" is the user pointing at a business
+    # definition, never a request to browse tables — schema_exploration's
+    # handler (chat_node.py's _handle_schema_exploration) would otherwise
+    # dump the whole annotated schema instead of answering "What is EDD?"
+    # from the attached definition. Applied after both the LLM and heuristic
+    # paths so it can't be bypassed by either one misfiring.
+    if intent == "schema_exploration" and glossary_context:
+        intent = "conversational"
+        reason = "Glossary term attached — answered as a term definition, not schema exploration."
+
+    logger.info("Intent: %s | question=%.80s", intent, question)
+    return {"intent": intent, "intent_reason": reason}

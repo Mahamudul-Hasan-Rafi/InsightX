@@ -31,6 +31,14 @@ Graph routing summary
   table_selector
     → "has_tables"      — at least one (permission-scoped) table selected
     → "no_tables"       — empty selection → END (no annotations, or none permitted)
+
+  export_detector
+    → "export_only"     — standalone export follow-up, prior result loaded → export_tool
+    → "sql_pipeline" / "conversation" — same as route_intent() above
+
+  result_analyzer / chat_node
+    → "export"          — an export was requested for THIS turn's result → export_tool
+    → "none"            — no export requested, or the turn errored → END
 """
 
 from __future__ import annotations
@@ -53,6 +61,36 @@ def route_intent(
     if intent in SQL_INTENTS:
         return "sql_pipeline"
     return "conversation"
+
+
+def route_after_export_detection(
+    state: NLQueryState,
+) -> Literal["export_only", "sql_pipeline", "conversation"]:
+    """
+    Route after export_detector_node — a standalone export follow-up
+    ("now export that as excel") skips the SQL/conversational pipeline
+    entirely since export_detector_node already loaded the prior result it
+    needs. Otherwise falls back to the normal route_intent() decision
+    (export_format may still be set for a COMBINED request — that's picked
+    up by route_export() after the pipeline finishes, not here).
+    """
+    if state.get("export_only"):
+        return "export_only"
+    return route_intent(state)
+
+
+def route_export(
+    state: NLQueryState,
+) -> Literal["export", "none"]:
+    """
+    Route after result_analyzer/chat_node. Sends the turn's result to
+    export_tool_node when an export was requested AND the turn actually
+    produced something worth exporting — not after a failed/errored query,
+    since there's no meaningful result to report on.
+    """
+    if state.get("export_format") and not state.get("error_message") and not state.get("execution_error"):
+        return "export"
+    return "none"
 
 
 def route_table_selection(

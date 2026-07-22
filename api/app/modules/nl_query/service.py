@@ -81,6 +81,7 @@ def _initial_state(
     history:        list[BaseMessage] | None = None,
     allowed_tables: set[str] | None = None,
     glossary_context: str = "",
+    conversation_id: str = "",
 ) -> dict[str, Any]:
     """
     Return a fully-initialised NLQueryState dict for a fresh graph invocation.
@@ -100,6 +101,12 @@ def _initial_state(
     Glossary) — see app/modules/glossary/service.py's
     format_glossary_context(). Defaults to "" for callers that don't use
     this (the stateless one-shot endpoint, and any pre-M8 caller).
+
+    conversation_id: needed by agent/nodes/export_detector.py to look up a
+    PRIOR turn's result for a standalone "now export that as excel"
+    follow-up. Defaults to "" for the stateless one-shot endpoint, which has
+    no conversation to draw from (an export-only request there simply finds
+    no prior result and falls back to a normal conversational reply).
     """
     return {
         "question":         question,
@@ -134,6 +141,11 @@ def _initial_state(
         "narrative_summary": "",
         "error_message":     "",
         "messages":          history or [],
+        "conversation_id":         conversation_id,
+        "export_format":           "",
+        "export_only":             False,
+        "report_narrative":        "",
+        "export_artifacts_pending": [],
     }
 
 

@@ -144,7 +144,13 @@ async def result_analyzer_node(
 
 
 async def _generate_summary(narrative: str) -> str:
-    """Small, non-streamed call for the durable one-line recap (see module docstring above)."""
+    """
+    Small call for the durable one-line recap (see module docstring above).
+    Not streamed to the UI (nothing shown for this one — see module
+    docstring), but still consumed via .astream() internally rather than
+    .ainvoke(), purely so a cancellation lands somewhere Ollama can actually
+    notice — see sql_generator.py's node for the fuller explanation.
+    """
     try:
         summary_llm = ChatOllama(
             model=settings.ollama_narrative_model,
@@ -153,11 +159,15 @@ async def _generate_summary(narrative: str) -> str:
             num_predict=64,
             format="json",
         )
-        response = await summary_llm.ainvoke([
+        parts: list[str] = []
+        async for chunk in summary_llm.astream([
             SystemMessage(content=_SUMMARY_SYSTEM_PROMPT),
             HumanMessage(content=narrative),
-        ])
-        parsed = json.loads(response.content.strip())
+        ]):
+            text = chunk.content if hasattr(chunk, "content") else ""
+            if text:
+                parts.append(text)
+        parsed = json.loads("".join(parts).strip())
         summary = str(parsed.get("summary", "")).strip()
         return summary or narrative[:150]
     except Exception as exc:

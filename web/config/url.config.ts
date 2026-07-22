@@ -264,6 +264,10 @@ export const getInsight = (id: string) => `${baseURL}/api/v1/insights/${id}`;
 /** DELETE a saved insight (and its PDF). */
 export const deleteInsight = (id: string) => `${baseURL}/api/v1/insights/${id}`;
 
+/** GET a short-lived, pre-signed download URL for the insight's PDF. */
+export const getInsightDownloadUrl = (id: string) =>
+  `${baseURL}/api/v1/insights/${id}/download`;
+
 // ---------------------------------------------------------------------------
 // Shared chat artifacts (M4) — the "Shared files" sidebar drawer.
 // Backed by MinIO; see docs/MINIO_SETUP.md.

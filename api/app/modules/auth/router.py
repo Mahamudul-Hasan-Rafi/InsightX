@@ -36,7 +36,19 @@ _PKCE_COOKIE    = "pkce_verifier"
 _ACCESS_COOKIE  = "access_token"
 _ID_COOKIE      = "id_token"
 _REFRESH_COOKIE = "refresh_token"
-_STATE_TTL      = 900   # state + PKCE cookies live 15 min — covers slow logins, 2FA, etc.
+
+# state + PKCE cookies' lifetime. Was 15 min (covers a slow login/2FA) but
+# that was too tight in practice — a browser tab left open for a while
+# before the user actually completes the Keycloak login form would have the
+# state/pkce_verifier cookies expire before the /callback round trip
+# finished, surfacing as "Invalid or missing OAuth state — possible CSRF
+# attempt" even though nothing was actually wrong. Stretched to 1 day.
+# Trade-off: this widens the window during which a captured/leaked `state`
+# value could theoretically be replayed, from 15 min to 24h — acceptable
+# here since `state` is single-use per login attempt and this is an
+# internal tool, but worth knowing if this code is ever reused somewhere
+# more exposed.
+_STATE_TTL      = 86400
 
 
 # ---------------------------------------------------------------------------

@@ -106,7 +106,8 @@ async def chat_node(
     if _GREETING_RE.match(question):
         return {"narrative": _GREETING_RESPONSE}
 
-    return {"narrative": await _handle_conversational(question, history)}
+    glossary_context = state.get("glossary_context", "")
+    return {"narrative": await _handle_conversational(question, history, glossary_context)}
 
 
 # ── Intent handlers ───────────────────────────────────────────────────────────
@@ -177,12 +178,21 @@ async def _handle_schema_exploration(
     return "\n".join(lines)
 
 
-async def _handle_conversational(question: str, history: list[BaseMessage]) -> str:
+async def _handle_conversational(
+    question: str,
+    history: list[BaseMessage],
+    glossary_context: str = "",
+) -> str:
     """Use ChatOllama to answer general platform questions.
 
     `history` carries prior turns of the SAME conversation so a follow-up
     like "now tell me my name" resolves against what the user said earlier,
     instead of every turn being answered in isolation.
+
+    `glossary_context` (M8) is the same block sql_generator.py injects for
+    SQL-intent questions — added here too so a term the user explicitly
+    attached via the "@" picker is still honoured even when the question
+    gets classified as conversational rather than a data query.
     """
     writer = get_stream_writer()
     try:
@@ -192,12 +202,14 @@ async def _handle_conversational(question: str, history: list[BaseMessage]) -> s
             temperature=0.4,
             num_predict=256,
         )
+        messages: list[BaseMessage] = [SystemMessage(content=_PLATFORM_SYSTEM_PROMPT)]
+        if glossary_context:
+            messages.append(SystemMessage(content=glossary_context))
+        messages.extend(history)
+        messages.append(HumanMessage(content=question))
+
         parts: list[str] = []
-        async for chunk in llm.astream([
-            SystemMessage(content=_PLATFORM_SYSTEM_PROMPT),
-            *history,
-            HumanMessage(content=question),
-        ]):
+        async for chunk in llm.astream(messages):
             text = chunk.content if hasattr(chunk, "content") else ""
             if text:
                 parts.append(text)

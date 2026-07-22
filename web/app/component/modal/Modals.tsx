@@ -373,16 +373,22 @@ const ARTIFACT_ICON_CLASS: Record<ArtifactSummary["artifact_type"], string> = {
   csv: "blue",
   chart_spec: "purple",
   chart_image: "green",
+  pdf_report: "amber",
+  excel_export: "green",
 };
 const ARTIFACT_ICON_NAME: Record<ArtifactSummary["artifact_type"], string> = {
   csv: "table",
   chart_spec: "chart",
   chart_image: "image",
+  pdf_report: "table",
+  excel_export: "table",
 };
 const ARTIFACT_TYPE_LABEL: Record<ArtifactSummary["artifact_type"], string> = {
   csv: "CSV export",
   chart_spec: "Chart spec",
   chart_image: "Chart image",
+  pdf_report: "PDF report",
+  excel_export: "Excel export",
 };
 
 function timeAgo(iso: string): string {

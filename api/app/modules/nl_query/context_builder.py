@@ -115,6 +115,13 @@ def format_conversation_history(messages: list[BaseMessage]) -> str:
     it back in — it's what a correction like "why only status A, give me the
     count of all" actually needs to reference; the narrative alone isn't enough.
 
+    A turn the user has since thumbs-downed (additional_kwargs["is_correct"]
+    is False — see _load_recent_history) is rendered with an explicit
+    "MARKED INCORRECT" warning instead of being presented as plain prior
+    context. Without this, a hallucinated SQL/answer from turn N would look
+    exactly as trustworthy as a correct one to a similar question in turn
+    N+1..N+3, and the model would have every reason to imitate it again.
+
     Returns "" when there's no history — callers should omit the surrounding
     "Conversation So Far" heading entirely in that case, not emit it empty.
     """
@@ -127,8 +134,12 @@ def format_conversation_history(messages: list[BaseMessage]) -> str:
             lines.append(f"User: {msg.content}")
             continue
         sql = msg.additional_kwargs.get("sql")
+        marked_wrong = msg.additional_kwargs.get("is_correct") is False
         if sql:
-            lines.append(f"Assistant: [Previous SQL]: {sql}\n[Answer]: {msg.content}")
+            tag = " — ⚠ MARKED INCORRECT BY USER, DO NOT REPEAT THIS SQL/APPROACH" if marked_wrong else ""
+            lines.append(f"Assistant: [Previous SQL{tag}]: {sql}\n[Answer]: {msg.content}")
+        elif marked_wrong:
+            lines.append(f"Assistant (⚠ marked incorrect by user, do not repeat): {msg.content}")
         else:
             lines.append(f"Assistant: {msg.content}")
     return "\n".join(lines)

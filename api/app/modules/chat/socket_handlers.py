@@ -15,6 +15,16 @@ from app.modules.chat.service import run_message_pipeline
 
 logger = logging.getLogger(__name__)
 
+# conversation_id -> the asyncio.Task running that conversation's in-flight
+# run_message_pipeline(). Module-level (not per-connection) since a
+# cancel_message request could in principle arrive on a different sid than
+# the one that started the run (e.g. a reconnect mid-generation) — keying by
+# conversation_id, not sid, means cancellation isn't tied to a specific
+# socket connection surviving. One entry per conversation at a time: a new
+# send_message for the same conversation can't fire while the frontend has
+# it disabled during pendingTurn, so overwriting on a fresh run is safe.
+_running_tasks: dict[str, asyncio.Task] = {}
+
 
 def _extract_token(environ: dict) -> str | None:
     """Parse the access_token cookie out of the raw ASGI environ's Cookie header."""
@@ -99,11 +109,65 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     glossary_term_ids=glossary_term_ids,
                 ):
                     await sio.emit(event_name, event_data, room=sid)
+            except asyncio.CancelledError:
+                # run_message_pipeline() already emitted "cancelled" and
+                # persisted the partial turn before re-raising — nothing
+                # left to do here except let the task finish unwinding.
+                raise
             except Exception as exc:
                 logger.error("send_message task failed (sid=%s): %s", sid, exc)
                 await sio.emit("error", {"message": str(exc)}, room=sid)
+            finally:
+                # Only clear the registry entry if it's still THIS run — a
+                # brand-new message on the same conversation may have already
+                # replaced it by the time this finally block runs.
+                if _running_tasks.get(conversation_id) is asyncio.current_task():
+                    _running_tasks.pop(conversation_id, None)
 
         # Fired as an independent task (not awaited here) so the pipeline
         # keeps running — and still persists the assistant's message — even
-        # if this client disconnects before it finishes.
-        asyncio.create_task(_run())
+        # if this client disconnects before it finishes. Tracked by
+        # conversation_id so cancel_message can find and cancel it.
+        task = asyncio.create_task(_run())
+        _running_tasks[conversation_id] = task
+
+    @sio.on("cancel_message")
+    async def cancel_message(sid: str, data: dict) -> None:
+        """
+        data: {conversation_id: str}
+
+        Cancels the in-flight run_message_pipeline() task for this
+        conversation, if one exists. Cancelling the asyncio.Task interrupts
+        whatever it's currently awaiting — including an in-progress Ollama
+        call inside the LangGraph pipeline — which aborts that HTTP
+        connection. Ollama notices the disconnect and stops generating
+        server-side (not 100% guaranteed on every Ollama version, but this
+        is the actual mechanism — there's no separate Ollama "stop" API).
+        See run_message_pipeline()'s CancelledError handling for how the
+        partial turn gets persisted and reported back to the client.
+
+        Same ownership check as send_message: silently ignores a request
+        for a conversation that doesn't belong to this caller's tenant,
+        rather than letting one user cancel another's generation.
+        """
+        session = await sio.get_session(sid)
+        user = session["user"]
+
+        conversation_id = data.get("conversation_id", "")
+        try:
+            conv_uuid = uuid.UUID(conversation_id)
+        except ValueError:
+            return
+
+        async with AsyncSessionLocal() as db:
+            conv = await db.get(Conversation, conv_uuid)
+        if not conv or conv.tenant_id != user["tenant_id"]:
+            return
+
+        task = _running_tasks.get(conversation_id)
+        if task and not task.done():
+            task.cancel()
+            logger.info(
+                "Cancellation requested for conversation %s (sid=%s)",
+                conversation_id, sid,
+            )

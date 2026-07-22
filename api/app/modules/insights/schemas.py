@@ -41,6 +41,17 @@ class InsightDetail(BaseModel):
     conversation_id:   Optional[str] = None
     pdf_filename:      str
     pdf_size_bytes:    int
+    # A fresh pre-signed MinIO URL, computed on every GET (service.get_insight())
+    # — without this field declared here, Pydantic/FastAPI's response_model
+    # silently strips it from the JSON response even though the service layer
+    # returns it, and the frontend's <iframe src={insight.pdf_download_url}>
+    # renders blank.
     pdf_download_url:  str
     created_at:        str
     updated_at:        str
+
+
+class InsightDownloadResponse(BaseModel):
+    """Response for GET /api/v1/insights/{id}/download — mirrors ArtifactDownloadResponse."""
+    download_url:        str
+    expires_in_seconds:  int

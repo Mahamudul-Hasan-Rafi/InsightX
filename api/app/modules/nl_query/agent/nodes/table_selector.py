@@ -17,14 +17,13 @@ import logging
 import uuid
 from typing import Any
 
-from langchain_community.embeddings import OllamaEmbeddings
 from langchain_core.runnables import RunnableConfig
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.llm_factory import get_embeddings
 from app.modules.nl_query import context_builder
 from app.modules.nl_query.agent.state import NLQueryState
-from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -97,12 +96,11 @@ async def table_selector_node(
             }
         return {"selected_tables": tables}
 
-    # ── Embed the question via LangChain OllamaEmbeddings ────────────────────
+    # ── Embed the question via the tenant's chosen embedding model ────────────
+    # M9 — always Ollama (embedding is dim-locked to vector(1024); see
+    # app/core/llm_factory.py's get_embeddings docstring).
     try:
-        embedder = OllamaEmbeddings(
-            model=settings.ollama_embed_model,
-            base_url=settings.ollama_base_url,
-        )
+        embedder = await get_embeddings(tenant_id=tenant_id, db=db)
         q_vector: list[float] = await embedder.aembed_query(question)
         q_vec_str = "[" + ",".join(str(v) for v in q_vector) + "]"
     except Exception as exc:

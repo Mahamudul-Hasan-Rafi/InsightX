@@ -12,6 +12,12 @@ langchain-core==1.4.8
 langchain==1.3.2
 langchain-community==0.4.2
 langchain-ollama==1.1.0
+# M9 — OpenRouter integration goes through the OpenAI-compatible
+# adapter. Pinned EXACT to the version tested against the rest of this
+# LangChain 1.3.x / core 1.4.x stack. If bumping this, follow the same
+# discipline as the other langchain pins above — a full `pip install -r
+# requirements.txt` in a fresh venv is the only reliable check.
+langchain-openai==1.1.0
 langgraph==1.2.2
 langgraph-prebuilt==1.1.0
 # ─────────────────────────────────────────────────────────────────────────────

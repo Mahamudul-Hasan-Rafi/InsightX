@@ -314,3 +314,27 @@ export const putGlossaryTerm = (id: string) =>
 /** DELETE a term. */
 export const deleteGlossaryTerm = (id: string) =>
   `${baseURL}/api/v1/glossary/${id}`;
+
+// ---------------------------------------------------------------------------
+// Model Configuration (M9) — per-tenant Ollama/OpenRouter picks.
+// Reads are open to any authenticated user; writes are gated on the
+// `insightx-admin` realm role (see api/app/modules/model_config/router.py).
+// ---------------------------------------------------------------------------
+
+/** GET the tenant's effective config — includes has_api_key: bool, never the raw key. */
+export const getModelConfig = `${baseURL}/api/v1/model-config`;
+
+/** PUT partial update. Admin-only. */
+export const putModelConfig = `${baseURL}/api/v1/model-config`;
+
+/** DELETE the saved OpenRouter API key (and force use_cloud=false). Admin-only. */
+export const deleteOpenrouterKey = `${baseURL}/api/v1/model-config/openrouter-key`;
+
+/** GET installed local Ollama models (from the tenant's ollama_base_url). */
+export const getModelConfigAvailableLocal = `${baseURL}/api/v1/model-config/available/local`;
+
+/** GET OpenRouter catalog for this tenant's saved key. */
+export const getModelConfigAvailableCloud = `${baseURL}/api/v1/model-config/available/cloud`;
+
+/** POST validate a candidate OpenRouter key without persisting it. Admin-only. */
+export const postModelConfigTestOpenrouter = `${baseURL}/api/v1/model-config/test-openrouter`;

@@ -25,10 +25,10 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
-from langchain_ollama import ChatOllama
 from langgraph.config import get_stream_writer
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
+from app.core.llm_factory import get_chat
 from app.modules.nl_query.agent.state import NLQueryState
 
 logger = logging.getLogger(__name__)
@@ -83,6 +83,8 @@ async def result_analyzer_node(
     rows      = state.get("rows") or []
     row_count = state.get("row_count", 0)
     intent    = state.get("intent", "data_retrieval")
+    tenant_id = state["tenant_id"]
+    db: AsyncSession = config["configurable"]["db"]
 
     if row_count == 0:
         empty = "The query returned no results."
@@ -108,9 +110,10 @@ async def result_analyzer_node(
     writer = get_stream_writer()
 
     try:
-        narrative_llm = ChatOllama(
-            model=settings.ollama_narrative_model,
-            base_url=settings.ollama_base_url,
+        narrative_llm = await get_chat(
+            purpose="narrative",
+            tenant_id=tenant_id,
+            db=db,
             temperature=0.3,
             num_predict=512,
         )
@@ -133,7 +136,7 @@ async def result_analyzer_node(
         if not narrative:
             raise ValueError("Model returned an empty narrative")
 
-        summary = await _generate_summary(narrative)
+        summary = await _generate_summary(narrative, tenant_id=tenant_id, db=db)
         return {"narrative": narrative, "narrative_summary": summary}
 
     except Exception as exc:
@@ -143,7 +146,7 @@ async def result_analyzer_node(
         return {"narrative": fallback, "narrative_summary": fallback}
 
 
-async def _generate_summary(narrative: str) -> str:
+async def _generate_summary(narrative: str, *, tenant_id: str, db: AsyncSession) -> str:
     """
     Small call for the durable one-line recap (see module docstring above).
     Not streamed to the UI (nothing shown for this one — see module
@@ -152,9 +155,10 @@ async def _generate_summary(narrative: str) -> str:
     notice — see sql_generator.py's node for the fuller explanation.
     """
     try:
-        summary_llm = ChatOllama(
-            model=settings.ollama_narrative_model,
-            base_url=settings.ollama_base_url,
+        summary_llm = await get_chat(
+            purpose="narrative",
+            tenant_id=tenant_id,
+            db=db,
             temperature=0.2,
             num_predict=64,
             format="json",

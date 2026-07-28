@@ -146,7 +146,9 @@ async def generate_report(
     turns = _pair_up_turns(messages)
 
     synthesis = await generate_synthesis(
-        [{"question": t["question"], "narrative": t["narrative"]} for t in turns]
+        [{"question": t["question"], "narrative": t["narrative"]} for t in turns],
+        tenant_id=tenant_id,
+        db=db,
     )
 
     pdf_bytes = build_report_pdf(

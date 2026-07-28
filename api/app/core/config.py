@@ -106,28 +106,34 @@ class Settings(BaseSettings):
 
 
     # ── ─────────────────────────────────────────────────────────────────────
-    #    M3 — Local Ollama LLM configuration
+    #    M3 — Local Ollama LLM configuration (dev-mode defaults / bootstrap)
     # ── ─────────────────────────────────────────────────────────────────────
-        # Pull the required models with:
-    #   ollama pull nomic-embed-text     # embeddings
-    #   ollama pull sqlcoder:7b          # SQL generation (best for text-to-SQL)
-    #   ollama pull llama3.1:8b          # narrative generation
     #
-    # Fallback SQL models (if sqlcoder is not available):
-    #   ollama pull codellama:13b-instruct
-    #   ollama pull mistral:7b-instruct
+    # NOTE: as of M9 (Model Configuration), these Ollama settings act as
+    # the FALLBACK / initial-seed values for a tenant that has no row in
+    # `tenant_model_config` yet. Once a tenant admin visits the Settings
+    # modal and saves picks, the runtime resolves models per-request via
+    # `app/core/llm_factory.py`, not directly from these env vars. See
+    # `app/db/models/model_config.py` and `013_create_tenant_model_config.sql`.
     #
-    # nomic-embed-text produces 768-dimensional vectors.
-    # The m3_table_embeddings.embedding column is vector(768).
-    # If you change to a model with different dimensions you MUST drop and
-    # recreate the m3_table_embeddings table.
+    # Pull the required models with:
+    #   ollama pull snowflake-arctic-embed2:latest   # embeddings (1024-dim)
+    #   ollama pull qwen3-coder:30b                  # SQL + annotation
+    #   ollama pull llama3.1:8b                      # narrative
+    #
+    # DIM LOCK: `snowflake-arctic-embed2` produces 1024-dimensional vectors
+    # and the `m3_table_embeddings.embedding` column is `vector(1024)`. If
+    # you change to a model with different dimensions you MUST drop and
+    # recreate the m3_table_embeddings table. The frontend picker (via M9)
+    # only offers embed models from `app/core/model_allowlist.py`, and the
+    # backend re-validates on save.
     # ─────────────────────────────────────────────────────────────────────────
 
     # URL of the local Ollama server.
     ollama_base_url: str = "http://10.11.200.99:11434"
 
     # Model for generating vector embeddings of table descriptions.
-    # nomic-embed-text: 768-dim, fast on CPU, purpose-built for retrieval.
+    # snowflake-arctic-embed2: 1024-dim, purpose-built for retrieval.
     ollama_embed_model: str = "snowflake-arctic-embed2:latest"
 
     # Model for SQL generation (text-to-SQL).
@@ -151,6 +157,15 @@ class Settings(BaseSettings):
     # Local 7B models on consumer GPUs take ~10-30s.
     # 13B models may need 60-120s on CPU.
     ollama_timeout_seconds: int = 120
+
+    # ── M9 — OpenRouter (cloud provider) ─────────────────────────────────────
+    #
+    # Only the DEFAULT endpoint lives in env — the actual API key is stored
+    # encrypted per-tenant on the `tenant_model_config` row (never in .env,
+    # never returned in an API response). Individual tenants may override
+    # this endpoint by setting `openrouter_endpoint` on their config row
+    # (e.g. to point at a self-hosted OpenRouter-compatible proxy).
+    openrouter_default_endpoint: str = "https://openrouter.ai/api/v1"
 
     # ── M3 query execution safety limits ─────────────────────────────────────
     #

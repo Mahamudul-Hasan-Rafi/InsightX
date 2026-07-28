@@ -35,10 +35,9 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
-from langchain_ollama import ChatOllama
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
+from app.core.llm_factory import get_chat, resolve_model_name
 from app.modules.nl_query import context_builder
 from app.modules.nl_query.agent.state import (
     MAX_EXECUTION_RETRIES,
@@ -100,12 +99,18 @@ async def sql_generator_node(
         state.get("messages") or []
     )
 
+    # Resolve the effective SQL model name for THIS tenant right now — used
+    # for model-specific prompt formatting (sqlcoder/qwen/llama3.x heuristics
+    # in build_sql_prompt). Cloud models fall through to the generic path.
+    effective_sql_model = await resolve_model_name(
+        purpose="sql", tenant_id=tenant_id, db=db,
+    )
     prompt = context_builder.build_sql_prompt(
         question=question,
         schema_name=schema_name,
         schema_context=schema_ctx,
         join_paths=join_paths,
-        sql_model=settings.ollama_sql_model,
+        sql_model=effective_sql_model,
         engine=engine,
         conversation_history=conversation_history,
     )
@@ -157,9 +162,13 @@ async def sql_generator_node(
             "SQL exec-retry %d/%d for: %.80s | db error: %s",
             exec_retry_count, MAX_EXECUTION_RETRIES, question, prev_exec_error[:120],
         )
-    llm = ChatOllama(
-        model=settings.ollama_sql_model,
-        base_url=settings.ollama_base_url,
+    # M9 — LLM factory picks Ollama or OpenRouter (ChatOllama or ChatOpenAI)
+    # based on this tenant's `provider_sql`. Streaming/tool-binding/cancel
+    # semantics are identical to the pre-M9 inline ChatOllama construction.
+    llm = await get_chat(
+        purpose="sql",
+        tenant_id=tenant_id,
+        db=db,
         temperature=0,
         num_predict=1024,
         stop=["###", "---", "\n\n\n"],
@@ -167,7 +176,7 @@ async def sql_generator_node(
 
     logger.info(
         "Generating SQL via %s (retry=%d): %.80s",
-        settings.ollama_sql_model, retry_count, question,
+        effective_sql_model, retry_count, question,
     )
 
     # Streamed (not .ainvoke()) even though no token is surfaced to the UI —

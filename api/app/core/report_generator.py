@@ -33,7 +33,7 @@ from typing import Any, Optional
 from xml.sax.saxutils import escape as _xml_escape
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_ollama import ChatOllama
+from sqlalchemy.ext.asyncio import AsyncSession
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
@@ -49,7 +49,7 @@ from reportlab.platypus import (
 )
 
 from app.core.chart_renderer import render_visualization_png
-from app.core.config import settings
+from app.core.llm_factory import get_chat
 
 logger = logging.getLogger(__name__)
 
@@ -87,13 +87,19 @@ _SYNTHESIS_SYSTEM_PROMPT = (
 )
 
 
-async def generate_synthesis(turns: list[dict]) -> str:
+async def generate_synthesis(
+    turns: list[dict],
+    *,
+    tenant_id: str,
+    db: AsyncSession,
+) -> str:
     """
     turns: [{"question": str, "narrative": str}, ...] — one entry per
-    successful chat turn, in order. Uses the SAME model
-    (settings.ollama_narrative_model) the per-turn narratives already use —
-    see app/modules/nl_query/agent/nodes/result_analyzer.py, which this
-    mirrors the ChatOllama construction of.
+    successful chat turn, in order. M9 — routes through the LLM factory
+    (purpose="narrative"), so a tenant that has switched narrative
+    generation to OpenRouter gets the same cloud model here too, keeping
+    the report tone consistent with the per-turn narratives already in
+    the conversation.
     """
     if not turns:
         return "This conversation has no completed queries to summarise yet."
@@ -104,9 +110,10 @@ async def generate_synthesis(turns: list[dict]) -> str:
     )
 
     try:
-        llm = ChatOllama(
-            model=settings.ollama_narrative_model,
-            base_url=settings.ollama_base_url,
+        llm = await get_chat(
+            purpose="narrative",
+            tenant_id=tenant_id,
+            db=db,
             temperature=0.3,
             num_predict=1024,
         )

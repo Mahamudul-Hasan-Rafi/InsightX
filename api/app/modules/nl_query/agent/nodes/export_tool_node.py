@@ -43,12 +43,11 @@ from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
-from langchain_ollama import ChatOllama
 from langgraph.prebuilt import create_react_agent
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
+from app.core.llm_factory import get_chat
 from app.db.models.datasource import Datasource
 from app.modules.nl_query.agent.state import NLQueryState
 from app.modules.nl_query.agent.tools.excel_tool import build_excel_export
@@ -142,10 +141,19 @@ async def export_tool_node(
     tools = [generate_pdf_report, generate_excel_export]
 
     try:
-        agent = create_react_agent(
-            ChatOllama(model=settings.ollama_narrative_model, base_url=settings.ollama_base_url, temperature=0),
-            tools,
+        # M9 — factory-built chat model. Preserves the pre-M9 choice of
+        # `ollama_narrative_model` (a general-purpose reasoning model, not
+        # the SQL-specialized coder model) for the tool-calling loop.
+        # Whether an OpenRouter cloud model supports tool-calling depends
+        # on the specific downstream model; if it doesn't, the
+        # deterministic fallback below still fires.
+        chat_llm = await get_chat(
+            purpose="narrative",
+            tenant_id=state["tenant_id"],
+            db=db,
+            temperature=0,
         )
+        agent = create_react_agent(chat_llm, tools)
         await agent.ainvoke(
             {"messages": [SystemMessage(content=_SYSTEM_PROMPT), HumanMessage(content=question)]},
             config={"recursion_limit": 6},

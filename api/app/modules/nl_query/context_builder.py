@@ -86,11 +86,11 @@ import uuid
 from typing import Any
 
 from langchain_core.messages import BaseMessage, HumanMessage
-from langchain_ollama import OllamaEmbeddings
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.llm_factory import get_embeddings
 from app.modules.nl_query.schema_graph import build_schema_graph_sync, find_join_paths_sync
 
 logger = logging.getLogger(__name__)
@@ -354,10 +354,8 @@ async def index_schema(
         doc_texts.append(doc)
 
     # ── 5. Batch embed all documents in a single Ollama call ──────────────────
-    embedder = OllamaEmbeddings(
-        model=settings.ollama_embed_model,
-        base_url=settings.ollama_base_url,
-    )
+    # M9 — factory picks the tenant's chosen embed model + base_url.
+    embedder = await get_embeddings(tenant_id=tenant_id, db=db)
 
     try:
         vectors: list[list[float]] = await embedder.aembed_documents(doc_texts)
@@ -475,10 +473,8 @@ async def index_single_table(
 
     doc_text = _build_table_document(schema_name, table_name, tdesc, cols, rels)
 
-    embedder = OllamaEmbeddings(
-        model=settings.ollama_embed_model,
-        base_url=settings.ollama_base_url,
-    )
+    # M9 — factory picks the tenant's chosen embed model + base_url.
+    embedder = await get_embeddings(tenant_id=tenant_id, db=db)
     try:
         vector  = await embedder.aembed_query(doc_text)
         vec_str = "[" + ",".join(str(v) for v in vector) + "]"
@@ -654,10 +650,8 @@ async def select_relevant_tables(
         return [row[0] for row in result.all()]
 
     try:
-        embedder  = OllamaEmbeddings(
-            model=settings.ollama_embed_model,
-            base_url=settings.ollama_base_url,
-        )
+        # M9 — factory picks the tenant's chosen embed model + base_url.
+        embedder  = await get_embeddings(tenant_id=tenant_id, db=db)
         q_vector  = await embedder.aembed_query(question)
         q_vec_str = "[" + ",".join(str(v) for v in q_vector) + "]"
     except Exception as e:

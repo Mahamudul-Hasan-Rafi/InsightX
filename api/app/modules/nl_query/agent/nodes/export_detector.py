@@ -51,11 +51,10 @@ from typing import Any, Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
-from langchain_ollama import ChatOllama
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
+from app.core.llm_factory import get_chat
 from app.db.models.chat import ChatMessage
 from app.db.models.nl_query import NLQueryHistory
 from app.modules.nl_query.agent.state import NLQueryState
@@ -112,12 +111,18 @@ def _heuristic_export_only(question: str) -> bool:
     return not meaningful
 
 
-async def _classify_export_only(question: str) -> Optional[bool]:
+async def _classify_export_only(
+    question: str,
+    *,
+    tenant_id: str,
+    db,
+) -> Optional[bool]:
     """Returns None on any LLM failure so the caller can fall back to the heuristic."""
     try:
-        llm = ChatOllama(
-            model=settings.ollama_narrative_model,
-            base_url=settings.ollama_base_url,
+        llm = await get_chat(
+            purpose="narrative",
+            tenant_id=tenant_id,
+            db=db,
             temperature=0,
             format="json",
         )
@@ -219,7 +224,10 @@ async def export_detector_node(
     if not export_format:
         return {"export_format": "", "export_only": False}
 
-    export_only = await _classify_export_only(question)
+    db: AsyncSession = config["configurable"]["db"]
+    export_only = await _classify_export_only(
+        question, tenant_id=state["tenant_id"], db=db,
+    )
     if export_only is None:
         export_only = _heuristic_export_only(question)
 
@@ -230,7 +238,7 @@ async def export_detector_node(
         return {"export_format": export_format, "export_only": False}
 
     # Pure follow-up ("now export that as excel") — needs a prior result.
-    db: AsyncSession = config["configurable"]["db"]
+    # `db` already bound above for the export_only LLM call.
     conversation_id = state.get("conversation_id", "")
     prior = (
         await _load_previous_result(conversation_id, state["tenant_id"], db)

@@ -202,11 +202,18 @@ async def run_query(
             await db.flush()
             raise RuntimeError(error)
 
+        # M9 — resolve which model actually served this request (Ollama or
+        # OpenRouter) for the history row and response payload.
+        from app.core.llm_factory import resolve_model_name
+        effective_sql_model = await resolve_model_name(
+            purpose="sql", tenant_id=tenant_id, db=db,
+        )
+
         # Persist history fields
         history.generated_sql   = result.get("generated_sql", "")
         history.executed_sql    = result.get("generated_sql", "")
         history.tables_selected = result.get("selected_tables") or []
-        history.model_used      = settings.ollama_sql_model
+        history.model_used      = effective_sql_model
         history.row_count       = result.get("row_count", 0)
         history.exec_ms         = result.get("exec_ms", 0)
         await db.flush()
@@ -222,7 +229,7 @@ async def run_query(
             "exec_ms":     result.get("exec_ms", 0),
             "narrative":   result.get("narrative", ""),
             "tables_used": result.get("selected_tables") or [],
-            "model_used":  settings.ollama_sql_model,
+            "model_used":  effective_sql_model,
             "visualization": result.get("visualization"),
         }
 
@@ -295,17 +302,22 @@ async def generate_sql_preview(
         schema_ctx, join_paths = await context_builder.build_schema_context(
             datasource_id, schema_name, tenant_id, selected, db, engine=engine,
         )
+        # M9 — resolve effective SQL model for prompt formatting + LLM build.
+        from app.core.llm_factory import get_chat, resolve_model_name
+        effective_sql_model = await resolve_model_name(
+            purpose="sql", tenant_id=tenant_id, db=db,
+        )
         prompt = context_builder.build_sql_prompt(
             question, schema_name, schema_ctx, join_paths,
-            settings.ollama_sql_model, engine=engine,
+            effective_sql_model, engine=engine,
         )
 
         from langchain_core.messages import HumanMessage
-        from langchain_ollama import ChatOllama
 
-        llm = ChatOllama(
-            model=settings.ollama_sql_model,
-            base_url=settings.ollama_base_url,
+        llm = await get_chat(
+            purpose="sql",
+            tenant_id=tenant_id,
+            db=db,
             temperature=0,
             num_predict=1024,
             stop=["###", "---", "\n\n\n"],
@@ -332,14 +344,14 @@ async def generate_sql_preview(
 
         history.generated_sql   = sql_to_show
         history.tables_selected = selected
-        history.model_used      = settings.ollama_sql_model
+        history.model_used      = effective_sql_model
         await db.flush()
 
         return {
             "query_id":    query_id,
             "sql":         sql_to_show,
             "tables_used": selected,
-            "model_used":  settings.ollama_sql_model,
+            "model_used":  effective_sql_model,
             "warning":     warning,
         }
 
@@ -410,12 +422,16 @@ async def execute_confirmed_sql(
         columns=exec_result["columns"],
         rows=exec_result["rows"],
         row_count=exec_result["row_count"],
+        tenant_id=tenant_id,
+        db=db,
     )
     visualization = await build_visualization(
         question=question,
         columns=exec_result["columns"],
         rows=exec_result["rows"],
         row_count=exec_result["row_count"],
+        tenant_id=tenant_id,
+        db=db,
     )
 
     if hist:
@@ -552,10 +568,13 @@ async def _generate_narrative(
     columns:   list[str],
     rows:      list[Any],
     row_count: int,
+    *,
+    tenant_id: str,
+    db:        AsyncSession,
 ) -> str:
     """Narrative fallback used by execute_confirmed_sql (no graph available)."""
     from langchain_core.messages import HumanMessage, SystemMessage
-    from langchain_ollama import ChatOllama
+    from app.core.llm_factory import get_chat
 
     preview = "\n".join(
         ", ".join(str(v) for v in row) for row in rows[:5]
@@ -570,9 +589,10 @@ async def _generate_narrative(
     )
 
     try:
-        llm = ChatOllama(
-            model=settings.ollama_narrative_model,
-            base_url=settings.ollama_base_url,
+        llm = await get_chat(
+            purpose="narrative",
+            tenant_id=tenant_id,
+            db=db,
             temperature=0.3,
             num_predict=512,
         )

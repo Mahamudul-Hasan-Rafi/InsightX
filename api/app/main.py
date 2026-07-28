@@ -39,6 +39,7 @@ from app.modules.chat.socket_handlers import register_handlers as register_chat_
 from app.modules.artifacts.router import router as artifacts_router
 from app.modules.insights.router import router as insights_router
 from app.modules.glossary.router import router as glossary_router
+from app.modules.model_config.router import router as model_config_router
 
 # Register all ORM models with Base.metadata (import side-effects)
 import app.db.models.annotation  # noqa: F401 — registers models with Base.metadata
@@ -47,6 +48,7 @@ import app.db.models.chat        # noqa: F401  ← M3 chat sessions
 import app.db.models.artifact    # noqa: F401  ← "Shared files" chat artifacts (MinIO-backed)
 import app.db.models.insight     # noqa: F401  ← M4 saved insights
 import app.db.models.glossary    # noqa: F401  ← M8 tools glossary
+import app.db.models.model_config  # noqa: F401  ← M9 tenant model configuration
 
 logger = logging.getLogger(__name__)
 
@@ -227,6 +229,7 @@ def create_app() -> FastAPI:
     app.include_router(artifacts_router, prefix="/api/v1/artifacts", tags=["M4 — Shared Artifacts"])
     app.include_router(insights_router, prefix="/api/v1/insights", tags=["M4 — Insights"])
     app.include_router(glossary_router, prefix="/api/v1/glossary", tags=["M8 — Tools Glossary"])
+    app.include_router(model_config_router, prefix="/api/v1/model-config", tags=["M9 — Model Configuration"])
 
     return app
 

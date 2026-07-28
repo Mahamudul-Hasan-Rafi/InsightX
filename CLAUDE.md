@@ -4,15 +4,38 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 AI assistant guide for the InsightX repository. Read this before touching any file.
 
+> **Requirements, per-module progress, and design-decision rationale live in `CLAUDE.local.md`**
+> (gitignored, not tracked in git — see `docs/local/requirements.md` for the full user-story
+> traceability matrix). This file (`CLAUDE.md`) only covers what's stable enough to commit:
+> dev commands, architecture, auth, and coding conventions. Read `CLAUDE.local.md` first in any
+> new session for "what's done, what's not, what to watch out for."
+
 ## What Is InsightX
 
 InsightX is a full-stack agentic reporting platform. Users register enterprise databases,
-browse permission-scoped schema metadata, and later query data in natural language to build
+browse permission-scoped schema metadata, and query data in natural language to build
 shareable insights.
 
 Heavily comment the generated code for explainability.
 
 Only `web/` and `api/` are active today. `infra/`, `job/`, and `mcp/` are placeholders.
+
+**Module status at a glance** (`M5`–`M11` are effectively unstarted beyond what's noted; see
+`CLAUDE.local.md` for the full gap analysis against `docs/local/requirements.md`):
+
+| Module | Status | Notes |
+| ------ | ------ | ----- |
+| M1 — Datasource Onboarding | ✅ Complete | Kerberos is wired but non-functional today — needs Oracle Thick Mode init, not called anywhere; always returns `UNSUPPORTED_CONFIG` |
+| M2 — Data Dictionary / Annotations | ✅ Complete | Includes AI-assisted description generation (SSE) |
+| M3 — NL-to-SQL + Chat | ✅ Complete | 9 of 12 `VISUALIZATION_SPEC.md` vizTypes are auto-detected; `waterfall_chart`/`sankey_diagram`/`gauge_chart` have frontend components but no backend producer yet |
+| M4 — Insights & Shared Artifacts | ✅ Complete | "Insight" = whole-conversation PDF export, not a per-query saved chart |
+| M5 — Insight History & Versioning | ⬜ Not started | No version/snapshot/restore/diff anywhere |
+| M6 — Export Insight | 🟡 Partial | CSV, chart PNG, whole-conversation PDF, and per-turn PDF/Excel report export all exist; no scheduled email export, public share links, embed/iframe widgets, or watermarking |
+| M7 — Notifications & Alerts | ⬜ Not started | `NotificationsDrawer` in the frontend is a static mock fed from dummy data, no backend |
+| M8 — Tools Glossary | 🟡 Partial | CRUD + datasource scoping + chat "@" mention integration done; no full-text search, CSV/JSON import-export, or term versioning |
+| M9 — Model Configuration | 🟡 Partial | Per-tenant Ollama + OpenRouter provider selection, encrypted OpenRouter API key, live re-config (no restart). Settings modal in the frontend is real. No LM Studio, no other cloud providers, no token usage tracking, no per-provider benchmarking UI |
+| M10 — Auth & RBAC/ABAC | 🟡 Partial | Real Keycloak OIDC/PKCE + coarse RBAC + per-resource (datasource/table) scoping; no true ABAC (PII/sensitivity tags are captured but never enforced), no SAML, no MFA, no permission-matrix UI, no auth audit log |
+| M11 — API/SDK/Widgets | ⬜ Not started | Only FastAPI's default `/docs`; no SDK, GraphQL, widgets, rate limiting, or webhooks. `developers/page.tsx` is a non-functional mock |
 
 ---
 
@@ -55,6 +78,8 @@ Interactive API docs: http://localhost:8091/docs
 
 `app.main:app` is a Socket.IO ASGI app wrapping the FastAPI app (`socketio.ASGIApp(sio, other_asgi_app=fastapi_app)`), not the FastAPI instance directly — this is why it still works as a single `uvicorn` target despite chat now running over WebSockets (see Module 3 below).
 
+**Always install from `requirements.txt` as a whole, never package-by-package.** The LangChain/LangGraph pins and the `starlette` pin are both deliberately exact (`==`, not `>=`) — the file's own comments explain two past incidents where installing individually (or pasting in a broader `pip freeze`) silently drifted the resolved versions into an incompatible state (`mcp`'s resolver wants a newer Starlette whose `Router` API breaks FastAPI 0.115.5).
+
 ### Backend `.env`
 
 `CREDENTIAL_ENCRYPTION_KEY` is required. `DATABASE_URL` defaults to PostgreSQL in code;
@@ -90,6 +115,8 @@ OLLAMA_NARRATIVE_MODEL=llama3.1:8b
 OLLAMA_TIMEOUT_SECONDS=120
 ```
 
+`OLLAMA_*` values act as the **bootstrap defaults** for any tenant that has no `tenant_model_config` row yet (M9). Once an admin opens the Settings modal and saves picks, the runtime resolves the model per-request from that table via `app/core/llm_factory.py` — no restart needed. See the M9 section below for the full flow. `OPENROUTER_DEFAULT_ENDPOINT` is the only OpenRouter env var; API keys are stored encrypted per tenant, never in `.env`.
+
 ---
 
 ## Architecture
@@ -99,13 +126,13 @@ Browser (Next.js :3000)
   └─ /api/* rewritten → FastAPI :8091 (next.config.ts proxy)
         ├─ /api/auth/*           BFF OAuth (Keycloak PKCE S256 flow, HttpOnly cookies)
         ├─ /api/v1/datasources   M1 — register + test database connections
-        ├─ /api/v1/annotations   M2 — table/column annotations + FK relationships
+        ├─ /api/v1/annotations   M2 — table/column annotations + FK relationships + AI-assisted generation
         ├─ /api/v1/nl-query      M3 — NL-to-SQL via local Ollama LLM (+ LangGraph agent)
         ├─ /api/v1/chat          M3 — chat session CRUD (REST); live messaging over Socket.IO
         ├─ /api/v1/insights      M4 — export a chat conversation as a saved, shareable PDF
         ├─ /api/v1/artifacts     M4 — "Shared files" drawer (chart images, exports; MinIO-backed)
         ├─ /api/v1/glossary      M8 — business-term glossary, referenced from chat via glossary_term_ids
-        ├─ Socket.IO (same ASGI app, see Module 3) — realtime chat send_message event
+        ├─ Socket.IO (same ASGI app, see Module 3) — realtime chat send_message/cancel_message events
         ├─ Metadata DB (PostgreSQL — datasources, annotations, query history, conversations, insights, glossary)
         └─ Target DBs (runtime connections from user registrations)
               ├─ PostgreSQL via asyncpg
@@ -136,14 +163,18 @@ Docker Compose maps the frontend to host port `5500` (container listens on `5500
 - All routes live under `web/app/` (App Router — not Pages Router).
 - **URL config** — every backend endpoint string lives in `web/config/url.config.ts`. Never hardcode a host or read `process.env` for an API URL anywhere else. Only `NEXT_PUBLIC_BASE_URL` is required.
 - **HTTP layer** — all API calls go through `web/lib/utils/fetch.utils.ts` (`get`, `post`, `put`, `del`, `patch`). It wraps `authFetch` from `web/lib/utils/auth-fetch.utils.ts`, which adds `credentials: 'include'` (sends HttpOnly auth cookies) and redirects to `/api/auth/login` on 401.
-- **TypeScript types** live in `web/lib/types/interface/features/` (e.g. `datasource.interface.ts`, `auth.interface.ts`). These mirror the backend Pydantic models — keep them in sync when changing schemas.
+- **Data fetching is SWR-only.** Every wired page (`datasource`, `glossary`, `insight`, sidebar conversation/insight lists) uses `useSWR`/`useSWRMutation` exclusively — there is no separate "getter/fetcher" abstraction layer beyond `fetch.utils.ts`. When adding a new module's frontend, follow this same pattern: add URLs to `url.config.ts`, call `get`/`post`/`del` as the SWR fetcher, don't write a bespoke `useEffect` fetch.
+- **Redux Toolkit is present but effectively unused for product state.** `lib/redux/store.ts` only registers the leftover demo `counterSlice`, and `useAppSelector`/`useAppDispatch` appear nowhere outside `component/dev/ReduxTest.tsx`. Real app state lives in React Context (auth — `AuthProvider.tsx`), SWR caches (almost everything else), or local `useState`/`useRef` (chat state in `insight/page.tsx`). Don't reach for Redux for a new feature unless explicitly asked — it isn't the established pattern despite being in `package.json`.
+- **TypeScript types** live in `web/lib/types/interface/features/` (e.g. `datasource.interface.ts`, `auth.interface.ts`, `annotation.interface.ts`, `glossary.interface.ts`, `chat.interface.ts`, `insight.interface.ts`, `artifact.interface.ts`, `visualization.interface.ts`). These mirror the backend Pydantic models — keep them in sync when changing schemas. (NL-query response types are the one exception — they're currently inlined in `insight/page.tsx` rather than a dedicated interface file.)
 - **Engine metadata** (`web/config/engines.ts`) is mirrored in `api/app/config/engines_config.py` — update **both** when adding a new engine.
+- **Placeholder pages — do not assume these are wired up:** `dashboard/page.tsx` (static empty-state), `users/page.tsx` (static empty-state, no user list or role assignment, no matching backend endpoints), `developers/page.tsx` (renders hardcoded API keys/endpoints from `lib/dummy-data.ts`; buttons have no handlers). The Settings modal and Notifications drawer in `component/modal/Modals.tsx` are also static mocks fed from `dummy-data.ts` — no `useSWR`, no API calls, "Save"/"Mark all read" buttons don't do anything.
+- `component/insight/BarChart.tsx` and `component/insight/LineChart.tsx` are orphaned legacy components from an earlier mock UI — superseded by `component/visualization/*`. Nothing imports them; don't build on them.
 
 ---
 
 ## Backend (`api/`)
 
-**Stack:** FastAPI · SQLAlchemy 2.0 async ORM · Pydantic v2 · asyncpg · python-oracledb · pyodbc · Cryptography (AES-256-GCM) · httpx · PyJWT
+**Stack:** FastAPI · SQLAlchemy 2.0 async ORM · Pydantic v2 · asyncpg · python-oracledb · pyodbc · Cryptography (AES-256-GCM) · httpx · PyJWT · LangGraph/LangChain (Ollama-backed)
 
 **Feature-module layout** — every module owns its own slice:
 
@@ -155,16 +186,18 @@ api/app/modules/<module>/
   drivers/       ← per-engine adapters (datasources only)
 ```
 
-**Authentication:** `get_current_user()` in `api/app/core/security.py` resolves the caller from the `access_token` HttpOnly cookie (BFF flow) or an `Authorization: Bearer` header (service-to-service). When `KEYCLOAK_URL` is empty it returns a hardcoded dev user so all endpoints work locally without Keycloak.
+Active modules today: `datasources`, `annotations`, `nl_query` (+ `agent/` LangGraph subpackage), `chat`, `insights`, `artifacts`, `glossary`, `auth`.
+
+**Authentication:** `get_current_user()` in `api/app/core/security.py` resolves the caller from the `access_token` HttpOnly cookie (BFF flow) or an `Authorization: Bearer` header (service-to-service), verifying the JWT against Keycloak's JWKS (cached ~1h, 300s clock leeway, forces one refresh on an unrecognized `kid`). When `KEYCLOAK_URL` is empty it returns a hardcoded dev user so all endpoints work locally without Keycloak.
 
 **Authorization:** two layers, both in `api/app/core/guards.py`. `insightx-admin` (realm role) bypasses both.
 
 - `require_role(role)` — coarse, all-or-nothing dependency factory for a single named client role (e.g. `Depends(require_role("feat:datasource:create"))`). 403s the whole request if the caller lacks it.
-- `get_allowed_datasources(current_user)` / `get_allowed_tables(current_user, ds_id)` — fine-grained, derive the *set* of resource names a user may see from `feat:{datasource_name}:read` / `table:{table_name}:read` client roles, and are threaded into service-layer functions to filter results (list datasources, chat/insight queries) rather than reject the request outright. `None` return means "unrestricted" (the admin-bypass sentinel) — an empty set would incorrectly mean "no access to anything."
+- `get_allowed_datasources(current_user)` / `get_allowed_tables(current_user, ds_id)` — fine-grained, derive the *set* of resource names a user may see from `feat:{datasource_name}:read` / `table:{table_name}:read` client roles, and are threaded into service-layer functions to filter results (list datasources, chat/insight queries) rather than reject the request outright. `None` return means "unrestricted" (the admin-bypass sentinel) — an empty set would incorrectly mean "no access to anything." **This is the app's only ABAC-like mechanism, and it's datasource/table-level only** — there is no row-level or column-level enforcement (see PII/sensitivity note under Module 2).
 
 These per-resource roles aren't hand-provisioned in Keycloak — `api/app/core/keycloak_roles.py` derives and syncs them automatically by live-introspecting each registered datasource's `default_schema` (not gated on M2 annotations). It runs on every backend startup (`main.py`'s `lifespan()`), right after a new datasource is created, and via `api/scripts/publish_keycloak_roles.py` for a manual dry-run/apply. It authenticates to Keycloak's Admin REST API with a separate realm-admin service account (`settings.keycloak_admin_*`), not the InsightX client's own OAuth credentials.
 
-New modules that need mutation-gating but don't have a role provisioned yet (e.g. glossary) currently fall back to plain `Depends(get_current_user)` for writes — see the module docstring in `api/app/modules/glossary/router.py` before tightening this.
+New modules that need mutation-gating but don't have a role provisioned yet (e.g. glossary, and annotations' `/generate` endpoint which requires `feat:annotation:generate` — also not auto-provisioned) currently fall back to plain `Depends(get_current_user)` for writes, or require manually creating the role in Keycloak — see the module docstring in `api/app/modules/glossary/router.py` before tightening this.
 
 **Credential security:** credentials are encrypted with AES-256-GCM in `credential_encryptor.py` before any DB write, and decrypted only at connection-test time. The format stored in the DB is `iv:tag:ciphertext` (all hex).
 
@@ -186,7 +219,7 @@ The backend drives the full OAuth dance so JavaScript never touches raw tokens.
 | POST   | `/refresh`  | Rotate access_token using refresh_token cookie                        |
 | GET    | `/logout`   | Revoke Keycloak session, clear all auth cookies, redirect to `/login` |
 
-Key files: `api/app/modules/auth/router.py`, `api/app/core/security.py`, `api/app/core/guards.py`, `api/app/core/config.py`, `web/app/component/AuthProvider.tsx`, `web/lib/utils/auth-fetch.utils.ts`.
+Key files: `api/app/modules/auth/router.py`, `api/app/core/security.py`, `api/app/core/guards.py`, `api/app/core/config.py`, `web/app/component/auth/AuthProvider.tsx`, `web/lib/utils/auth-fetch.utils.ts`.
 
 **Dev mode:** set `KEYCLOAK_URL=` (empty) — `/login` skips Keycloak and sets a placeholder cookie; `/me` returns a hardcoded dev identity; `require_role` passes all requests through.
 
@@ -194,28 +227,38 @@ Key files: `api/app/modules/auth/router.py`, `api/app/core/security.py`, `api/ap
 
 **Keycloak registration requirement:** `REDIRECT_URI` must be added to the Keycloak client's valid Redirect URIs. Default dev value: `http://localhost:8091/api/auth/callback`.
 
+**What's not here (M10 gaps):** no SAML 2.0, no local username/password + MFA (auth is exclusively Keycloak OIDC), no permission-matrix admin UI (role assignment happens only in Keycloak's own admin console or via the auto-sync script above), no persisted auth audit log (only `print()` statements in `auth/router.py`), no API-key management for service accounts. `users/page.tsx` in the frontend is a placeholder for what a permission-matrix UI would eventually need to become.
+
 ---
 
 ## Module 1 — Datasource Onboarding (complete)
 
-Six REST endpoints under `/api/v1/datasources`:
+Ten distinct operations under `/api/v1/datasources` (twelve route decorators counting the dual-path `""`/`"/"` aliases on create/list):
 
-| Method | Path           | Purpose                                                   |
-| ------ | -------------- | --------------------------------------------------------- |
-| POST   | `/test`        | Pre-save connection test (plaintext creds, not persisted) |
-| POST   | `/upload`      | Upload TLS cert / Oracle Wallet / Kerberos keytab         |
-| POST   | `/`            | Create and persist datasource (encrypts creds)            |
-| GET    | `/`            | List all datasources (creds stripped from response)       |
-| POST   | `/{id}/test`   | Re-test a saved datasource (decrypts creds at runtime)    |
-| GET    | `/{id}/schema` | Discover accessible schema objects                        |
+| Method | Path                       | Purpose                                                    |
+| ------ | -------------------------- | ----------------------------------------------------------- |
+| POST   | `/test`                    | Pre-save connection test (plaintext creds, not persisted)  |
+| POST   | `/upload`                  | Upload TLS cert / Oracle Wallet / Kerberos keytab           |
+| POST   | `/`                        | Create and persist datasource (encrypts creds)              |
+| GET    | `/`                        | List all datasources (creds stripped from response)        |
+| POST   | `/{id}/test`               | Re-test a saved datasource (decrypts creds at runtime)      |
+| GET    | `/{id}/schema`             | Discover accessible schema objects                          |
+| GET    | `/{id}/tables`             | Paginated table/view browser for `default_schema`           |
+| GET    | `/{id}/search`             | Table name search within `default_schema`                   |
+| GET    | `/{id}/columns`            | Column metadata for a single table                          |
+| POST   | `/{id}/sync-relationships` | Trigger background FK discovery for a schema (202)          |
+| PATCH  | `/{id}/deactivate`         | Soft-deactivate (`is_active=false`) without deleting         |
+| DELETE | `/{id}`                    | Permanently delete a datasource + cascade its annotations   |
 
 The frontend is a single consolidated page at `web/app/datasource/page.tsx` using SWR.
+
+**Auth methods per engine** (`api/app/core/engines_config.py`, mirrored in `web/config/engines.ts`): PostgreSQL → password/LDAP (+ mTLS via client cert/key); Oracle → password/wallet/Kerberos; MSSQL → password/Windows/Azure AD. All drivers implement their listed methods **except Kerberos**, which requires Oracle Thick Mode (`oracledb.init_oracle_client()`) — that init call does not exist anywhere in `main.py` today, so any Kerberos attempt deterministically returns `UNSUPPORTED_CONFIG`. Wiring Thick Mode init is the only remaining gap in this module.
 
 ---
 
 ## Module 2 — Annotations (complete)
 
-Five REST endpoints under `/api/v1/annotations`:
+Seven REST endpoints under `/api/v1/annotations`:
 
 | Method | Path                                       | Purpose                                              |
 | ------ | ------------------------------------------ | ---------------------------------------------------- |
@@ -224,12 +267,15 @@ Five REST endpoints under `/api/v1/annotations`:
 | GET    | `/{ds_id}/{schema}/relationships`          | List FK relationships for a schema                   |
 | POST   | `/{ds_id}/{schema}/relationships`          | Create a relationship                                |
 | DELETE | `/{ds_id}/{schema}/relationships/{rel_id}` | Delete a relationship                                |
+| POST   | `/generate`                                | AI-assisted description generation (SSE stream)      |
 
 **Route order matters:** `/relationships` routes are registered before `/{table_name}` routes in the router to prevent FastAPI matching the literal string "relationships" as a table name.
 
 **Auto-reindex:** `PUT` on a table annotation fires a `BackgroundTask` after the 200 response that re-embeds only that table into the M3 pgvector index. It uses `AsyncSessionLocal()` directly because the request DB session closes before background tasks execute.
 
-**PII / sensitivity governance:** each column annotation carries a `pii_flag` (boolean) and a `sensitivity_tag` (`public` / `internal` / `confidential` / `restricted`, nullable — unset means "not yet classified"). These are independent: a column can be `confidential` business data without being PII. The M3 prompt-context builder uses `idx_cannot_pii` (indexed on `datasource_id, pii_flag`) to cheaply exclude flagged columns when assembling LLM context.
+**AI-assisted generation (`POST /generate`):** streams SSE events (`table_description`, `column`, `skipped`, `error`, then a final `done` carrying `{generated_count, skipped_count}`) while an LLM generates descriptions for all columns in a table, skipping any that already have a manual description unless `overwrite` is requested. Reuses the same upsert path as manual `PUT`, then re-indexes. Requires the `feat:annotation:generate` client role — **not** auto-provisioned by `keycloak_roles.py` like the `feat:`/`table:` roles are, so it must be created manually in Keycloak today.
+
+**PII / sensitivity governance:** each column annotation carries a `pii_flag` (boolean) and a `sensitivity_tag` (`public` / `internal` / `confidential` / `restricted`, nullable — unset means "not yet classified"). These are independent: a column can be `confidential` business data without being PII. **These are captured and displayed correctly (satisfying M2's own acceptance criteria), but are not yet consumed anywhere in the M3 pipeline** — grepping `nl_query/` turns up zero references to `pii_flag`/`sensitivity_tag`. No column is currently excluded or masked based on these tags when building LLM context or returning query results. Treat this as a known compliance gap (M10/ABAC territory), not a bug in M2 itself — see `CLAUDE.local.md`.
 
 ---
 
@@ -244,12 +290,15 @@ Five REST endpoints under `/api/v1/annotations`:
 | POST   | `/{ds_id}/execute`        | Execute a previously-generated (optionally edited) SQL   |
 | POST   | `/{ds_id}/index`          | Build pgvector embeddings + Apache AGE graph for schema  |
 | GET    | `/{ds_id}/history`        | List recent NL queries                                   |
+| GET    | `/{ds_id}/suggestions`    | Previously thumbs-up'd questions for empty-state prompts |
 | POST   | `/{ds_id}/feedback/{qid}` | Record thumbs-up/down on a result                        |
 | GET    | `/health`                 | Check Ollama connectivity and model availability         |
 
-**Pipeline:** question → pgvector semantic table selection (M2 annotations) → Ollama LLM SQL generation → sqlglot validation → target DB execution → Ollama narrative. The same pipeline logic backs both `/nl-query` and chat, implemented as a LangGraph agent under `api/app/modules/nl_query/agent/` (`graph.py`, `edges.py`, `state.py`, `nodes/`) — check there before changing generation/execution behavior in either surface.
+**Pipeline (LangGraph, `api/app/modules/nl_query/agent/graph.py`):** `intent_classifier` → `export_detector` → (routes to `export_tool` / `context_loader`+`chat_node` / `table_selector`) → `sql_generator` → `safety_validator` → `syntax_validator` → `sql_executor` → `visualization` → `result_analyzer` → (export routing) → `END`. Two bounded retry cycles: `syntax_validator ↔ sql_generator` (max 3, sqlglot-caught errors) and `sql_executor ↔ sql_generator` (max 2, real-DB errors) — see `agent/state.py` / `agent/edges.py` before changing generation/execution behavior in either the `/nl-query` REST surface or chat.
 
-**Report export (agent tool-calling loop):** after `intent_classifier`, `export_detector_node` (`agent/nodes/export_detector.py`) deterministically checks whether the message also asks for a PDF/Excel export — either combined with a fresh data question ("show district-wise accounts and then a pdf report") or as a standalone follow-up referencing the previous turn ("now export that as excel", which pre-loads that prior turn's stored result from `ChatMessage`/`NLQueryHistory` and skips the SQL pipeline entirely). If requested, `export_tool_node` (`agent/nodes/export_tool_node.py`) runs a genuine ReAct tool-calling sub-agent (`langgraph.prebuilt.create_react_agent`, bound to `generate_pdf_report` / `generate_excel_export`) that decides which tool(s) to invoke — falling back to a deterministic call keyed off `export_detector_node`'s regex hint if Ollama tool-calling itself fails. The tools' underlying document generation is 100% deterministic Python (`agent/tools/pdf_tool.py`, `agent/tools/excel_tool.py`) — the LLM only ever picks which tool to call, never touches the actual rows/SQL. The PDF is insight-only (narrative + a server-side matplotlib-rendered chart, see `chart_renderer.py` — no SQL shown, unlike `insights/pdf_generator.py`'s conversation-transcript export); the Excel export is the raw tabular result. Generated files are archived to the SAME `chat_artifacts` table/MinIO bucket as CSV/chart-spec artifacts (`artifact_type` `pdf_report` / `excel_export` — see `012_add_report_artifact_types.sql`), best-effort, in `chat/service.py` right before the `export_ready` socket event fires — the frontend shows an inline Download button immediately AND the file is already in the "Shared files" drawer, rather than blocking on a yes/no follow-up question.
+**Report export (agent tool-calling loop):** after `intent_classifier`, `export_detector_node` (`agent/nodes/export_detector.py`) deterministically checks whether the message also asks for a PDF/Excel export — either combined with a fresh data question ("show district-wise accounts and then a pdf report") or as a standalone follow-up referencing the previous turn ("now export that as excel", which pre-loads that prior turn's stored result from `ChatMessage`/`NLQueryHistory` and skips the SQL pipeline entirely). If requested, `export_tool_node` (`agent/nodes/export_tool_node.py`) runs a genuine ReAct tool-calling sub-agent (`langgraph.prebuilt.create_react_agent`, bound to `generate_pdf_report` / `generate_excel_export`) that decides which tool(s) to invoke — falling back to a deterministic call keyed off `export_detector_node`'s regex hint if Ollama tool-calling itself fails or calls nothing. The tools' underlying document generation is 100% deterministic Python (`agent/tools/pdf_tool.py`, `agent/tools/excel_tool.py`) — the LLM only ever picks which tool to call, never touches the actual rows/SQL. The PDF is insight-only (narrative + a server-side matplotlib-rendered chart, see `chart_renderer.py` — no SQL shown, unlike `insights/pdf_generator.py`'s conversation-transcript export, itself dead code — see Module 4); the Excel export is the raw tabular result. Generated files are archived to the SAME `chat_artifacts` table/MinIO bucket as CSV/chart-spec artifacts (`artifact_type` `pdf_report` / `excel_export` — see `012_add_report_artifact_types.sql`), best-effort, in `chat/service.py` right before the `export_ready` socket event fires.
+
+**Visualization payload:** `visualization_node` calls `visualization_builder.build_visualization()`, which returns the exact `{vizType, title, data}` envelope `VISUALIZATION_SPEC.md` defines. **Only 9 of the spec's 12 `vizType` values are auto-detected today** — `kpi_card, pie_chart, bar_chart, stacked_bar_chart, line_chart, scatter_plot, pivot_table, map, data_table` (see `_detect_candidates` in `visualization_builder.py`). `waterfall_chart`, `sankey_diagram`, and `gauge_chart` are deliberately excluded from auto-detection (per that module's own docstring) — the frontend has full renderer components for all 12 (`web/app/component/visualization/`, demoed on `/viz-demo`), but nothing in the backend pipeline currently produces those 3 payload shapes from a live query. `app/core/chart_renderer.py` (used only to rasterize a static PNG into PDF exports) has the same 9/12 coverage and gracefully falls back to a plain table for the other 3.
 
 **Prerequisite:** run `POST /{ds_id}/index` at least once per schema before using `/query`. Re-run after bulk annotation changes (single-table saves auto-reindex via M2 background task).
 
@@ -262,16 +311,16 @@ ollama pull llama3.1:8b        # narrative generation
 
 ### Chat Sessions  (`/api/v1/chat` REST + Socket.IO)
 
-Session/message CRUD is plain REST; actually *sending* a message and streaming the response happens over Socket.IO, not SSE.
+Session/message CRUD is plain REST; actually *sending* a message and streaming the response happens over Socket.IO, not SSE (an early user story spec'd SSE — that was superseded by the current Socket.IO design; don't reintroduce an SSE chat path).
 
 | Method | Path                   | Purpose                             |
 | ------ | ---------------------- | ------------------------------------|
 | POST   | `/conversations`       | Create a new chat session           |
 | GET    | `/conversations`       | List the caller's conversations     |
-| GET    | `/conversations/{id}`  | Fetch conversation + all messages   |
+| GET    | `/conversations/{id}`  | Fetch conversation + all messages (optional `?limit=` for tail-only fetch) |
 | DELETE | `/conversations/{id}`  | Delete a conversation               |
 
-**Realtime messaging:** `api/app/modules/chat/socket_handlers.py` registers Socket.IO event handlers on the `sio` server created in `main.py`. The client (`web/lib/utils/socket.utils.ts`) authenticates via the same `access_token` HttpOnly cookie (parsed out of the raw ASGI `environ` on `connect`), tries WebSocket first and falls back to HTTP long-polling. The client emits `send_message` with `{conversation_id, question, glossary_term_ids?}`; the server validates conversation ownership, applies `get_allowed_tables` scoping, runs the LangGraph pipeline as an independent task, and emits each `(event_name, data)` tuple back to that socket as the pipeline progresses — so a client disconnect mid-run doesn't kill the in-flight query. `glossary_term_ids` lets the frontend inject selected M8 glossary terms as extra context for that message. An `export_ready` event (`{artifacts: [...]}`) fires before `done` whenever the report-export tool loop (see above) generated a PDF/Excel for that turn.
+**Realtime messaging:** `api/app/modules/chat/socket_handlers.py` registers Socket.IO event handlers on the `sio` server created in `main.py`. The client (`web/lib/utils/socket.utils.ts`) authenticates via the same `access_token` HttpOnly cookie (parsed out of the raw ASGI `environ` on `connect`), tries WebSocket first and falls back to HTTP long-polling. The client emits `send_message {conversation_id, question, glossary_term_ids?}` or `cancel_message {conversation_id}`; the server validates conversation ownership, applies `get_allowed_tables` scoping, runs the LangGraph pipeline as an independent `asyncio.Task` keyed by `conversation_id` (so `cancel_message` works across reconnects, and a client disconnect mid-run doesn't kill the in-flight query), and emits each event back to that socket as the pipeline progresses. The full event sequence a client should expect: `start, intent, tables, sql, result, visualization, narrative_chunk, narrative, error, done, cancelled`, plus `export_ready` (fires before `done` whenever the report-export tool loop above produced a file). `glossary_term_ids` lets the frontend inject selected M8 glossary terms as extra context for that message. On the frontend, the socket is treated as "a notification hint, not the source of truth" — `insight/page.tsx` has its own reconnect-reconciliation and stall-timeout logic that re-fetches conversation state via REST rather than trusting the socket alone.
 
 **Socket.IO mounting (`main.py`):** `sio = socketio.AsyncServer(...)`; `app = socketio.ASGIApp(sio, other_asgi_app=fastapi_app)` — the module-level `app` that uvicorn points at is this wrapper, not the FastAPI instance. One ASGI callable serves both Socket.IO's own paths and every FastAPI route, so no separate process or port is needed.
 
@@ -289,11 +338,13 @@ Session/message CRUD is plain REST; actually *sending* a message and streaming t
 | GET    | `/{insight_id}/download` | Get a short-lived pre-signed MinIO download URL for the PDF       |
 | DELETE | `/{insight_id}`          | Delete a saved insight (removes both the DB row and the MinIO object) |
 
-An insight is a saved, server-generated PDF export of an entire chat conversation (`api/app/modules/insights/pdf_generator.py` renders each turn's question, narrative, SQL, and a capped result preview via ReportLab — pure-Python, no native rendering dependency), not a per-query SQL/chart/result snapshot; see `api/database/migrations/011_insights_pdf_export.sql` for the migration that made this shift (dropped `nl_query`/`sql`/`chart_type`/`result_schema`, renamed `source_conversation_id` → `conversation_id` with a real FK). The PDF bytes live in MinIO alongside chat artifacts (`pdf_object_key` mirrors `chat_artifacts.object_key`). Auth is plain `Depends(get_current_user)` (personal per-user resource, like a conversation), but any endpoint touching a specific datasource's insight additionally computes `get_allowed_datasources(current_user)` and passes it into `service.py`, which raises `PermissionError` if that insight's datasource isn't in the caller's allowed set — the same access boundary `socket_handlers.py` applies to live chat queries via `get_allowed_tables`.
+An insight is a saved, server-generated PDF export of an entire chat conversation — not a per-query SQL/chart/result snapshot. **The live PDF-rendering path is `api/app/core/report_generator.py::build_report_pdf`** (pairs up Q&A turns via `_pair_up_turns`, synthesizes one whole-conversation narrative, renders via ReportLab). `api/app/modules/insights/pdf_generator.py::render_conversation_pdf` is now **dead code** — nothing calls it; don't extend it, and consider deleting it in a cleanup pass. See `api/database/migrations/011_insights_pdf_export.sql` for the migration that made the pivot from per-query to whole-conversation (dropped `nl_query`/`sql`/`chart_type`/`result_schema`, renamed `source_conversation_id` → `conversation_id` with a real FK). **Note:** `011_insights_become_reports.sql` is a near-duplicate of `011_insights_pdf_export.sql` (same DDL, different comments, same numeric prefix) — both are individually idempotent so this isn't a runtime hazard, but it's a stray file that should be deleted and confirmed against whatever tracks applied migration versions.
+
+The PDF bytes live in MinIO alongside chat artifacts (`pdf_object_key` mirrors `chat_artifacts.object_key`). Auth is plain `Depends(get_current_user)` (personal per-user resource, like a conversation), but any endpoint touching a specific datasource's insight additionally computes `get_allowed_datasources(current_user)` and passes it into `service.py`, which raises `PermissionError` if that insight's datasource isn't in the caller's allowed set — the same access boundary `socket_handlers.py` applies to live chat queries via `get_allowed_tables`. (`delete` deliberately skips this check — deleting your own saved artifact isn't gated by current datasource access.)
 
 ### Shared Artifacts (`/api/v1/artifacts`)
 
-Backs the "Shared files" sidebar drawer — CSV exports and rendered chart images generated during a chat/insight flow, stored in MinIO (see `minio` in `api/requirements.txt`) with metadata in the Metadata DB.
+Backs the "Shared files" sidebar drawer — CSV exports, client-rendered chart images, and PDF/Excel report exports generated during a chat/insight flow, stored in MinIO (see `minio` in `api/requirements.txt`) with metadata in the Metadata DB.
 
 | Method | Path                       | Purpose                                                            |
 | ------ | -------------------------- | -------------------------------------------------------------------- |
@@ -301,14 +352,92 @@ Backs the "Shared files" sidebar drawer — CSV exports and rendered chart image
 | GET    | `/{artifact_id}/download`  | Get a short-lived pre-signed MinIO download URL                      |
 | DELETE | `/{artifact_id}`           | Delete an artifact (removes both the DB row and the MinIO object)    |
 | POST   | `/chart-image`             | Upload a client-rendered chart PNG (multipart/form-data)             |
+| POST   | `/csv`                     | Server-builds a CSV artifact from posted columns/rows                |
 
-"Shared" describes the sidebar UI panel, not cross-user visibility — artifacts are a personal, per-user listing, same auth pattern as insights and chat.
+Four `artifact_type`s exist: `csv`, `chart_image`, `pdf_report`, `excel_export` (the latter two written by `chat/service.py` via `save_report_artifact()` right after the export tool loop runs). "Shared" describes the sidebar UI panel, not cross-user visibility — artifacts are a personal, per-user listing, same auth pattern as insights and chat.
 
 ---
 
-## Module 8 — Tools Glossary (complete)
+## Module 8 — Tools Glossary (partial — core CRUD + chat integration complete)
 
-Five REST endpoints under `/api/v1/glossary` (standard CRUD on business-term definitions). All endpoints — reads *and* writes — currently use plain `Depends(get_current_user)`; there's no `feat:glossary:manage`-style role provisioned yet (see Authorization above), so don't gate mutations behind `require_role` until that role exists and is assigned in the target Keycloak realm. Glossary terms feed into chat: the frontend lets a user attach `glossary_term_ids` to a message (see Chat Sessions above) so the LangGraph pipeline gets the term definitions as extra context.
+Five REST endpoints under `/api/v1/glossary` (standard CRUD on business-term definitions, each term mandatorily scoped to a `datasource_id`; `list` accepts an optional `datasource_id` filter). All endpoints — reads *and* writes — currently use plain `Depends(get_current_user)`; there's no `feat:glossary:manage`-style role provisioned yet (see Authorization above), so don't gate mutations behind `require_role` until that role exists and is assigned in the target Keycloak realm. Glossary terms feed into chat: the frontend lets a user attach `glossary_term_ids` to a message via the "@" mention picker (`GlossaryMentionPicker.tsx`) so the LangGraph pipeline gets the term definitions as extra context.
+
+**Not built:** full-text search (`list_terms` only does exact/optional `WHERE` + `ORDER BY keyword`, no `ILIKE`/`tsvector`), CSV/JSON import/export, and term versioning (the model only has `created_at`/`updated_at`/`last_applied_at`, no history table). These are called out in `Feature 107132`'s scope but not implemented — see `CLAUDE.local.md` / `docs/local/requirements.md` for the full traceability against that feature's user stories (some of which are also not yet written as Azure DevOps items).
+
+---
+
+## Module 9 — Model Configuration (Ollama + OpenRouter) — partial
+
+Six REST endpoints under `/api/v1/model-config`:
+
+| Method | Path                    | Auth                | Purpose                                                            |
+| ------ | ----------------------- | ------------------- | ------------------------------------------------------------------ |
+| GET    | `/`                     | any user            | Effective config (never returns the raw API key — `has_api_key: bool`) |
+| PUT    | `/`                     | `insightx-admin`    | Upsert config (encrypts new key, validates embed against allow-list) |
+| DELETE | `/openrouter-key`       | `insightx-admin`    | Wipe encrypted API key + force `use_cloud=false`                    |
+| GET    | `/available/local`      | any user            | Proxies Ollama `/api/tags` at the tenant's `ollama_base_url`; filters embed candidates via the 1024-dim allow-list |
+| GET    | `/available/cloud`      | any user (needs key)| Proxies OpenRouter `/api/v1/models` using the tenant's saved key    |
+| POST   | `/test-openrouter`      | `insightx-admin`    | Validates a candidate API key without persisting it (never saved)    |
+
+**Single LLM seam:** every LLM call in the backend now goes through
+`app/core/llm_factory.py::get_chat(purpose, tenant_id, db, ...)` or
+`get_embeddings(tenant_id, db)`. Nothing else instantiates `ChatOllama` /
+`OllamaEmbeddings` / `ChatOpenAI` directly — 17 call sites across 13 files
+were refactored to route through the factory. When adding new LLM-using
+code, follow this seam: never read `settings.ollama_*_model` directly, and
+never construct a `ChatOllama`/`ChatOpenAI` at the call site.
+
+**Data model** — `tenant_model_config` (one row per tenant, uniqueness on
+`tenant_id`; see `013_create_tenant_model_config.sql`). Stores the tenant's
+Ollama picks (always present — act as fallback), optional OpenRouter picks
++ AES-256-GCM-encrypted key (`iv:tag:ciphertext-hex`, same format
+`credential_encryptor.py` uses for datasource credentials — same
+`CREDENTIAL_ENCRYPTION_KEY` env var), and three per-task provider switches
+(`provider_sql`, `provider_narrative`, `provider_annotation` ∈
+`{'ollama','openrouter'}`). **Embedding is deliberately not switchable to
+cloud** — the `m3_table_embeddings.embedding` column is `vector(1024)` and
+swapping producer models invalidates every row; the frontend picker
+restricts to a hardcoded allow-list in `app/core/model_allowlist.py`
+(currently `snowflake-arctic-embed2`, `bge-large`, `mxbai-embed-large`), and
+the backend re-validates on save.
+
+**First-request bootstrap:** an unconfigured tenant automatically gets a
+row seeded from the current `settings.ollama_*` values on the first LLM
+call. No admin action required to make the pipeline work — the Settings
+modal is only needed to change anything from those defaults.
+
+**Cloud provider:** OpenRouter is OpenAI-API-compatible, so the factory
+returns `langchain_openai.ChatOpenAI` (bound to
+`openrouter_endpoint || settings.openrouter_default_endpoint`) when
+`provider_{purpose}=openrouter`. `langchain-openai==1.1.0` is pinned in
+`requirements.txt` — do not bump without a fresh-venv install check (see
+that file's own comment discipline about drift).
+
+**Tool-calling caveat:** `export_tool_node.py`'s ReAct sub-agent needs
+`.bind_tools()`. `ChatOllama` and `ChatOpenAI` both implement it, but
+whether a specific downstream OpenRouter model actually honors tool calls
+is model-dependent. The frontend picker surfaces a `supports_tools` boolean
+per catalog entry (matched against
+`model_allowlist.EXPORT_TOOL_CAPABLE_HINTS`); if the LLM refuses the tool
+call at runtime, the existing regex fallback in `export_tool_node.py`
+still fires and the export still happens.
+
+**Frontend** — the Settings modal in `web/app/component/modal/Modals.tsx`
+is now real (not a mock): SWR-driven, admin-only writes (`hasRole(user,
+"insightx-admin")` gates all inputs), four separate task pickers, cloud
+credentials card with a "Verify key" button, and a "Remove saved key" flow
+that also disables cloud in one step. Types live in
+`web/lib/types/interface/features/modelConfig.interface.ts`; endpoints in
+the "Model Configuration (M9)" block of `web/config/url.config.ts`.
+
+**What's still missing (Feature 107133 scope):** LM Studio provider, Azure
+OpenAI / direct Anthropic / direct Gemini providers, token usage tracking
+& budget alerts, fallback-model configuration, and a model-performance
+benchmarking UI. Adding one more OpenAI-compatible cloud provider is a
+schema addition plus another `_build_*_chat` branch in the factory; adding
+a fundamentally different one (e.g. a non-OpenAI-compatible API) means a
+second provider adapter and expanding the `provider_*` enum in both the
+migration CHECK constraint and the ORM model.
 
 ---
 
@@ -316,5 +445,6 @@ Five REST endpoints under `/api/v1/glossary` (standard CRUD on business-term def
 
 1. Create `api/app/modules/<name>/` with `router.py`, `schemas.py`, `service.py`.
 2. Register the router in `api/app/main.py`.
-3. Add a migration under `api/database/migrations/`.
-4. Add frontend types in `web/lib/types/interface/features/<name>.interface.ts`, add all endpoint URLs to `web/config/url.config.ts`, and create the route under `web/app/<name>/`. Use `get`/`post`/`del` from `web/lib/utils/fetch.utils.ts` for all API calls.
+3. Add a migration under `api/database/migrations/` — pick the next unused numeric prefix and check the directory listing first (see the Module 4 note above about the `011` duplicate; don't repeat that mistake).
+4. Add frontend types in `web/lib/types/interface/features/<name>.interface.ts`, add all endpoint URLs to `web/config/url.config.ts`, and create the route under `web/app/<name>/`. Use `get`/`post`/`del` from `web/lib/utils/fetch.utils.ts` for all API calls, and `useSWR`/`useSWRMutation` for data fetching — not Redux, not a bespoke `useEffect` fetch (see Frontend patterns above).
+5. Update `docs/local/requirements.md` and `CLAUDE.local.md`'s status table (both gitignored) with the new module's progress — that's where progress tracking belongs, not here.

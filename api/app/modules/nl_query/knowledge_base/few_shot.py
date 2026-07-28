@@ -48,11 +48,10 @@ import math
 import uuid
 from typing import Any
 
-from langchain_ollama import OllamaEmbeddings
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
+from app.core.llm_factory import get_embeddings
 
 logger = logging.getLogger(__name__)
 
@@ -115,10 +114,8 @@ async def fetch_few_shot_examples(
 
     # ── Semantic ranking ──────────────────────────────────────────────────────
     try:
-        embedder = OllamaEmbeddings(
-            model=settings.ollama_embed_model,
-            base_url=settings.ollama_base_url,
-        )
+        # M9 — factory picks the tenant's chosen embed model + base_url.
+        embedder = await get_embeddings(tenant_id=tenant_id, db=db)
 
         # Embed current question and all candidate questions in parallel
         all_texts  = [question] + [c["question"] for c in candidates]

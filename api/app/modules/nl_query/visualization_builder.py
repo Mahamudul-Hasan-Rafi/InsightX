@@ -61,9 +61,9 @@ import re
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_ollama import ChatOllama
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
+from app.core.llm_factory import get_chat
 
 logger = logging.getLogger(__name__)
 
@@ -278,7 +278,14 @@ def _detect_candidates(
     return [c for c in candidates if not (c in seen or seen.add(c))]
 
 
-async def _pick_viz_type(question: str, candidates: list[str], requested: str | None) -> str:
+async def _pick_viz_type(
+    question:   str,
+    candidates: list[str],
+    requested:  str | None,
+    *,
+    tenant_id:  str | None = None,
+    db:         AsyncSession | None = None,
+) -> str:
     """
     Resolves ambiguity between multiple structurally-valid candidates.
     An explicit user request that IS structurally valid wins immediately,
@@ -286,15 +293,26 @@ async def _pick_viz_type(question: str, candidates: list[str], requested: str | 
     asked for. An explicit request that ISN'T valid for this data shape is
     passed to the tie-break LLM as a hint so it can steer toward the
     closest available alternative instead of picking blind.
+
+    tenant_id / db are optional so callers that never need the tie-break
+    (single candidate, or explicit-request-matches path) don't have to
+    thread them through. If a tie-break is needed but tenant_id/db weren't
+    provided, we degrade gracefully to the first candidate.
     """
     if requested and requested in candidates:
         return requested
     if len(candidates) == 1:
         return candidates[0]
+    if tenant_id is None or db is None:
+        # No tenant scope reachable — no way to build the tie-break LLM.
+        # Deterministic fallback: pick the first candidate, same behavior
+        # as the LLM-failure branch below.
+        return candidates[0]
     try:
-        llm = ChatOllama(
-            model=settings.ollama_narrative_model,
-            base_url=settings.ollama_base_url,
+        llm = await get_chat(
+            purpose="narrative",
+            tenant_id=tenant_id,
+            db=db,
             temperature=0,
             format="json",
             num_predict=50,
@@ -488,12 +506,19 @@ async def build_visualization(
     columns:   list[str],
     rows:      list[list[Any]],
     row_count: int,
+    *,
+    tenant_id: str | None = None,
+    db:        AsyncSession | None = None,
 ) -> dict | None:
     """
     Returns a Visualization envelope dict (vizType/title/data) matching
     VISUALIZATION_SPEC.md, or None if there's nothing to visualize (empty
     result). Never raises — falls back to data_table on any builder error,
     since that's structurally valid for literally any columns/rows shape.
+
+    tenant_id/db are optional so historical callers still work — when
+    absent, the LLM tie-break in _pick_viz_type degrades to picking the
+    first candidate, same failure mode as an LLM error.
     """
     if row_count == 0 or not columns or not rows:
         return None
@@ -505,7 +530,9 @@ async def build_visualization(
 
     requested  = _extract_requested_chart_type(question)
     candidates = _detect_candidates(columns, rows, col_types, row_count)
-    viz_type   = await _pick_viz_type(question, candidates, requested)
+    viz_type   = await _pick_viz_type(
+        question, candidates, requested, tenant_id=tenant_id, db=db,
+    )
     title      = (question or "Result").strip()[:100]
 
     try:

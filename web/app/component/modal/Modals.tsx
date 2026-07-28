@@ -1,23 +1,40 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import useSWR, { mutate } from "swr";
 import useSWRMutation from "swr/mutation";
 import Icon from "@/app/component/common/Icon";
-import { MODELS, NOTIFICATIONS } from "@/lib/dummy-data";
+import { NOTIFICATIONS } from "@/lib/dummy-data";
 import { useAuth } from "@/app/component/auth/AuthProvider";
-import { get, del } from "@/lib/utils/fetch.utils";
+import { hasRole } from "@/lib/utils/roles.utils";
+import { get, del, put, post } from "@/lib/utils/fetch.utils";
 import { toast } from "@/lib/utils/toast.utils";
 import {
   deleteArtifact,
+  deleteOpenrouterKey,
   getArtifactDownloadUrl,
   getArtifacts,
+  getModelConfig,
+  getModelConfigAvailableCloud,
+  getModelConfigAvailableLocal,
+  postModelConfigTestOpenrouter,
+  putModelConfig,
 } from "@/config/url.config";
 import type {
   ArtifactDownloadResult,
   ArtifactListResult,
   ArtifactSummary,
 } from "@/lib/types/interface/features/artifact.interface";
+import type {
+  AvailableCloudModelsResponse,
+  AvailableLocalModelsResponse,
+  ModelConfig,
+  ModelConfigUpsert,
+  ModelPurpose,
+  ModelProvider,
+  TestOpenRouterKeyRequest,
+  TestOpenRouterKeyResponse,
+} from "@/lib/types/interface/features/modelConfig.interface";
 
 function initials(name?: string, email?: string): string {
   const source = (name ?? email ?? "?").trim();
@@ -26,155 +43,449 @@ function initials(name?: string, email?: string): string {
   return source.slice(0, 2).toUpperCase();
 }
 
-/* ─── Settings Modal ─── */
-export function SettingsModal({ onClose }: { onClose: () => void }) {
-  const [model, setModel] = useState("ix-analyst-3");
-  const [cloud, setCloud] = useState(false);
-  const selected = MODELS.find((m) => m.id === model);
-  const isCloud = selected?.hosted === "Cloud";
+/* ─── Settings Modal (M9 — real, SWR-driven) ────────────────────────────────
+ *
+ * Loads the tenant's effective model config from the backend, lets an admin
+ * edit local/cloud picks per task, and saves via PUT. Non-admin users see
+ * the same modal with all inputs disabled — the effective config is useful
+ * context even if you can't edit it.
+ *
+ * The API key is never returned by the backend. `has_api_key` says whether
+ * one is stored; the input renders masked-with-placeholder in that state
+ * and only sends a new value when the admin types one.
+ */
+const TASKS: Array<{ purpose: ModelPurpose; label: string; description: string }> = [
+  { purpose: "sql",        label: "SQL generation",     description: "Turns your question into a database query." },
+  { purpose: "narrative",  label: "Narrative writing",  description: "Explains query results in plain English." },
+  { purpose: "annotation", label: "Column annotation",  description: "Writes AI-suggested table/column descriptions." },
+  { purpose: "embed",      label: "Embeddings",         description: "Powers semantic table search. Local-only (index is dim-locked)." },
+];
 
+export function SettingsModal({ onClose }: { onClose: () => void }) {
+  const { user } = useAuth();
+  const isAdmin = hasRole(user.roles, "insightx-admin");
+
+  // ── Effective config from backend ────────────────────────────────────
+  const { data: config, isLoading, error } = useSWR<ModelConfig>(
+    getModelConfig,
+    get,
+  );
+
+  // ── Available models (populate the dropdowns) ────────────────────────
+  const { data: localModels } = useSWR<AvailableLocalModelsResponse>(
+    getModelConfigAvailableLocal,
+    get,
+  );
+  // Fetch cloud catalog only when it's usable — needs a saved key.
+  const cloudUrl = config?.has_api_key ? getModelConfigAvailableCloud : null;
+  const { data: cloudModels } = useSWR<AvailableCloudModelsResponse>(cloudUrl, get);
+
+  // ── Local draft state ────────────────────────────────────────────────
+  // `draft` holds ONLY the fields the admin has changed since the modal
+  // opened. On save we send just those, so the backend leaves everything
+  // else alone (mirrors GlossaryTermUpdate's partial-update convention).
+  const [draft, setDraft] = useState<ModelConfigUpsert>({});
+  // Fresh key the admin has typed. `null` = no change (keep existing);
+  // "" = wipe the key; non-empty = replace.
+  const [pendingKey, setPendingKey] = useState<string | null>(null);
+  // "Verify key" pill state — { ok: true|false, message } after each probe.
+  const [verifyResult, setVerifyResult] = useState<TestOpenRouterKeyResponse | null>(null);
+
+  // Live view = server value overlaid with local edits.
+  const view: ModelConfig | null = useMemo(() => {
+    if (!config) return null;
+    return { ...config, ...draft } as ModelConfig;
+  }, [config, draft]);
+
+  // Reset the verify result whenever the pending key or endpoint changes.
+  useEffect(() => setVerifyResult(null), [pendingKey, draft.openrouter_endpoint]);
+
+  const setField = <K extends keyof ModelConfigUpsert>(k: K, v: ModelConfigUpsert[K]) =>
+    setDraft((d) => ({ ...d, [k]: v }));
+
+  // ── Save ─────────────────────────────────────────────────────────────
+  const { trigger: triggerSave, isMutating: isSaving } = useSWRMutation<
+    ModelConfig,
+    Error,
+    string,
+    ModelConfigUpsert
+  >(putModelConfig, (url, { arg }) => put<ModelConfig, ModelConfigUpsert>(url, arg));
+
+  async function handleSave() {
+    if (!isAdmin) return;
+    const payload: ModelConfigUpsert = { ...draft };
+    if (pendingKey !== null) payload.openrouter_api_key = pendingKey;
+    try {
+      const updated = await triggerSave(payload);
+      // Refresh both the main config SWR key and the cloud-models catalog
+      // (whose availability toggles with has_api_key).
+      mutate(getModelConfig, updated, { revalidate: false });
+      mutate(getModelConfigAvailableCloud);
+      toast.success("Settings saved.");
+      onClose();
+    } catch (exc) {
+      const message = exc instanceof Error ? exc.message : "Save failed.";
+      toast.error(message);
+    }
+  }
+
+  // ── Verify key (never persists) ──────────────────────────────────────
+  const { trigger: triggerVerify, isMutating: isVerifying } = useSWRMutation<
+    TestOpenRouterKeyResponse,
+    Error,
+    string,
+    TestOpenRouterKeyRequest
+  >(postModelConfigTestOpenrouter, (url, { arg }) =>
+    post<TestOpenRouterKeyResponse, TestOpenRouterKeyRequest>(url, arg),
+  );
+
+  async function handleVerifyKey() {
+    if (!isAdmin) return;
+    if (!pendingKey) return; // nothing to test
+    try {
+      const result = await triggerVerify({
+        api_key: pendingKey,
+        endpoint: (draft.openrouter_endpoint ?? config?.openrouter_endpoint) || undefined,
+      });
+      setVerifyResult(result);
+    } catch (exc) {
+      const message = exc instanceof Error ? exc.message : "Verification failed.";
+      setVerifyResult({ ok: false, message });
+    }
+  }
+
+  // ── Wipe saved API key ───────────────────────────────────────────────
+  const { trigger: triggerWipe, isMutating: isWiping } = useSWRMutation<
+    ModelConfig,
+    Error,
+    string
+  >(deleteOpenrouterKey, (url) => del<ModelConfig>(url));
+
+  async function handleWipeKey() {
+    if (!isAdmin || !config?.has_api_key) return;
+    if (!window.confirm("Remove the saved OpenRouter API key and disable cloud models?")) return;
+    try {
+      const updated = await triggerWipe();
+      mutate(getModelConfig, updated, { revalidate: false });
+      setDraft({});
+      setPendingKey(null);
+      setVerifyResult(null);
+      toast.success("OpenRouter key removed.");
+    } catch (exc) {
+      const message = exc instanceof Error ? exc.message : "Could not remove key.";
+      toast.error(message);
+    }
+  }
+
+  // ── Model pickers per task ───────────────────────────────────────────
+  // The embed task locks to local; SQL/narrative/annotation can flip to cloud.
+  function providerForTask(purpose: ModelPurpose): ModelProvider {
+    if (purpose === "embed") return "ollama";
+    if (!view) return "ollama";
+    return purpose === "sql"
+      ? view.provider_sql
+      : purpose === "narrative"
+        ? view.provider_narrative
+        : view.provider_annotation;
+  }
+
+  function setProviderForTask(purpose: ModelPurpose, provider: ModelProvider) {
+    if (purpose === "embed") return;
+    const key = ("provider_" + purpose) as "provider_sql" | "provider_narrative" | "provider_annotation";
+    setField(key, provider);
+  }
+
+  function modelForTask(purpose: ModelPurpose): string {
+    if (!view) return "";
+    const provider = providerForTask(purpose);
+    if (provider === "openrouter") {
+      return (view as unknown as Record<string, string | null>)[
+        `openrouter_${purpose}_model`
+      ] ?? "";
+    }
+    return (view as unknown as Record<string, string>)[`ollama_${purpose}_model`] ?? "";
+  }
+
+  function setModelForTask(purpose: ModelPurpose, value: string) {
+    const provider = providerForTask(purpose);
+    if (provider === "openrouter" && purpose !== "embed") {
+      const key = ("openrouter_" + purpose + "_model") as
+        | "openrouter_sql_model"
+        | "openrouter_narrative_model"
+        | "openrouter_annotation_model";
+      setField(key, value);
+    } else {
+      const key = ("ollama_" + purpose + "_model") as
+        | "ollama_sql_model"
+        | "ollama_narrative_model"
+        | "ollama_annotation_model"
+        | "ollama_embed_model";
+      setField(key, value);
+    }
+  }
+
+  // Dropdown options for a given task: intersect installed local models
+  // (Ollama /api/tags) with the embed allow-list for the embed task.
+  function optionsForTask(purpose: ModelPurpose): string[] {
+    const provider = providerForTask(purpose);
+    if (provider === "openrouter") {
+      return cloudModels?.models.map((m) => m.id) ?? [];
+    }
+    if (purpose === "embed") {
+      return localModels?.embed_candidates.map((m) => m.name) ?? [];
+    }
+    return localModels?.all_models.map((m) => m.name) ?? [];
+  }
+
+  // ── Render ───────────────────────────────────────────────────────────
   return (
     <div className="overlay" onClick={onClose}>
       <div
         className="modal"
         onClick={(e) => e.stopPropagation()}
-        style={{ maxWidth: 600 }}
+        style={{ maxWidth: 680 }}
       >
         <div className="modal-head">
-          <Icon
-            name="settings"
-            size={19}
-            style={{ color: "var(--accent-text)" }}
-          />
-          <h2>Settings</h2>
+          <Icon name="settings" size={19} style={{ color: "var(--accent-text)" }} />
+          <h2>Model Settings</h2>
           <button className="icon-btn x" onClick={onClose}>
             <Icon name="x" />
           </button>
         </div>
-        <div className="modal-body">
-          <div className="eyebrow" style={{ marginBottom: 12 }}>
-            Model for chat
-          </div>
-          <div className="grid" style={{ gap: 10 }}>
-            {MODELS.map((m) => (
-              <div
-                key={m.id}
-                className={"model-row" + (model === m.id ? " sel" : "")}
-                onClick={() => setModel(m.id)}
-              >
-                <div className="model-radio" />
-                <div className="model-info">
-                  <b>{m.name}</b>
-                  <small>{m.desc}</small>
-                </div>
-                <span
-                  className={
-                    "pill " +
-                    (m.tag === "Recommended"
-                      ? "pill-green"
-                      : m.tag === "Cloud"
-                        ? "pill-purple"
-                        : "pill-blue")
-                  }
-                >
-                  {m.tag}
-                </span>
-              </div>
-            ))}
-          </div>
 
-          {isCloud && (
+        <div className="modal-body">
+          {/* Non-admin read-only banner */}
+          {!isAdmin && (
             <div
-              className="card card-pad fade-up"
-              style={{ marginTop: 18, background: "var(--surface-2)" }}
+              className="card card-pad"
+              style={{ marginBottom: 16, background: "var(--surface-2)", fontSize: 12.5 }}
             >
-              <div
-                className="row"
-                style={{ alignItems: "center", gap: 9, marginBottom: 14 }}
-              >
-                <Icon
-                  name="cloud"
-                  size={18}
-                  style={{ color: "var(--purple)" }}
-                />
-                <b style={{ fontSize: 13.5 }}>Cloud model credentials</b>
-                <span
-                  className="pill pill-purple"
-                  style={{ marginLeft: "auto" }}
-                >
-                  Required
-                </span>
-              </div>
-              <div className="grid" style={{ gap: 12 }}>
-                <div className="field">
-                  <label>Provider API key</label>
-                  <input
-                    className="input mono"
-                    type="password"
-                    placeholder="sk-••••••••••••••••••••"
-                  />
-                </div>
-                <div className="row">
-                  <div className="field" style={{ flex: 1 }}>
-                    <label>Endpoint (optional)</label>
-                    <input
-                      className="input mono"
-                      placeholder="https://api.provider.com/v1"
-                    />
-                  </div>
-                  <div className="field" style={{ flex: 1 }}>
-                    <label>Region</label>
-                    <select className="select">
-                      <option>us-east-1</option>
-                      <option>eu-west-1</option>
-                      <option>ap-south-1</option>
-                    </select>
-                  </div>
-                </div>
-                <p
-                  className="faint"
-                  style={{ fontSize: 11.5, margin: 0, lineHeight: 1.5 }}
-                >
-                  Credentials are encrypted at rest. Data sent to a cloud model
-                  leaves your on-prem environment — confirm this complies with
-                  your data policy.
-                </p>
-              </div>
+              You&apos;re viewing the current effective configuration. Only tenant admins
+              can change these settings.
             </div>
           )}
 
-          <div
-            className="between"
-            style={{
-              marginTop: 20,
-              paddingTop: 18,
-              borderTop: "1px solid var(--border-soft)",
-            }}
-          >
-            <div>
-              <b style={{ fontSize: 13.5 }}>Use cloud-hosted model</b>
-              <p
-                className="muted"
-                style={{ margin: "2px 0 0", fontSize: 12.5 }}
-              >
-                Allow selecting cloud providers above
-              </p>
+          {isLoading && <p className="muted">Loading current configuration…</p>}
+          {error && (
+            <div className="card card-pad" style={{ background: "var(--danger-soft)", marginBottom: 16 }}>
+              Failed to load configuration. {error instanceof Error ? error.message : ""}
             </div>
-            <button
-              className={"toggle" + (cloud ? " on" : "")}
-              onClick={() => setCloud((c) => !c)}
-              aria-label="toggle cloud"
-            >
-              <span className="toggle-knob" />
-            </button>
-          </div>
+          )}
+
+          {view && (
+            <>
+              {/* Cloud toggle at top — gates the cloud/local radios below */}
+              <div
+                className="between"
+                style={{
+                  marginBottom: 18,
+                  paddingBottom: 14,
+                  borderBottom: "1px solid var(--border-soft)",
+                }}
+              >
+                <div>
+                  <b style={{ fontSize: 13.5 }}>Use cloud-hosted models (OpenRouter)</b>
+                  <p className="muted" style={{ margin: "2px 0 0", fontSize: 12.5 }}>
+                    Requires a saved API key. When off, all tasks use local Ollama.
+                  </p>
+                </div>
+                <button
+                  className={"toggle" + (view.use_cloud ? " on" : "")}
+                  onClick={() => setField("use_cloud", !view.use_cloud)}
+                  aria-label="toggle cloud"
+                  disabled={!isAdmin}
+                >
+                  <span className="toggle-knob" />
+                </button>
+              </div>
+
+              {/* Ollama base URL */}
+              <div className="field" style={{ marginBottom: 14 }}>
+                <label>Ollama base URL</label>
+                <input
+                  className="input mono"
+                  value={view.ollama_base_url}
+                  onChange={(e) => setField("ollama_base_url", e.target.value)}
+                  disabled={!isAdmin}
+                  placeholder="http://10.11.200.99:11434"
+                />
+              </div>
+
+              {/* Four task rows */}
+              <div className="grid" style={{ gap: 12 }}>
+                {TASKS.map((task) => {
+                  const provider = providerForTask(task.purpose);
+                  const options = optionsForTask(task.purpose);
+                  const currentModel = modelForTask(task.purpose);
+                  const isEmbed = task.purpose === "embed";
+                  const canPickCloud = view.use_cloud && !isEmbed;
+                  return (
+                    <div
+                      key={task.purpose}
+                      className="card card-pad"
+                      style={{ background: "var(--surface-2)" }}
+                    >
+                      <div style={{ marginBottom: 10 }}>
+                        <b style={{ fontSize: 13.5 }}>{task.label}</b>
+                        <p className="muted" style={{ margin: "2px 0 0", fontSize: 12 }}>
+                          {task.description}
+                        </p>
+                      </div>
+
+                      {/* Provider radio-pair (embed locks to local) */}
+                      <div className="row" style={{ gap: 12, marginBottom: 10 }}>
+                        <label className="row" style={{ gap: 6, cursor: canPickCloud ? "pointer" : "default" }}>
+                          <input
+                            type="radio"
+                            checked={provider === "ollama"}
+                            onChange={() => setProviderForTask(task.purpose, "ollama")}
+                            disabled={!isAdmin || isEmbed}
+                          />
+                          <span>Local (Ollama)</span>
+                        </label>
+                        <label
+                          className="row"
+                          style={{
+                            gap: 6,
+                            cursor: canPickCloud && isAdmin ? "pointer" : "not-allowed",
+                            opacity: canPickCloud ? 1 : 0.5,
+                          }}
+                        >
+                          <input
+                            type="radio"
+                            checked={provider === "openrouter"}
+                            onChange={() => setProviderForTask(task.purpose, "openrouter")}
+                            disabled={!isAdmin || !canPickCloud}
+                          />
+                          <span>Cloud (OpenRouter)</span>
+                        </label>
+                      </div>
+
+                      {/* Model dropdown */}
+                      <select
+                        className="select"
+                        value={currentModel}
+                        onChange={(e) => setModelForTask(task.purpose, e.target.value)}
+                        disabled={!isAdmin}
+                      >
+                        {/* Preserve the currently saved value even if not in the fetched list */}
+                        {currentModel && !options.includes(currentModel) && (
+                          <option value={currentModel}>{currentModel} (saved)</option>
+                        )}
+                        {options.length === 0 && !currentModel && (
+                          <option value="">
+                            {provider === "openrouter"
+                              ? "No cloud models — save an API key first."
+                              : "No models detected on the Ollama server."}
+                          </option>
+                        )}
+                        {options.map((name) => (
+                          <option key={name} value={name}>
+                            {name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Cloud model credentials — only when cloud toggle is on */}
+              {view.use_cloud && (
+                <div
+                  className="card card-pad fade-up"
+                  style={{ marginTop: 18, background: "var(--surface-2)" }}
+                >
+                  <div className="row" style={{ alignItems: "center", gap: 9, marginBottom: 14 }}>
+                    <Icon name="cloud" size={18} style={{ color: "var(--purple)" }} />
+                    <b style={{ fontSize: 13.5 }}>OpenRouter credentials</b>
+                    {view.has_api_key && pendingKey === null ? (
+                      <span className="pill pill-green" style={{ marginLeft: "auto" }}>
+                        Key saved
+                      </span>
+                    ) : (
+                      <span className="pill pill-purple" style={{ marginLeft: "auto" }}>
+                        Required
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid" style={{ gap: 12 }}>
+                    <div className="field">
+                      <label>Provider API key</label>
+                      <input
+                        className="input mono"
+                        type="password"
+                        placeholder={
+                          view.has_api_key
+                            ? "•••••••••••••••••••• (leave blank to keep saved key)"
+                            : "sk-or-v1-••••••••••••••••••••"
+                        }
+                        value={pendingKey ?? ""}
+                        onChange={(e) => setPendingKey(e.target.value || (view.has_api_key ? null : ""))}
+                        disabled={!isAdmin}
+                      />
+                    </div>
+                    <div className="row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                      <button
+                        className="btn btn-subtle btn-sm"
+                        onClick={handleVerifyKey}
+                        disabled={!isAdmin || !pendingKey || isVerifying}
+                      >
+                        {isVerifying ? "Verifying…" : "Verify key"}
+                      </button>
+                      {verifyResult && (
+                        <span
+                          className={"pill " + (verifyResult.ok ? "pill-green" : "pill-red")}
+                          style={{ fontSize: 11 }}
+                        >
+                          {verifyResult.ok
+                            ? `Valid${verifyResult.label ? ` — ${verifyResult.label}` : ""}`
+                            : `Invalid: ${verifyResult.message ?? "unknown error"}`}
+                        </span>
+                      )}
+                      {view.has_api_key && (
+                        <button
+                          className="btn btn-ghost btn-sm"
+                          onClick={handleWipeKey}
+                          disabled={!isAdmin || isWiping}
+                          style={{ marginLeft: "auto", color: "var(--danger)" }}
+                        >
+                          {isWiping ? "Removing…" : "Remove saved key"}
+                        </button>
+                      )}
+                    </div>
+                    <div className="field">
+                      <label>Endpoint (optional)</label>
+                      <input
+                        className="input mono"
+                        placeholder="https://openrouter.ai/api/v1"
+                        value={view.openrouter_endpoint ?? ""}
+                        onChange={(e) => setField("openrouter_endpoint", e.target.value)}
+                        disabled={!isAdmin}
+                      />
+                    </div>
+                    <p className="faint" style={{ fontSize: 11.5, margin: 0, lineHeight: 1.5 }}>
+                      Credentials are AES-256-GCM encrypted at rest and never returned by
+                      the API. Data sent to cloud models leaves your on-prem environment —
+                      confirm this complies with your data policy.
+                    </p>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
         </div>
+
         <div className="modal-foot">
-          <button className="btn btn-ghost" onClick={onClose}>
+          <button className="btn btn-ghost" onClick={onClose} disabled={isSaving}>
             Cancel
           </button>
-          <button className="btn btn-primary" onClick={onClose}>
-            Save settings
+          <button
+            className="btn btn-primary"
+            onClick={handleSave}
+            disabled={!isAdmin || isSaving || !view}
+          >
+            {isSaving ? "Saving…" : "Save settings"}
           </button>
         </div>
       </div>

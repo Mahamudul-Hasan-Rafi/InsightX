@@ -32,9 +32,9 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
-from langchain_ollama import ChatOllama
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
+from app.core.llm_factory import get_chat
 from app.modules.nl_query import context_builder
 from app.modules.nl_query.agent.state import NLQueryState
 
@@ -166,7 +166,9 @@ async def intent_classifier_node(
     Uses ChatOllama with format="json" to constrain output to valid JSON.
     Falls back to heuristic classification on any LLM failure.
     """
-    question = state["question"]
+    question  = state["question"]
+    tenant_id = state["tenant_id"]
+    db: AsyncSession = config["configurable"]["db"]
 
     # Short, pronoun-heavy follow-ups ("what about last year", "break that
     # down by branch") can be misread as ambiguous/conversational if classified
@@ -189,9 +191,10 @@ async def intent_classifier_node(
     intent: str
     reason: str
     try:
-        llm = ChatOllama(
-            model=settings.ollama_narrative_model,
-            base_url=settings.ollama_base_url,
+        llm = await get_chat(
+            purpose="narrative",
+            tenant_id=tenant_id,
+            db=db,
             temperature=0,
             format="json",
         )

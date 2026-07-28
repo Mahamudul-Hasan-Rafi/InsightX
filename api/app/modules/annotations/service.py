@@ -11,11 +11,11 @@ import uuid
 from typing import Any, AsyncGenerator
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_ollama import ChatOllama
 from sqlalchemy import delete as sa_delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.llm_factory import get_chat
 from app.db.models.annotation import ColumnAnnotation, TableAnnotation, TableRelationship
 from app.db.session import AsyncSessionLocal
 from app.modules.annotations.schemas import (
@@ -236,8 +236,9 @@ async def generate_annotations(
 ) -> AsyncGenerator[tuple[str, dict], None]:
     """
     AI-generates a table description + per-column annotations via a bigger,
-    general-purpose Ollama model (settings.ollama_annotation_model — not the
-    SQL-specialised model), explicitly steered to avoid wording that could be
+    general-purpose model (routed through app/core/llm_factory.get_chat with
+    purpose="annotation" — Ollama by default, OpenRouter if this tenant has
+    enabled cloud for the annotation task), explicitly steered to avoid wording that could be
     confused with OTHER tables already documented in the same schema (the
     exact ambiguity that caused table_selector to pick the wrong table in
     past runs — see nl_query's fetch_few_shot_examples/table_selector work).
@@ -352,9 +353,10 @@ async def generate_annotations(
                 existing_table_desc=existing_table_desc if not need_table_desc else None,
             )
 
-            llm = ChatOllama(
-                model=settings.ollama_annotation_model,
-                base_url=settings.ollama_base_url,
+            llm = await get_chat(
+                purpose="annotation",
+                tenant_id=tenant_id,
+                db=db,
                 temperature=0.3,
                 format="json",
             )

@@ -53,6 +53,11 @@ dist/
 build/
 out/
 
+# ── Local Claude Code docs (session-specific progress/requirements tracking, ──
+# ── not meant for git history — see CLAUDE.md for what IS tracked) ───────────
+CLAUDE.local.md
+/docs/local/
+
 # ── Temporary & cache ─────────────────────────────────────────────────────────
 tmp/
 temp/

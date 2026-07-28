@@ -28,12 +28,11 @@ from typing import Any
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
-from langchain_ollama import ChatOllama
 from langgraph.config import get_stream_writer
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
+from app.core.llm_factory import get_chat
 from app.modules.nl_query.agent.state import NLQueryState
 
 logger = logging.getLogger(__name__)
@@ -88,9 +87,10 @@ async def chat_node(
     LangGraph node — handles schema_exploration, conversational, and ambiguous intents.
     Returns the response in state["narrative"] for a uniform API shape.
     """
-    intent   = state.get("intent", "conversational")
-    question = state.get("question", "")
-    history  = state.get("messages") or []
+    intent    = state.get("intent", "conversational")
+    question  = state.get("question", "")
+    history   = state.get("messages") or []
+    tenant_id = state["tenant_id"]
 
     if intent == "ambiguous":
         return {"narrative": _AMBIGUOUS_RESPONSE}
@@ -106,8 +106,12 @@ async def chat_node(
     if _GREETING_RE.match(question):
         return {"narrative": _GREETING_RESPONSE}
 
+    db_session: AsyncSession = config["configurable"]["db"]
     glossary_context = state.get("glossary_context", "")
-    return {"narrative": await _handle_conversational(question, history, glossary_context)}
+    return {"narrative": await _handle_conversational(
+        question, history, glossary_context,
+        tenant_id=tenant_id, db=db_session,
+    )}
 
 
 # ── Intent handlers ───────────────────────────────────────────────────────────
@@ -182,8 +186,11 @@ async def _handle_conversational(
     question: str,
     history: list[BaseMessage],
     glossary_context: str = "",
+    *,
+    tenant_id: str,
+    db: AsyncSession,
 ) -> str:
-    """Use ChatOllama to answer general platform questions.
+    """Use the tenant's chosen narrative model to answer general platform questions.
 
     `history` carries prior turns of the SAME conversation so a follow-up
     like "now tell me my name" resolves against what the user said earlier,
@@ -196,9 +203,10 @@ async def _handle_conversational(
     """
     writer = get_stream_writer()
     try:
-        llm = ChatOllama(
-            model=settings.ollama_narrative_model,
-            base_url=settings.ollama_base_url,
+        llm = await get_chat(
+            purpose="narrative",
+            tenant_id=tenant_id,
+            db=db,
             temperature=0.4,
             num_predict=256,
         )

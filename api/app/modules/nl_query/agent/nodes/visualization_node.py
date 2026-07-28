@@ -20,6 +20,7 @@ import logging
 from typing import Any
 
 from langchain_core.runnables import RunnableConfig
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.nl_query.agent.state import NLQueryState
 from app.modules.nl_query.visualization_builder import build_visualization
@@ -32,12 +33,15 @@ async def visualization_node(
     config: RunnableConfig,
 ) -> dict[str, Any]:
     """LangGraph node — returns visualization: dict | None."""
+    db: AsyncSession = config["configurable"]["db"]
     try:
         viz = await build_visualization(
             question=state.get("question", ""),
             columns=state.get("columns") or [],
             rows=state.get("rows") or [],
             row_count=state.get("row_count", 0),
+            tenant_id=state["tenant_id"],
+            db=db,
         )
     except Exception as exc:
         # Never let a visualization failure break the pipeline — the

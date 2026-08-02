@@ -15,7 +15,12 @@
 /**
  * Reads a required NEXT_PUBLIC_ env var, throwing a clear error if it is missing.
  * `process.env.NEXT_PUBLIC_*` is statically inlined by Next.js at build time, so
- * this runs once when the module is first imported.
+ * this runs once when the module is first imported. In the Docker image, the
+ * value inlined at build time is a fixed placeholder token, not a real URL —
+ * scripts/inject-runtime-env.ts swaps it for the real one from the running
+ * container's environment before the server starts, so this check still
+ * reflects the real deployment's config, just resolved at container start
+ * instead of image build. See that script for why.
  */
 function requireEnv(name: string, value: string | undefined): string {
   if (!value) {
@@ -33,7 +38,23 @@ export const baseURL = requireEnv(
   process.env.NEXT_PUBLIC_BASE_URL,
 );
 
-console.log(`Using backend base URL: ${baseURL}`);
+/**
+ * Where the Socket.IO client connects (see lib/utils/socket.utils.ts) —
+ * deliberately separate from `baseURL`. `baseURL` may point at the
+ * FRONTEND's own origin (e.g. in Docker, where Next.js's rewrites() proxy
+ * /api/* server-side to the real backend) — that's fine for plain HTTP, but
+ * Next's rewrites do NOT reliably proxy a WebSocket Upgrade handshake, so
+ * routing the socket through the same path leaves it stuck reconnecting
+ * forever in exactly that setup. The socket instead always connects
+ * DIRECTLY to the backend's own publicly-reachable address. Defaults to
+ * `baseURL` when unset, which is correct for local dev (baseURL already IS
+ * the backend's own address there) — only a proxied deployment like Docker
+ * needs to set this explicitly to the backend's real host:port.
+ */
+export const socketURL = (
+  process.env.NEXT_PUBLIC_SOCKET_URL || baseURL
+).replace(/\/+$/, "");
+
 // ---------------------------------------------------------------------------
 // Auth BFF — browser redirects and identity endpoints
 // All served by the backend; tokens live in HttpOnly cookies only.

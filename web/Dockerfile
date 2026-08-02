@@ -1,31 +1,9 @@
-# web/Dockerfile
-#
-# Multi-stage build using Next.js standalone output.
-# Standalone mode bundles only the files needed to run the server,
-# making the final image ~80% smaller than a full node_modules copy.
-#
-# Uses node:22-slim (Debian/glibc) NOT node:22-alpine.
-# Reason: lightningcss (used by Tailwind CSS 4) ships native .node binaries
-# per platform. npm on Alpine (musl) fails to detect the libc variant reliably,
-# so the linux-x64-musl binary is never installed. On Debian (glibc) both npm
-# and Node.js agree on linux-x64-gnu and everything resolves correctly.
-#
-# NEXT_PUBLIC_* vars are embedded at build time — pass them as build args.
-# BACKEND_URL is a server-side runtime var read by next.config.ts.
-
-# ── Stage 1: install deps ───────────────────────────────────────────────────
 FROM node:22-slim AS deps
 
 WORKDIR /app
 
-# Copy only package.json — NOT the lockfile.
-# The lockfile is generated on Windows and records only win32 optional deps
-# (lightningcss-win32-x64-msvc). If we copy it here, npm on Linux follows it
-# and never installs lightningcss-linux-x64-gnu, causing the next build to fail.
-# Without a lockfile, npm resolves optional deps fresh for the Linux target.
 COPY package.json ./
-RUN npm install
-
+RUN npm install --legacy-peer-deps
 
 # ── Stage 2: build ──────────────────────────────────────────────────────────
 FROM node:22-slim AS builder
@@ -35,25 +13,28 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
-# NEXT_PUBLIC_* vars must be present at build time so Next.js can embed them
-# into the client bundle. Pass via docker-compose build.args or --build-arg.
-ARG NEXT_PUBLIC_BASE_URL
-ARG NEXT_PUBLIC_KEYCLOAK_URL
-ARG NEXT_PUBLIC_KEYCLOAK_REALM
-ARG NEXT_PUBLIC_KEYCLOAK_CLIENT_ID
-# BACKEND_URL must be a build arg, not a runtime env var.
-# next.config.ts rewrites() is evaluated at build time and written into
-# routes-manifest.json. A runtime env var has no effect on it.
-ARG BACKEND_URL=http://backend:8091
-
-ENV NEXT_PUBLIC_BASE_URL=$NEXT_PUBLIC_BASE_URL
-ENV NEXT_PUBLIC_KEYCLOAK_URL=$NEXT_PUBLIC_KEYCLOAK_URL
-ENV NEXT_PUBLIC_KEYCLOAK_REALM=$NEXT_PUBLIC_KEYCLOAK_REALM
-ENV NEXT_PUBLIC_KEYCLOAK_CLIENT_ID=$NEXT_PUBLIC_KEYCLOAK_CLIENT_ID
-ENV BACKEND_URL=$BACKEND_URL
+# NEXT_PUBLIC_BASE_URL / NEXT_PUBLIC_SOCKET_URL get inlined into the browser
+# bundle by `next build` below — there is no way around that for browser
+# code (see web/config/url.config.ts). Baking a fixed placeholder token here
+# instead of a real, environment-specific URL means this image needs NO
+# build-time input and can be built once and reused across environments —
+# scripts/inject-runtime-env.ts swaps these tokens for the real values from
+# THIS container's actual environment, once, right before the server starts
+# (see the runner stage's CMD below).
+ENV NEXT_PUBLIC_BASE_URL=__RUNTIME_NEXT_PUBLIC_BASE_URL__
+ENV NEXT_PUBLIC_SOCKET_URL=__RUNTIME_NEXT_PUBLIC_SOCKET_URL__
 
 RUN npm run build
 
+# Compile the typed startup utility to plain CommonJS for the minimal runtime
+# image. The runner does not include TypeScript or development dependencies.
+RUN npx tsc scripts/inject-runtime-env.ts \
+    --outDir .runtime-scripts \
+    --module commonjs \
+    --moduleResolution node \
+    --target ES2022 \
+    --esModuleInterop \
+    --skipLibCheck
 
 # ── Stage 3: runtime ────────────────────────────────────────────────────────
 FROM node:22-slim AS runner
@@ -67,15 +48,17 @@ ENV HOSTNAME="0.0.0.0"
 RUN groupadd --gid 1001 --system nodejs \
     && useradd  --uid 1001 --system --gid nodejs nextjs
 
-# Standalone output: .next/standalone is self-contained (no node_modules needed)
+
 COPY --from=builder /app/public                          ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static     ./.next/static
+COPY --from=builder --chown=nextjs:nodejs /app/.runtime-scripts/inject-runtime-env.js ./scripts/inject-runtime-env.js
 
 USER nextjs
 
 EXPOSE 5500
 
-# BACKEND_URL is a server-side env var consumed by next.config.ts rewrites.
-# Set it at runtime via docker-compose environment: or -e flag.
-CMD ["node", "server.js"]
+# Swap the placeholder tokens baked in at build time for this container's
+# real NEXT_PUBLIC_* values, then start the server. See
+# scripts/inject-runtime-env.ts for why this step exists.
+CMD ["sh", "-c", "node scripts/inject-runtime-env.js && node server.js"]

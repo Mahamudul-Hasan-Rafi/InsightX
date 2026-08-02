@@ -51,6 +51,8 @@ def get_minio_client():
     with how oracledb/pyodbc are imported lazily elsewhere in this codebase.
     """
     from minio import Minio
+    print("minio client created")
+    print(f"minio endpoint: {settings.minio_endpoint}")
 
     return Minio(
         settings.minio_endpoint,
@@ -69,6 +71,7 @@ async def ensure_bucket() -> None:
     """
     def _ensure() -> None:
         client = get_minio_client()
+        print(f"minio bucket: {settings.minio_bucket}")
         if not client.bucket_exists(settings.minio_bucket):
             client.make_bucket(settings.minio_bucket)
             logger.info("Created MinIO bucket %r", settings.minio_bucket)
@@ -119,14 +122,19 @@ async def presigned_download_url(
     straight to the client's browser.
     """
     def _presign() -> str:
-        client = get_minio_client()
-        return client.presigned_get_object(
-            settings.minio_bucket,
-            object_key,
-            expires=timedelta(
-                seconds=expiry_seconds or settings.minio_presigned_url_expiry_seconds
-            ),
-        )
+        try:
+            from minio.error import S3Error
+            client = get_minio_client()
+            return client.presigned_get_object(
+                settings.minio_bucket,
+                object_key,
+                expires=timedelta(
+                    seconds=expiry_seconds or settings.minio_presigned_url_expiry_seconds
+                ),
+            )
+        except S3Error as e:
+            logger.error("Failed to generate presigned URL for %r: %s", object_key, e)
+            raise
 
     return await asyncio.to_thread(_presign)
 

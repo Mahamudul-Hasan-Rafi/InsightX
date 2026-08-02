@@ -42,7 +42,7 @@ DB          = Annotated[AsyncSession, Depends(get_db)]
 
 router = APIRouter()
 
-
+@router.post("")
 @router.post(
     "/",
     response_model=GlossaryTermResponse,
@@ -63,7 +63,7 @@ async def create_term(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
 
-
+@router.get("")
 @router.get(
     "/",
     response_model=GlossaryTermListResponse,

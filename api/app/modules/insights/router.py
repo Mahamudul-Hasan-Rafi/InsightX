@@ -55,11 +55,12 @@ router = APIRouter()
 
 
 @router.post(
-    "/",
+    "",
     response_model=InsightDetail,
     status_code=status.HTTP_201_CREATED,
     summary="Generate a PDF report summarising an entire chat conversation",
 )
+@router.post("/", response_model=InsightDetail, status_code=status.HTTP_201_CREATED, include_in_schema=False)
 async def generate_report(
     payload:      InsightGenerateRequest,
     current_user: CurrentUser,
@@ -87,10 +88,11 @@ async def generate_report(
 
 
 @router.get(
-    "/",
+    "",
     response_model=InsightListResponse,
     summary="List the current user's saved report insights",
 )
+@router.get("/", response_model=InsightListResponse, include_in_schema=False)
 async def list_insights(
     current_user: CurrentUser,
     db:           DB,

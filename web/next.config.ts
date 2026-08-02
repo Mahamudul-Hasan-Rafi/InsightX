@@ -21,14 +21,14 @@
 
 import type { NextConfig } from "next";
 
-// In Docker: BACKEND_URL=http://backend:8091 (internal service name, set via docker-compose)
-// In local dev: falls back to NEXT_PUBLIC_BASE_URL (e.g. http://localhost:8091)
-// BACKEND_URL must NOT be NEXT_PUBLIC_ — it is server-side only and must never
-// reach the browser bundle.
+function isUrlLike(value: string | undefined): value is string {
+  return !!value && /^https?:\/\//.test(value);
+}
+
 const backendOrigin = (
-  process.env.BACKEND_URL ??
-  process.env.NEXT_PUBLIC_BASE_URL ??
-  "http://localhost:8091"
+  isUrlLike(process.env.NEXT_PUBLIC_BASE_URL)
+    ? process.env.NEXT_PUBLIC_BASE_URL
+    : "http://localhost:8091"
 ).replace(/\/+$/, "");
 
 const nextConfig: NextConfig = {
@@ -39,9 +39,9 @@ const nextConfig: NextConfig = {
   // Allow local-network access to the dev server (e.g. from a VM or phone)
   allowedDevOrigins: ["10.11.200.109", "localhost", "10.11.200.99"],
 
-  // Forward /api/* → FastAPI backend
-  // In Docker: proxies to the internal backend service via BACKEND_URL.
-  // In local dev: proxies to NEXT_PUBLIC_BASE_URL (same effect, different address).
+  // Forward /api/* → FastAPI backend, using NEXT_PUBLIC_BASE_URL both in
+  // Docker and local dev (see backendOrigin above for how the Docker build
+  // avoids baking a real address into the image).
   // Production with NGINX: remove this block — NGINX handles routing instead.
   async rewrites() {
     return [
@@ -49,6 +49,13 @@ const nextConfig: NextConfig = {
         source: "/api/:path*",
         destination: `${backendOrigin}/api/:path*`,
       },
+      // NOTE: Socket.IO deliberately does NOT go through a rewrite here —
+      // it connects straight to NEXT_PUBLIC_SOCKET_URL (see
+      // config/url.config.ts's `socketURL` and lib/utils/socket.utils.ts).
+      // Next.js rewrites proxy plain HTTP fine but do not reliably proxy a
+      // WebSocket Upgrade handshake, which left the chat socket stuck
+      // reconnecting forever in any deployment (e.g. Docker) where
+      // NEXT_PUBLIC_BASE_URL points at this frontend's own origin.
     ];
   },
 };

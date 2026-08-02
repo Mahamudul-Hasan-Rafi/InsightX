@@ -24,14 +24,14 @@
 //   carry those cookies, mirroring `credentials: 'include'` in authFetch.
 
 import { io, type Socket } from 'socket.io-client';
-import { baseURL } from '@/config/url.config';
+import { socketURL } from '@/config/url.config';
 
 let socket: Socket | null = null;
 
 /** Returns the shared Socket.IO client, connecting lazily on first use. */
 export function getSocket(): Socket {
   if (!socket) {
-    socket = io(baseURL, {
+    socket = io(socketURL, {
       withCredentials: true,
       autoConnect: true,
       transports: ['websocket', 'polling'], // try WebSocket first, fall back to polling

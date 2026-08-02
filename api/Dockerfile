@@ -1,13 +1,3 @@
-# api/Dockerfile
-#
-# Multi-stage build — keeps build tools out of the final image.
-#
-# Stage 1 (builder): installs Python deps into an isolated virtualenv.
-#   Needs gcc/g++ to compile pyodbc from source.
-#
-# Stage 2 (runtime): copies the venv and app code.
-#   Installs only the Microsoft MSSQL ODBC 18 runtime (no build toolchain).
-
 # ── Stage 1: build ──────────────────────────────────────────────────────────
 FROM python:3.11-slim-bookworm AS builder
 
@@ -26,8 +16,6 @@ RUN pip install --no-cache-dir --timeout=120 --retries=5 -r requirements.txt
 # ── Stage 2: runtime ────────────────────────────────────────────────────────
 FROM python:3.11-slim-bookworm
 
-# Microsoft MSSQL ODBC Driver 18 (required by pyodbc at runtime).
-# unixodbc is the runtime ODBC library (not -dev, which is for compilation).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl gnupg unixodbc \
     && curl -fsSL https://packages.microsoft.com/keys/microsoft.asc \

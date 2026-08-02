@@ -459,11 +459,21 @@ class DatasourcePoolManager:
         discard = False
         try:
             yield conn
-        except Exception:
+        except BaseException:
             # A connection that just threw is more likely broken than
             # healthy (dropped network, killed session, statement timeout
             # that desynced the protocol, ...) — flag it for discard rather
             # than silent reuse. See _release()'s per-engine handling above.
+            #
+            # BaseException, not Exception: asyncio.CancelledError (raised
+            # here when chat's "cancel_message" calls task.cancel() on an
+            # in-flight query) is a BaseException, not an Exception, since
+            # Python 3.8. A bare `except Exception` misses it entirely, so a
+            # cancelled mid-query connection was being released back to the
+            # pool marked healthy despite being yanked out from under a live
+            # cursor.execute()/fetch() — silently degrading the pool under
+            # repeated cancellations. Re-raising immediately preserves normal
+            # cancellation propagation; only the discard flag changes.
             discard = True
             raise
         finally:

@@ -811,7 +811,7 @@
 
 .annot-table { width: 100%; border-collapse: collapse; }
 .annot-table th { font-size: 11px; font-weight: 600; color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.04em; padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--border); }
-.annot-table td { padding: 10px 12px; border-bottom: 1px solid var(--border-soft); font-size: 13px; vertical-align: middle; }
+.annot-table td { padding: 10px 12px; border-bottom: 1px solid var(--border-soft); font-size: 13px; vertical-align: top; }
 .annot-table tr:last-child td { border-bottom: none; }
 .col-annot-row td { vertical-align: middle; }
 .col-key { font-size: 10px; font-weight: 800; padding: 2px 6px; border-radius: 5px; font-family: var(--mono); }
@@ -820,17 +820,43 @@
 .annot-input {
   width: 100%; border: 1px solid transparent; background: transparent; border-radius: 6px;
   padding: 6px 9px; font-family: inherit; font-size: 13px; color: var(--text);
-  transition: border-color .14s, background .14s;
+  transition: border-color .14s, background .14s, min-height .18s ease, box-shadow .14s;
 }
 .annot-input:hover { background: var(--surface-2); }
 .annot-input:focus { outline: none; border-color: var(--accent); background: var(--surface); box-shadow: 0 0 0 3px var(--accent-ring); }
 .annot-input::placeholder { color: var(--text-faint); font-style: italic; }
 
-/* Per-row "regenerate this column with AI" icon — dim by default, bright on row hover */
-.annot-input-wrap { position: relative; display: flex; align-items: center; }
+/* Textarea variant — collapses to one line at rest, expands into a card-
+   sized editor on focus so a reviewer writing a paragraph-long annotation
+   isn't fighting a single-line input. Anchored min-heights transition
+   (see `transition` on .annot-input above) so the expansion feels
+   deliberate rather than a jarring layout shift. */
+textarea.annot-input {
+  resize: none;
+  min-height: 32px;
+  max-height: 220px;
+  line-height: 1.55;
+  overflow-y: auto;
+  vertical-align: top;
+  /* Modern browsers (Chrome 123+, Safari 18+) auto-size the textarea to
+     content. Falls back to the JS onInput auto-grow in the component
+     for older browsers — the min-height/max-height clamps still apply. */
+  field-sizing: content;
+}
+textarea.annot-input:focus,
+.annot-input-wrap:focus-within textarea.annot-input {
+  min-height: 96px;
+  background: var(--surface);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06), 0 0 0 3px var(--accent-ring);
+}
+
+/* Per-row "regenerate this column with AI" icon — dim by default, bright on row hover.
+   Top-anchored (not vertically centred) so it stays visible when the
+   textarea expands to card height on focus. */
+.annot-input-wrap { position: relative; display: flex; align-items: flex-start; }
 .annot-input-wrap .annot-input { padding-right: 32px; }
 .annot-row-ai-btn {
-  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  position: absolute; right: 4px; top: 4px;
   display: flex; align-items: center; justify-content: center;
   width: 24px; height: 24px; border-radius: var(--r-sm); border: none;
   background: var(--accent-soft); color: var(--accent-text); cursor: pointer;

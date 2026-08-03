@@ -208,13 +208,45 @@ def _slugify(text: str) -> str:
     return (slug or "artifact")[:80]
 
 
-async def list_artifacts(tenant_id: str, user_id: str, limit: int, offset: int, db: AsyncSession) -> dict:
+async def list_artifacts(
+    tenant_id:       str,
+    user_id:         str,
+    limit:           int,
+    offset:          int,
+    db:              AsyncSession,
+    conversation_id: Optional[str] = None,
+) -> dict:
+    """
+    List the caller's shared artifacts.
+
+    conversation_id (optional): when provided, restrict to artifacts
+    created inside that specific chat conversation. This lets the
+    "Shared files" drawer show a per-chat view instead of one global
+    listing — matches the reviewer expectation that opening the drawer
+    while chat A is active shouldn't show files that belong to chat B.
+
+    An invalid UUID silently degrades to "no filter" rather than
+    erroring — the drawer is a soft UX affordance, not a security
+    boundary (tenant_id + user_id remain the actual ownership gate).
+    """
+    where_clauses = [
+        ChatArtifact.tenant_id == tenant_id,
+        ChatArtifact.user_id   == user_id,
+    ]
+    if conversation_id:
+        try:
+            conv_uuid = _parse_uuid(conversation_id, "conversation_id")
+            where_clauses.append(ChatArtifact.conversation_id == conv_uuid)
+        except ValueError:
+            # Malformed conversation_id — ignore rather than 400; the
+            # listing is UI convenience, and returning an empty (or
+            # unfiltered) list is preferable to breaking the sidebar.
+            pass
+
     total = (
         await db.execute(
             select(func.count()).select_from(
-                select(ChatArtifact.id)
-                .where(ChatArtifact.tenant_id == tenant_id, ChatArtifact.user_id == user_id)
-                .subquery()
+                select(ChatArtifact.id).where(*where_clauses).subquery()
             )
         )
     ).scalar_one()
@@ -222,7 +254,7 @@ async def list_artifacts(tenant_id: str, user_id: str, limit: int, offset: int, 
     rows = (
         await db.execute(
             select(ChatArtifact)
-            .where(ChatArtifact.tenant_id == tenant_id, ChatArtifact.user_id == user_id)
+            .where(*where_clauses)
             .order_by(ChatArtifact.created_at.desc())
             .limit(limit)
             .offset(offset)

@@ -65,6 +65,11 @@ uvicorn==0.32.1
 watchfiles==1.2.0
 websockets==16.0
 minio>=7.2.0
+# Knowledge-Graph discovery pipeline (Neo4j — column-level similarity +
+# containment-verified candidate graph, populated offline, reviewed by
+# humans, only APPROVED output written into table_relationships).
+# Separate from Apache AGE which stays as-is for live join-path lookup.
+neo4j==5.26.0
 # ── Report export (M9 — agent/nodes/export_tool_node.py) ─────────────────────
 # Pure-Python, no native/system dependency (unlike e.g. WeasyPrint's
 # GTK/Cairo requirement), so these install the same way on local Windows dev

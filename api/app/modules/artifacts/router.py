@@ -46,10 +46,19 @@ _MAX_CHART_IMAGE_BYTES = settings.max_upload_size_mb * 1024 * 1024
     summary="List the current user's shared chat artifacts (CSV exports, chart specs)",
 )
 async def list_artifacts(
-    current_user: CurrentUser,
-    db:           DB,
-    limit:        int = Query(30, ge=1, le=100),
-    offset:       int = Query(0, ge=0),
+    current_user:    CurrentUser,
+    db:              DB,
+    limit:           int = Query(30, ge=1, le=100),
+    offset:          int = Query(0, ge=0),
+    conversation_id: Optional[str] = Query(
+        None,
+        description=(
+            "Filter to artifacts created inside this specific conversation. "
+            "When omitted, returns every artifact the caller owns across all "
+            "conversations. Used by the Insight page's Shared Files drawer "
+            "to scope the listing to the currently open chat."
+        ),
+    ),
 ) -> ArtifactListResponse:
     result = await service.list_artifacts(
         tenant_id=current_user["tenant_id"],
@@ -57,6 +66,7 @@ async def list_artifacts(
         limit=limit,
         offset=offset,
         db=db,
+        conversation_id=conversation_id,
     )
     return ArtifactListResponse(**result)
 

@@ -54,11 +54,32 @@ function initials(name?: string, email?: string): string {
  * one is stored; the input renders masked-with-placeholder in that state
  * and only sends a new value when the admin types one.
  */
-const TASKS: Array<{ purpose: ModelPurpose; label: string; description: string }> = [
-  { purpose: "sql",        label: "SQL generation",     description: "Turns your question into a database query." },
-  { purpose: "narrative",  label: "Narrative writing",  description: "Explains query results in plain English." },
-  { purpose: "annotation", label: "Column annotation",  description: "Writes AI-suggested table/column descriptions." },
-  { purpose: "embed",      label: "Embeddings",         description: "Powers semantic table search. Local-only (index is dim-locked)." },
+const TASKS: Array<{
+  purpose: ModelPurpose;
+  label: string;
+  description: string;
+}> = [
+  {
+    purpose: "sql",
+    label: "SQL generation",
+    description: "Turns your question into a database query.",
+  },
+  {
+    purpose: "narrative",
+    label: "Narrative writing",
+    description: "Explains query results in plain English.",
+  },
+  {
+    purpose: "annotation",
+    label: "Column annotation",
+    description: "Writes AI-suggested table/column descriptions.",
+  },
+  {
+    purpose: "embed",
+    label: "Embeddings",
+    description:
+      "Powers semantic table search. Local-only (index is dim-locked).",
+  },
 ];
 
 export function SettingsModal({ onClose }: { onClose: () => void }) {
@@ -66,10 +87,11 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   const isAdmin = hasRole(user.roles, "insightx-admin");
 
   // ── Effective config from backend ────────────────────────────────────
-  const { data: config, isLoading, error } = useSWR<ModelConfig>(
-    getModelConfig,
-    get,
-  );
+  const {
+    data: config,
+    isLoading,
+    error,
+  } = useSWR<ModelConfig>(getModelConfig, get);
 
   // ── Available models (populate the dropdowns) ────────────────────────
   const { data: localModels } = useSWR<AvailableLocalModelsResponse>(
@@ -78,7 +100,10 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   );
   // Fetch cloud catalog only when it's usable — needs a saved key.
   const cloudUrl = config?.has_api_key ? getModelConfigAvailableCloud : null;
-  const { data: cloudModels } = useSWR<AvailableCloudModelsResponse>(cloudUrl, get);
+  const { data: cloudModels } = useSWR<AvailableCloudModelsResponse>(
+    cloudUrl,
+    get,
+  );
 
   // ── Local draft state ────────────────────────────────────────────────
   // `draft` holds ONLY the fields the admin has changed since the modal
@@ -89,7 +114,29 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   // "" = wipe the key; non-empty = replace.
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   // "Verify key" pill state — { ok: true|false, message } after each probe.
-  const [verifyResult, setVerifyResult] = useState<TestOpenRouterKeyResponse | null>(null);
+  const [verifyResult, setVerifyResult] =
+    useState<TestOpenRouterKeyResponse | null>(null);
+
+  // Per-task model search — filters the options rendered inside each
+  // task's <select>. Keyed by ModelPurpose. Empty string = "show all".
+  // OpenRouter's catalog is easily 200+ models; a plain <select> is
+  // unusable at that size, so a filter input above each dropdown lets
+  // a reviewer narrow quickly (e.g. type "claude" or "70b").
+  const [modelSearch, setModelSearch] = useState<Record<ModelPurpose, string>>({
+    sql: "",
+    narrative: "",
+    annotation: "",
+    embed: "",
+  });
+
+  // "Change key" affordance — when a key is already saved and the admin
+  // hasn't typed anything yet, we display the field as a read-only
+  // masked chip instead of an empty input with a ghosted placeholder.
+  // Clicking "Change key" flips this on, unlocking the input for a
+  // fresh key. Cancel/Save resets it. This addresses the user's report
+  // that "opening the window looks blank" — with this, the saved state
+  // reads as a solid value rather than an empty box.
+  const [editingKey, setEditingKey] = useState(false);
 
   // Live view = server value overlaid with local edits.
   const view: ModelConfig | null = useMemo(() => {
@@ -98,10 +145,15 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   }, [config, draft]);
 
   // Reset the verify result whenever the pending key or endpoint changes.
-  useEffect(() => setVerifyResult(null), [pendingKey, draft.openrouter_endpoint]);
+  useEffect(
+    () => setVerifyResult(null),
+    [pendingKey, draft.openrouter_endpoint],
+  );
 
-  const setField = <K extends keyof ModelConfigUpsert>(k: K, v: ModelConfigUpsert[K]) =>
-    setDraft((d) => ({ ...d, [k]: v }));
+  const setField = <K extends keyof ModelConfigUpsert>(
+    k: K,
+    v: ModelConfigUpsert[K],
+  ) => setDraft((d) => ({ ...d, [k]: v }));
 
   // ── Save ─────────────────────────────────────────────────────────────
   const { trigger: triggerSave, isMutating: isSaving } = useSWRMutation<
@@ -109,7 +161,9 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     Error,
     string,
     ModelConfigUpsert
-  >(putModelConfig, (url, { arg }) => put<ModelConfig, ModelConfigUpsert>(url, arg));
+  >(putModelConfig, (url, { arg }) =>
+    put<ModelConfig, ModelConfigUpsert>(url, arg),
+  );
 
   async function handleSave() {
     if (!isAdmin) return;
@@ -121,6 +175,10 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
       // (whose availability toggles with has_api_key).
       mutate(getModelConfig, updated, { revalidate: false });
       mutate(getModelConfigAvailableCloud);
+      // Reset the key-editing UI so the next open shows the saved-chip
+      // path again rather than a stale "pendingKey = ''" wipe state.
+      setEditingKey(false);
+      setPendingKey(null);
       toast.success("Settings saved.");
       onClose();
     } catch (exc) {
@@ -145,11 +203,14 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     try {
       const result = await triggerVerify({
         api_key: pendingKey,
-        endpoint: (draft.openrouter_endpoint ?? config?.openrouter_endpoint) || undefined,
+        endpoint:
+          (draft.openrouter_endpoint ?? config?.openrouter_endpoint) ||
+          undefined,
       });
       setVerifyResult(result);
     } catch (exc) {
-      const message = exc instanceof Error ? exc.message : "Verification failed.";
+      const message =
+        exc instanceof Error ? exc.message : "Verification failed.";
       setVerifyResult({ ok: false, message });
     }
   }
@@ -163,16 +224,23 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
   async function handleWipeKey() {
     if (!isAdmin || !config?.has_api_key) return;
-    if (!window.confirm("Remove the saved OpenRouter API key and disable cloud models?")) return;
+    if (
+      !window.confirm(
+        "Remove the saved OpenRouter API key and disable cloud models?",
+      )
+    )
+      return;
     try {
       const updated = await triggerWipe();
       mutate(getModelConfig, updated, { revalidate: false });
       setDraft({});
       setPendingKey(null);
+      setEditingKey(false);
       setVerifyResult(null);
       toast.success("OpenRouter key removed.");
     } catch (exc) {
-      const message = exc instanceof Error ? exc.message : "Could not remove key.";
+      const message =
+        exc instanceof Error ? exc.message : "Could not remove key.";
       toast.error(message);
     }
   }
@@ -191,7 +259,10 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
   function setProviderForTask(purpose: ModelPurpose, provider: ModelProvider) {
     if (purpose === "embed") return;
-    const key = ("provider_" + purpose) as "provider_sql" | "provider_narrative" | "provider_annotation";
+    const key = ("provider_" + purpose) as
+      | "provider_sql"
+      | "provider_narrative"
+      | "provider_annotation";
     setField(key, provider);
   }
 
@@ -199,11 +270,16 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     if (!view) return "";
     const provider = providerForTask(purpose);
     if (provider === "openrouter") {
-      return (view as unknown as Record<string, string | null>)[
-        `openrouter_${purpose}_model`
-      ] ?? "";
+      return (
+        (view as unknown as Record<string, string | null>)[
+          `openrouter_${purpose}_model`
+        ] ?? ""
+      );
     }
-    return (view as unknown as Record<string, string>)[`ollama_${purpose}_model`] ?? "";
+    return (
+      (view as unknown as Record<string, string>)[`ollama_${purpose}_model`] ??
+      ""
+    );
   }
 
   function setModelForTask(purpose: ModelPurpose, value: string) {
@@ -226,7 +302,11 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
   // Dropdown options for a given task: intersect installed local models
   // (Ollama /api/tags) with the embed allow-list for the embed task.
-  function optionsForTask(purpose: ModelPurpose): string[] {
+  // The full catalog is separately kept for the "no matches" empty-state
+  // rendering below — a task with 200 available models but a filter
+  // typed to something with zero matches should say "no match", not
+  // fall back silently to showing everything.
+  function fullOptionsForTask(purpose: ModelPurpose): string[] {
     const provider = providerForTask(purpose);
     if (provider === "openrouter") {
       return cloudModels?.models.map((m) => m.id) ?? [];
@@ -235,6 +315,26 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
       return localModels?.embed_candidates.map((m) => m.name) ?? [];
     }
     return localModels?.all_models.map((m) => m.name) ?? [];
+  }
+
+  function optionsForTask(purpose: ModelPurpose): string[] {
+    const all = fullOptionsForTask(purpose);
+    const query = modelSearch[purpose].trim().toLowerCase();
+    if (!query) return all;
+
+    if (providerForTask(purpose) === "openrouter") {
+      return (
+        cloudModels?.models
+          .filter(
+            (model) =>
+              model.id.toLowerCase().includes(query) ||
+              model.name.toLowerCase().includes(query),
+          )
+          .map((model) => model.id) ?? []
+      );
+    }
+
+    return all.filter((name) => name.toLowerCase().includes(query));
   }
 
   // ── Render ───────────────────────────────────────────────────────────
@@ -246,7 +346,11 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         style={{ maxWidth: 680 }}
       >
         <div className="modal-head">
-          <Icon name="settings" size={19} style={{ color: "var(--accent-text)" }} />
+          <Icon
+            name="settings"
+            size={19}
+            style={{ color: "var(--accent-text)" }}
+          />
           <h2>Model Settings</h2>
           <button className="icon-btn x" onClick={onClose}>
             <Icon name="x" />
@@ -258,17 +362,25 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           {!isAdmin && (
             <div
               className="card card-pad"
-              style={{ marginBottom: 16, background: "var(--surface-2)", fontSize: 12.5 }}
+              style={{
+                marginBottom: 16,
+                background: "var(--surface-2)",
+                fontSize: 12.5,
+              }}
             >
-              You&apos;re viewing the current effective configuration. Only tenant admins
-              can change these settings.
+              You&apos;re viewing the current effective configuration. Only
+              tenant admins can change these settings.
             </div>
           )}
 
           {isLoading && <p className="muted">Loading current configuration…</p>}
           {error && (
-            <div className="card card-pad" style={{ background: "var(--danger-soft)", marginBottom: 16 }}>
-              Failed to load configuration. {error instanceof Error ? error.message : ""}
+            <div
+              className="card card-pad"
+              style={{ background: "var(--danger-soft)", marginBottom: 16 }}
+            >
+              Failed to load configuration.{" "}
+              {error instanceof Error ? error.message : ""}
             </div>
           )}
 
@@ -284,9 +396,15 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                 }}
               >
                 <div>
-                  <b style={{ fontSize: 13.5 }}>Use cloud-hosted models (OpenRouter)</b>
-                  <p className="muted" style={{ margin: "2px 0 0", fontSize: 12.5 }}>
-                    Requires a saved API key. When off, all tasks use local Ollama.
+                  <b style={{ fontSize: 13.5 }}>
+                    Use cloud-hosted models (OpenRouter)
+                  </b>
+                  <p
+                    className="muted"
+                    style={{ margin: "2px 0 0", fontSize: 12.5 }}
+                  >
+                    Requires a saved API key. When off, all tasks use local
+                    Ollama.
                   </p>
                 </div>
                 <button
@@ -315,70 +433,197 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
               <div className="grid" style={{ gap: 12 }}>
                 {TASKS.map((task) => {
                   const provider = providerForTask(task.purpose);
+                  const allOptions = fullOptionsForTask(task.purpose);
                   const options = optionsForTask(task.purpose);
                   const currentModel = modelForTask(task.purpose);
                   const isEmbed = task.purpose === "embed";
                   const canPickCloud = view.use_cloud && !isEmbed;
+                  const searchValue = modelSearch[task.purpose];
+                  // A closed native <select> always displays its currently
+                  // selected option, never the filter's results — so typing
+                  // in the search box above previously produced no visible
+                  // change until the dropdown was explicitly opened, which
+                  // reads as "search doesn't work". While a filter is
+                  // active, render the select as an inline listbox (native
+                  // `size` attribute) instead, so filtered matches are
+                  // visible immediately, the same way the search box itself
+                  // gives instant feedback.
+                  const preservedSavedOption =
+                    !!currentModel && !options.includes(currentModel);
+                  const isSearching =
+                    allOptions.length > 6 && searchValue.trim().length > 0;
+                  const listboxRows =
+                    (preservedSavedOption ? 1 : 0) + Math.max(options.length, 1);
+                  const selectSize = isSearching
+                    ? Math.min(8, Math.max(2, listboxRows))
+                    : undefined;
                   return (
                     <div
                       key={task.purpose}
                       className="card card-pad"
                       style={{ background: "var(--surface-2)" }}
                     >
-                      <div style={{ marginBottom: 10 }}>
-                        <b style={{ fontSize: 13.5 }}>{task.label}</b>
-                        <p className="muted" style={{ margin: "2px 0 0", fontSize: 12 }}>
-                          {task.description}
-                        </p>
+                      <div
+                        className="between"
+                        style={{
+                          alignItems: "flex-start",
+                          gap: 12,
+                          marginBottom: 12,
+                        }}
+                      >
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <b style={{ fontSize: 13.5 }}>{task.label}</b>
+                          <p
+                            className="muted"
+                            style={{ margin: "2px 0 0", fontSize: 12 }}
+                          >
+                            {task.description}
+                          </p>
+                        </div>
+                        {/* Provider radio-pair (embed locks to local).
+                            Moved to the right side of the task-card
+                            header so each task row reads as one
+                            self-contained "label + provider + model"
+                            unit rather than three stacked strips. */}
+                        <div className="row" style={{ gap: 12, flexShrink: 0 }}>
+                          <label
+                            className="row"
+                            style={{
+                              gap: 6,
+                              cursor:
+                                isAdmin && !isEmbed ? "pointer" : "default",
+                              fontSize: 12.5,
+                            }}
+                          >
+                            <input
+                              type="radio"
+                              checked={provider === "ollama"}
+                              onChange={() =>
+                                setProviderForTask(task.purpose, "ollama")
+                              }
+                              disabled={!isAdmin || isEmbed}
+                            />
+                            <span>Local</span>
+                          </label>
+                          <label
+                            className="row"
+                            style={{
+                              gap: 6,
+                              cursor:
+                                canPickCloud && isAdmin
+                                  ? "pointer"
+                                  : "not-allowed",
+                              opacity: canPickCloud ? 1 : 0.5,
+                              fontSize: 12.5,
+                            }}
+                          >
+                            <input
+                              type="radio"
+                              checked={provider === "openrouter"}
+                              onChange={() =>
+                                setProviderForTask(task.purpose, "openrouter")
+                              }
+                              disabled={!isAdmin || !canPickCloud}
+                            />
+                            <span>Cloud</span>
+                          </label>
+                        </div>
                       </div>
 
-                      {/* Provider radio-pair (embed locks to local) */}
-                      <div className="row" style={{ gap: 12, marginBottom: 10 }}>
-                        <label className="row" style={{ gap: 6, cursor: canPickCloud ? "pointer" : "default" }}>
-                          <input
-                            type="radio"
-                            checked={provider === "ollama"}
-                            onChange={() => setProviderForTask(task.purpose, "ollama")}
-                            disabled={!isAdmin || isEmbed}
-                          />
-                          <span>Local (Ollama)</span>
-                        </label>
-                        <label
+                      {/* Filter box — only rendered when the catalog is
+                          large enough to need it. Prevents clutter for
+                          the tiny embed-candidate list (usually 2-3
+                          options), which fits the dropdown fine. */}
+                      {allOptions.length > 6 && (
+                        <div
                           className="row"
                           style={{
                             gap: 6,
-                            cursor: canPickCloud && isAdmin ? "pointer" : "not-allowed",
-                            opacity: canPickCloud ? 1 : 0.5,
+                            alignItems: "center",
+                            marginBottom: 6,
                           }}
                         >
-                          <input
-                            type="radio"
-                            checked={provider === "openrouter"}
-                            onChange={() => setProviderForTask(task.purpose, "openrouter")}
-                            disabled={!isAdmin || !canPickCloud}
+                          <Icon
+                            name="search"
+                            size={13}
+                            style={{ color: "var(--text-faint)" }}
                           />
-                          <span>Cloud (OpenRouter)</span>
-                        </label>
-                      </div>
+                          <input
+                            className="input"
+                            value={searchValue}
+                            placeholder={`Filter ${allOptions.length} available model${allOptions.length === 1 ? "" : "s"}…`}
+                            onChange={(e) =>
+                              setModelSearch((s) => ({
+                                ...s,
+                                [task.purpose]: e.target.value,
+                              }))
+                            }
+                            disabled={!isAdmin}
+                            style={{
+                              flex: 1,
+                              fontSize: 12.5,
+                              padding: "6px 10px",
+                            }}
+                          />
+                          {searchValue && (
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              onClick={() =>
+                                setModelSearch((s) => ({
+                                  ...s,
+                                  [task.purpose]: "",
+                                }))
+                              }
+                              title="Clear filter"
+                              style={{ padding: 4 }}
+                            >
+                              <Icon name="x" size={12} />
+                            </button>
+                          )}
+                        </div>
+                      )}
 
-                      {/* Model dropdown */}
+                      {/* Model dropdown. The number of options shown
+                          reflects the current filter, but the saved
+                          value is always kept selectable — otherwise a
+                          typo in the filter would blur the current
+                          config from view. While actively filtering,
+                          `size` turns this into an always-open listbox
+                          so the filtered matches are visible without an
+                          extra click to open the dropdown. */}
                       <select
                         className="select"
                         value={currentModel}
-                        onChange={(e) => setModelForTask(task.purpose, e.target.value)}
+                        onChange={(e) =>
+                          setModelForTask(task.purpose, e.target.value)
+                        }
                         disabled={!isAdmin}
+                        size={selectSize}
+                        style={selectSize ? { height: "auto" } : undefined}
                       >
                         {/* Preserve the currently saved value even if not in the fetched list */}
                         {currentModel && !options.includes(currentModel) && (
-                          <option value={currentModel}>{currentModel} (saved)</option>
+                          <option value={currentModel}>
+                            {currentModel} (saved)
+                          </option>
                         )}
                         {options.length === 0 && !currentModel && (
                           <option value="">
-                            {provider === "openrouter"
-                              ? "No cloud models — save an API key first."
-                              : "No models detected on the Ollama server."}
+                            {searchValue
+                              ? "No models match this filter."
+                              : provider === "openrouter"
+                                ? "No cloud models — save an API key first."
+                                : "No models detected on the Ollama server."}
                           </option>
                         )}
+                        {options.length === 0 &&
+                          currentModel &&
+                          searchValue && (
+                            <option value={currentModel} disabled>
+                              (no other matches for “{searchValue}”)
+                            </option>
+                          )}
                         {options.map((name) => (
                           <option key={name} value={name}>
                             {name}
@@ -396,15 +641,28 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                   className="card card-pad fade-up"
                   style={{ marginTop: 18, background: "var(--surface-2)" }}
                 >
-                  <div className="row" style={{ alignItems: "center", gap: 9, marginBottom: 14 }}>
-                    <Icon name="cloud" size={18} style={{ color: "var(--purple)" }} />
+                  <div
+                    className="row"
+                    style={{ alignItems: "center", gap: 9, marginBottom: 14 }}
+                  >
+                    <Icon
+                      name="cloud"
+                      size={18}
+                      style={{ color: "var(--purple)" }}
+                    />
                     <b style={{ fontSize: 13.5 }}>OpenRouter credentials</b>
                     {view.has_api_key && pendingKey === null ? (
-                      <span className="pill pill-green" style={{ marginLeft: "auto" }}>
+                      <span
+                        className="pill pill-green"
+                        style={{ marginLeft: "auto" }}
+                      >
                         Key saved
                       </span>
                     ) : (
-                      <span className="pill pill-purple" style={{ marginLeft: "auto" }}>
+                      <span
+                        className="pill pill-purple"
+                        style={{ marginLeft: "auto" }}
+                      >
                         Required
                       </span>
                     )}
@@ -412,20 +670,96 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                   <div className="grid" style={{ gap: 12 }}>
                     <div className="field">
                       <label>Provider API key</label>
-                      <input
-                        className="input mono"
-                        type="password"
-                        placeholder={
-                          view.has_api_key
-                            ? "•••••••••••••••••••• (leave blank to keep saved key)"
-                            : "sk-or-v1-••••••••••••••••••••"
-                        }
-                        value={pendingKey ?? ""}
-                        onChange={(e) => setPendingKey(e.target.value || (view.has_api_key ? null : ""))}
-                        disabled={!isAdmin}
-                      />
+                      {/* Saved-key display path: read-only chip that
+                          shows the key exists as a SOLID value (not
+                          a ghosted placeholder that reads as "blank").
+                          Clicking Change key unlocks the input for a
+                          replacement. Fixes the user report that the
+                          modal "looks blank" when a key is already saved. */}
+                      {view.has_api_key &&
+                      !editingKey &&
+                      pendingKey === null ? (
+                        <div
+                          className="row"
+                          style={{
+                            gap: 8,
+                            alignItems: "center",
+                            padding: "8px 12px",
+                            border: "1px solid var(--border-soft)",
+                            borderRadius: 8,
+                            background: "var(--surface)",
+                          }}
+                        >
+                          <Icon
+                            name="check"
+                            size={14}
+                            style={{ color: "var(--success)" }}
+                          />
+                          <span
+                            className="mono"
+                            style={{
+                              flex: 1,
+                              fontSize: 13,
+                              color: "var(--text-muted)",
+                              letterSpacing: 2,
+                            }}
+                          >
+                            ••••••••••••••••••••
+                          </span>
+                          <span
+                            className="pill pill-green"
+                            style={{ fontSize: 11 }}
+                          >
+                            Saved &amp; encrypted
+                          </span>
+                          <button
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => {
+                              setEditingKey(true);
+                              setPendingKey("");
+                            }}
+                            disabled={!isAdmin}
+                            style={{ marginLeft: 4 }}
+                          >
+                            Change key
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <input
+                            className="input mono"
+                            type="password"
+                            placeholder={
+                              view.has_api_key
+                                ? "Paste a new key to replace the saved one, or Cancel to keep it"
+                                : "sk-or-v1-••••••••••••••••••••"
+                            }
+                            value={pendingKey ?? ""}
+                            onChange={(e) => setPendingKey(e.target.value)}
+                            disabled={!isAdmin}
+                            autoFocus={editingKey}
+                          />
+                          {view.has_api_key && editingKey && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              onClick={() => {
+                                setEditingKey(false);
+                                setPendingKey(null);
+                                setVerifyResult(null);
+                              }}
+                              style={{ alignSelf: "flex-start", marginTop: 4 }}
+                            >
+                              Cancel — keep the saved key
+                            </button>
+                          )}
+                        </>
+                      )}
                     </div>
-                    <div className="row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                    <div
+                      className="row"
+                      style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}
+                    >
                       <button
                         className="btn btn-subtle btn-sm"
                         onClick={handleVerifyKey}
@@ -435,7 +769,10 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                       </button>
                       {verifyResult && (
                         <span
-                          className={"pill " + (verifyResult.ok ? "pill-green" : "pill-red")}
+                          className={
+                            "pill " +
+                            (verifyResult.ok ? "pill-green" : "pill-red")
+                          }
                           style={{ fontSize: 11 }}
                         >
                           {verifyResult.ok
@@ -460,14 +797,20 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                         className="input mono"
                         placeholder="https://openrouter.ai/api/v1"
                         value={view.openrouter_endpoint ?? ""}
-                        onChange={(e) => setField("openrouter_endpoint", e.target.value)}
+                        onChange={(e) =>
+                          setField("openrouter_endpoint", e.target.value)
+                        }
                         disabled={!isAdmin}
                       />
                     </div>
-                    <p className="faint" style={{ fontSize: 11.5, margin: 0, lineHeight: 1.5 }}>
-                      Credentials are AES-256-GCM encrypted at rest and never returned by
-                      the API. Data sent to cloud models leaves your on-prem environment —
-                      confirm this complies with your data policy.
+                    <p
+                      className="faint"
+                      style={{ fontSize: 11.5, margin: 0, lineHeight: 1.5 }}
+                    >
+                      Credentials are AES-256-GCM encrypted at rest and never
+                      returned by the API. Data sent to cloud models leaves your
+                      on-prem environment — confirm this complies with your data
+                      policy.
                     </p>
                   </div>
                 </div>
@@ -477,7 +820,11 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         </div>
 
         <div className="modal-foot">
-          <button className="btn btn-ghost" onClick={onClose} disabled={isSaving}>
+          <button
+            className="btn btn-ghost"
+            onClick={onClose}
+            disabled={isSaving}
+          >
             Cancel
           </button>
           <button
@@ -717,15 +1064,54 @@ function timeAgo(iso: string): string {
 export function ArtifactsDrawer({ onClose }: { onClose: () => void }) {
   const [busyId, setBusyId] = useState<string | null>(null);
 
+  // Scope the listing to the currently active chat, when there is one.
+  // The Insight page publishes its `conversationId` to sessionStorage
+  // whenever it changes (see the effect near its state declaration),
+  // and dispatches a custom "insightx:activeConversationChange" event
+  // so this drawer picks up a chat switch even if it was already open.
+  // On non-Insight pages or before a chat is selected, this stays null
+  // and the drawer falls back to a global "all my artifacts" listing.
+  const [activeConversationId, setActiveConversationId] = useState<
+    string | null
+  >(() => {
+    if (typeof window === "undefined") return null;
+    try {
+      return window.sessionStorage.getItem("insightx.activeConversationId");
+    } catch {
+      return null;
+    }
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handler = () => {
+      try {
+        setActiveConversationId(
+          window.sessionStorage.getItem("insightx.activeConversationId"),
+        );
+      } catch {
+        setActiveConversationId(null);
+      }
+    };
+    window.addEventListener("insightx:activeConversationChange", handler);
+    return () =>
+      window.removeEventListener("insightx:activeConversationChange", handler);
+  }, []);
+
   // SWR (not a one-shot useEffect fetch) so a fresh chat-turn's artifacts —
-  // revalidated via mutate(getArtifacts(50, 0)) from web/app/insight/page.tsx
-  // right after the "done" socket event — show up here immediately, even if
-  // this drawer was already open when the turn finished.
+  // revalidated via mutate(getArtifacts(50, 0, conversationId)) from
+  // web/app/insight/page.tsx right after each save — show up here
+  // immediately, even if this drawer was already open when the turn
+  // finished. Key includes the conversation so switching chats yields
+  // a fresh SWR entry rather than showing stale data during revalidation.
   const {
     data,
     isLoading: loading,
     error,
-  } = useSWR<ArtifactListResult>(getArtifacts(50, 0), get);
+  } = useSWR<ArtifactListResult>(
+    getArtifacts(50, 0, activeConversationId),
+    get,
+  );
   const items = data?.items ?? [];
 
   useEffect(() => {
@@ -775,8 +1161,12 @@ export function ArtifactsDrawer({ onClose }: { onClose: () => void }) {
     setBusyId(artifact.id);
     try {
       await triggerDelete(artifact.id);
+      // Mutate the SAME SWR key this drawer reads from — conversation-
+      // scoped when a chat is active, global otherwise. Using the
+      // wrong key here would leave the deleted row visible until the
+      // drawer re-mounts.
       mutate<ArtifactListResult>(
-        getArtifacts(50, 0),
+        getArtifacts(50, 0, activeConversationId),
         (prev) =>
           prev && {
             ...prev,

@@ -5,6 +5,7 @@ import useSWR from 'swr';
 import useSWRMutation from 'swr/mutation';
 import Icon from '@/app/component/common/Icon';
 import DBLogo from '@/app/component/datasource/DBLogo';
+import SchemaDiscoveryTab from '@/app/component/datasource/SchemaDiscoveryTab';
 import { useAuth } from '@/app/component/auth/AuthProvider';
 import { getAllowedNames, hasRole, isNameAllowed } from '@/lib/utils/roles.utils';
 import { DB_TYPES } from '@/lib/dummy-data';
@@ -1083,6 +1084,9 @@ function TableBrowserView({
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<SchemaObject[] | null>(null);
   const [isSearching, setIsSearching] = useState(false);
+  // Which sub-view is active inside the browser: the tables grid (default)
+  // or the schema-matching discovery pipeline's review queue.
+  const [tab, setTab] = useState<'tables' | 'discovery'>('tables');
 
   // API mutations — imperative triggers (useSWRMutation) over the common fetcher.
   const { trigger: triggerBrowse } = useSWRMutation(
@@ -1269,6 +1273,28 @@ function TableBrowserView({
           </button>
         </div>
       </div>
+
+      {/* Tab bar — mirrors the pattern used inside TableAnnotationView.
+          Left tab is the existing table grid; right tab is the new schema-
+          matching discovery pipeline's review queue. */}
+      <div className="tabs">
+        <button
+          className={`tab${tab === 'tables' ? ' active' : ''}`}
+          onClick={() => setTab('tables')}
+        >
+          Tables{allObjects.length ? ` (${allObjects.length})` : ''}
+        </button>
+        <button
+          className={`tab${tab === 'discovery' ? ' active' : ''}`}
+          onClick={() => setTab('discovery')}
+        >
+          Schema Discovery
+        </button>
+      </div>
+
+      {tab === 'discovery' ? (
+        <SchemaDiscoveryTab source={source} schema={schema} />
+      ) : (<>
 
       {/* Search bar */}
       <div className="card card-pad" style={{ marginBottom: 16 }}>
@@ -1497,6 +1523,7 @@ function TableBrowserView({
             )}
           </>
         )}
+      </>)}
     </div>
   );
 }
@@ -1923,13 +1950,38 @@ function TableAnnotationView({
                           <td className="mono" style={{ color: 'var(--text-faint)', fontSize: 12 }}>{col.type}</td>
                           <td>
                             <div className="annot-input-wrap">
-                              <input
+                              {/* Textarea (not <input>) so an annotation
+                                  can grow beyond one line without needing
+                                  a modal or truncation. Collapses to a
+                                  single-line at rest, expands into a
+                                  card-sized editor on focus — see
+                                  design.css's textarea.annot-input rules.
+                                  Auto-grow onInput is the fallback for
+                                  browsers without `field-sizing: content`. */}
+                              <textarea
                                 className="annot-input"
                                 value={val}
                                 placeholder="Describe this column…"
-                                onChange={(e) =>
-                                  setAnnotationDrafts((p) => ({ ...p, [col.name]: e.target.value }))
-                                }
+                                rows={1}
+                                onChange={(e) => {
+                                  setAnnotationDrafts((p) => ({ ...p, [col.name]: e.target.value }));
+                                  // Auto-grow up to the CSS max-height (220px).
+                                  // Runs even in browsers that support
+                                  // `field-sizing: content` — that CSS rule
+                                  // just makes this a no-op there.
+                                  const el = e.currentTarget;
+                                  el.style.height = 'auto';
+                                  el.style.height = Math.min(220, el.scrollHeight) + 'px';
+                                }}
+                                onKeyDown={(e) => {
+                                  // Ctrl/Cmd+Enter saves — same as pressing
+                                  // Save Annotations. Enter alone keeps
+                                  // adding a newline (this IS a textarea).
+                                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                                    e.preventDefault();
+                                    (e.currentTarget as HTMLTextAreaElement).blur();
+                                  }
+                                }}
                               />
                               {canGenerate && (
                                 <button

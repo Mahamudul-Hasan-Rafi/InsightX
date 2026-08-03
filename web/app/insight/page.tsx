@@ -432,13 +432,24 @@ function QueryResultCard({
 
   async function handleSaveTableToShared() {
     try {
+      // conversation_id is REQUIRED for the "Shared files" drawer's
+      // per-chat scoping to work. If we don't send it, the backend
+      // stores conversation_id=NULL on the row, the drawer's
+      // conversation-filtered query returns empty, and the file
+      // effectively vanishes from the UI even though it's in MinIO.
+      // Silently omitting it is what caused the "nothing shows up"
+      // report; always send it explicitly.
       await triggerSaveCsv({
         title: result.question || result.narrative.slice(0, 60) || "Query result",
         columns: result.columns,
         rows: result.rows,
         message_id: result.query_id,
+        conversation_id: conversationId,
       });
-      mutate(getArtifacts(50, 0));
+      // Refresh the Shared Files drawer for the currently active
+      // conversation — same key the drawer subscribes to, so an
+      // already-open drawer picks up the new artifact immediately.
+      mutate(getArtifacts(50, 0, conversationId));
       toast.success("Saved to Shared files.");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to save to Shared files");
@@ -457,8 +468,19 @@ function QueryResultCard({
       form.append("file", blob, "chart.png");
       form.append("title", result.visualization.title || "Chart");
       form.append("message_id", result.query_id);
+      // Same reason as handleSaveTableToShared above — missing this
+      // makes the artifact conversation-less on the server, and the
+      // Shared Files drawer's per-chat filter hides it. FormData
+      // requires string values, so we only append when we actually
+      // have a conversation.
+      if (conversationId) {
+        form.append("conversation_id", conversationId);
+      }
       await triggerSaveChartImage(form);
-      mutate(getArtifacts(50, 0));
+      // Refresh the Shared Files drawer for the currently active
+      // conversation — same key the drawer subscribes to, so an
+      // already-open drawer picks up the new artifact immediately.
+      mutate(getArtifacts(50, 0, conversationId));
       toast.success("Saved to Shared files.");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to save to Shared files");
@@ -503,28 +525,67 @@ function QueryResultCard({
       {/* Visualization — VisualizationRenderer supplies its own card shell
           (VizCard). The download button below is an external overlay
           rather than something added inside VisualizationRenderer itself,
-          so this works without needing to modify that component. */}
+          so this works without needing to modify that component.
+
+          The button + popup live inside their OWN inline-block positioning
+          shell (`chartPopupAnchor`) whose only role is to be the popup's
+          `top: 100%` reference. Before, the popup's `top: 100%` resolved
+          against the whole visualization card (the outer relative div),
+          which put the menu at the bottom of the chart instead of directly
+          under the button — the bug the user reported.
+
+          Data-table vizType path: `data_table` visualizations are tabular,
+          not chart-like, so "Save as image" is the wrong offering (PNG of
+          a table looks bad and the API path was PNG-only). Detect and
+          swap the popup's label + handlers to the CSV route. */}
       {result.visualization && (
         <div style={{ position: "relative" }}>
-          <button
-            className="icon-btn"
-            title="Download or share this chart"
-            onClick={() => setShowChartPopup((s) => !s)}
+          <div
+            className="chart-popup-anchor"
             style={{
-              position: "absolute", top: 10, right: 10, zIndex: 5,
-              background: "var(--surface)", border: "1px solid var(--border-soft)",
+              position: "absolute",
+              top: 10,
+              right: 10,
+              zIndex: 5,
+              display: "inline-block",
             }}
           >
-            <Icon name="download" size={14} />
-          </button>
-          {showChartPopup && (
-            <DownloadOrSharePopup
-              downloadLabel="Download image"
-              onDownload={handleDownloadChart}
-              onSaveToShared={handleSaveChartToShared}
-              onClose={() => setShowChartPopup(false)}
-            />
-          )}
+            <button
+              className="icon-btn"
+              title={
+                result.visualization.vizType === "data_table"
+                  ? "Download or share this table"
+                  : "Download or share this chart"
+              }
+              onClick={() => setShowChartPopup((s) => !s)}
+              style={{
+                background: "var(--surface)",
+                border: "1px solid var(--border-soft)",
+              }}
+            >
+              <Icon name="download" size={14} />
+            </button>
+            {showChartPopup && (
+              result.visualization.vizType === "data_table" ? (
+                // Table vizType — save as CSV, not image. Uses the exact
+                // same handlers as the raw table download below, so both
+                // paths converge on one CSV write.
+                <DownloadOrSharePopup
+                  downloadLabel="Download CSV"
+                  onDownload={() => downloadCSV(result)}
+                  onSaveToShared={handleSaveTableToShared}
+                  onClose={() => setShowChartPopup(false)}
+                />
+              ) : (
+                <DownloadOrSharePopup
+                  downloadLabel="Download image"
+                  onDownload={handleDownloadChart}
+                  onSaveToShared={handleSaveChartToShared}
+                  onClose={() => setShowChartPopup(false)}
+                />
+              )
+            )}
+          </div>
           <VisualizationRenderer {...result.visualization} />
         </div>
       )}
@@ -881,6 +942,41 @@ function InsightChat() {
   const [datasource, setDatasource] = useState<Datasource | null>(null);
   const [schema, setSchema] = useState<string>("");
   const [conversationId, setConversationId] = useState<string | null>(null);
+
+  // Publish the active conversation to sessionStorage so the global
+  // "Shared files" drawer (opened from the Topbar via AppShell, which
+  // doesn't have direct access to this component's state) can scope its
+  // artifact listing to the currently-open chat. Cleared on unmount so
+  // navigating to another page doesn't leave a stale value that would
+  // silently narrow an unrelated future drawer open.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      if (conversationId) {
+        window.sessionStorage.setItem("insightx.activeConversationId", conversationId);
+      } else {
+        window.sessionStorage.removeItem("insightx.activeConversationId");
+      }
+      // Notify any drawer already open — sessionStorage doesn't fire the
+      // 'storage' event on same-tab writes, so we dispatch a custom one.
+      window.dispatchEvent(new CustomEvent("insightx:activeConversationChange"));
+    } catch {
+      /* private-browsing / storage disabled — silently ignore, the drawer
+         just falls back to the un-filtered listing */
+    }
+  }, [conversationId]);
+
+  useEffect(() => {
+    return () => {
+      if (typeof window === "undefined") return;
+      try {
+        window.sessionStorage.removeItem("insightx.activeConversationId");
+        window.dispatchEvent(new CustomEvent("insightx:activeConversationChange"));
+      } catch {
+        /* ignore */
+      }
+    };
+  }, []);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [pendingTurn, setPendingTurn] = useState<PendingTurn | null>(null);
@@ -1263,11 +1359,14 @@ function InsightChat() {
     // appears elsewhere already in the text (e.g. loaded from a draft) —
     // a simple, good-enough heuristic for "the person just pressed @"
     // without needing full cursor-position tracking on a plain textarea.
+    //
+    // KEEP the "@" character in the input (this used to strip it) so the
+    // reviewer can continue typing after the "@" without the character
+    // disappearing on them. The picker still opens; selecting a term
+    // will insert the term text after the "@" (see handleAttachGlossaryTerm).
+    setInput(value);
     if (value.length === input.length + 1 && value.endsWith("@")) {
-      setInput(value.slice(0, -1));
       setShowGlossaryPicker(true);
-    } else {
-      setInput(value);
     }
     e.target.style.height = "auto";
     e.target.style.height = Math.min(e.target.scrollHeight, 160) + "px";
@@ -1288,11 +1387,44 @@ function InsightChat() {
       prev.some((t) => t.id === term.id) ? prev : [...prev, term],
     );
     setShowGlossaryPicker(false);
+
+    // Also insert the term keyword INLINE at the caret position — so the
+    // reviewer sees "@ChannelCode " sitting in the composer alongside
+    // the chip above. Two placement strategies depending on how the
+    // picker was opened:
+    //   1. Opened by typing "@" (input ends with an unresolved "@") →
+    //      replace that trailing "@" with "@keyword " so we don't end
+    //      up with "@@keyword".
+    //   2. Opened via the "@" toolbar button (no unresolved "@") →
+    //      append "@keyword " at the cursor.
+    // "keyword" here is the raw term id-like short form (e.g. `NPL`,
+    // `CASA`) — matching the pill chip's own label so the two visibly
+    // refer to the same thing.
+    setInput((prev) => {
+      const insertion = `@${term.keyword} `;
+      if (prev.endsWith("@")) {
+        return prev.slice(0, -1) + insertion;
+      }
+      return prev + (prev && !prev.endsWith(" ") ? " " : "") + insertion;
+    });
+
     // The picker's own search input steals focus while open (see
     // GlossaryMentionPicker) — return it to the composer so typing
     // continues naturally, whether the picker was opened via the button or
-    // by typing "@".
-    taRef.current?.focus();
+    // by typing "@". Defer to next tick so the caret lands at the end of
+    // the newly-inserted text rather than at whatever position the
+    // browser's default focus restoration picked.
+    setTimeout(() => {
+      const ta = taRef.current;
+      if (!ta) return;
+      ta.focus();
+      const end = ta.value.length;
+      try {
+        ta.setSelectionRange(end, end);
+      } catch {
+        /* IE-era browsers only — ignore */
+      }
+    }, 0);
   };
   const handleRemoveGlossaryTerm = (termId: string) => {
     setAttachedGlossaryTerms((prev) => prev.filter((t) => t.id !== termId));

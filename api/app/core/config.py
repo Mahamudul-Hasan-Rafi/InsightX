@@ -167,6 +167,24 @@ class Settings(BaseSettings):
     # (e.g. to point at a self-hosted OpenRouter-compatible proxy).
     openrouter_default_endpoint: str = "https://openrouter.ai/api/v1"
 
+    # ── Neo4j (schema-matching knowledge graph) ──────────────────────────────
+    #
+    # DELIBERATELY SEPARATE from the Apache AGE graph used by the live
+    # SQL-generation pipeline (`app/modules/nl_query/schema_graph.py`) — that
+    # graph is co-located in the same PostgreSQL that stores everything else
+    # and gets touched on every NL query. THIS Neo4j instance is an offline
+    # discovery graph: column-level similarity + value-overlap verification,
+    # only ever populated by the /api/v1/knowledge-graph pipeline, only ever
+    # read by the review-queue UI. Kept separate so future GDS work
+    # (community detection, centrality-based review prioritization) can grow
+    # here without touching the live join-path graph.
+    #
+    # Password has no default — set in .env. URI uses the modern `neo4j://`
+    # scheme (does bolt routing under the hood; works on single-node too).
+    neo4j_uri:      str = "neo4j://10.11.200.99:7687"
+    neo4j_user:     str = "neo4j"
+    neo4j_password: str
+
     # ── M3 query execution safety limits ─────────────────────────────────────
     #
     # These protect production databases from runaway queries.
@@ -197,6 +215,9 @@ class Settings(BaseSettings):
     # configured on the Keycloak confidential client registered for MCP callers.
     mcp_required_scope: str = "insightx:ask_database"
 
+    # Timeout for Spark-backed MCP/database operations.
+    spark_connection_timeout_seconds: int = 90
+
     # ── Target-datasource connection pooling (app/core/datasource_pool.py) ──
     # Applies to Oracle/PostgreSQL/MSSQL pools opened against USER datasources
     # (the databases being queried) — separate from database_pool_size/
@@ -221,7 +242,7 @@ class Settings(BaseSettings):
     minio_access_key: str = ""
     minio_secret_key: str = ""
     minio_secure: bool = False
-    minio_bucket: str = "insightx-artifacts"
+    minio_bucket: str = "insightx"
     # How long a presigned download URL handed to the frontend stays valid.
     minio_presigned_url_expiry_seconds: int = 3600
 

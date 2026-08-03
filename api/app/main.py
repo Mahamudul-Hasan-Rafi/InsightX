@@ -40,6 +40,7 @@ from app.modules.artifacts.router import router as artifacts_router
 from app.modules.insights.router import router as insights_router
 from app.modules.glossary.router import router as glossary_router
 from app.modules.model_config.router import router as model_config_router
+from app.modules.knowledge_graph.router import router as knowledge_graph_router
 
 # Register all ORM models with Base.metadata (import side-effects)
 import app.db.models.annotation  # noqa: F401 — registers models with Base.metadata
@@ -178,6 +179,15 @@ async def lifespan(app: FastAPI):
     # --- Shutdown ---
     reaper_task.cancel()
     await pool_manager.close_all()
+    # Neo4j (knowledge-graph discovery pipeline) — close the shared async
+    # driver so it doesn't leak connections at process exit. Local import
+    # so a missing neo4j dep in an unusual dev environment doesn't stop
+    # the rest of the shutdown sequence from running.
+    try:
+        from app.modules.knowledge_graph.neo4j_client import close_driver
+        await close_driver()
+    except Exception:
+        logger.exception("Neo4j driver shutdown failed (non-fatal).")
     await engine.dispose()
 
 
@@ -230,6 +240,7 @@ def create_app() -> FastAPI:
     app.include_router(insights_router, prefix="/api/v1/insights", tags=["M4 — Insights"])
     app.include_router(glossary_router, prefix="/api/v1/glossary", tags=["M8 — Tools Glossary"])
     app.include_router(model_config_router, prefix="/api/v1/model-config", tags=["M9 — Model Configuration"])
+    app.include_router(knowledge_graph_router, prefix="/api/v1/knowledge-graph", tags=["Knowledge Graph — Schema Matching"])
 
     return app
 

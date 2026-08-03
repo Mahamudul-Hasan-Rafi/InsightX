@@ -294,9 +294,24 @@ export const getInsightDownloadUrl = (id: string) =>
 // Backed by MinIO; see docs/MINIO_SETUP.md.
 // ---------------------------------------------------------------------------
 
-/** GET list the current user's shared artifacts (CSV exports, chart specs). */
-export const getArtifacts = (limit = 30, offset = 0) =>
-  `${baseURL}/api/v1/artifacts/?limit=${limit}&offset=${offset}`;
+/**
+ * GET list the current user's shared artifacts (CSV exports, chart specs).
+ *
+ * `conversationId` (optional): scopes the listing to a single chat.
+ * Used by the Insight page's Shared Files drawer so opening it while
+ * chat A is active shows only chat A's artifacts, not chat B's. Omit
+ * for a global "all my artifacts" listing.
+ */
+export const getArtifacts = (
+  limit = 30,
+  offset = 0,
+  conversationId?: string | null,
+) => {
+  const base = `${baseURL}/api/v1/artifacts/?limit=${limit}&offset=${offset}`;
+  return conversationId
+    ? `${base}&conversation_id=${encodeURIComponent(conversationId)}`
+    : base;
+};
 
 /** GET a short-lived pre-signed download URL for one artifact. */
 export const getArtifactDownloadUrl = (id: string) =>
@@ -359,3 +374,63 @@ export const getModelConfigAvailableCloud = `${baseURL}/api/v1/model-config/avai
 
 /** POST validate a candidate OpenRouter key without persisting it. Admin-only. */
 export const postModelConfigTestOpenrouter = `${baseURL}/api/v1/model-config/test-openrouter`;
+
+// ---------------------------------------------------------------------------
+// Knowledge Graph — Schema-Matching Discovery
+// ---------------------------------------------------------------------------
+// Offline pipeline that discovers implicit relationships between columns
+// (no FK constraint required) via vector similarity + live-data
+// containment verification. Approved candidates are written into
+// `table_relationships` — the same table the live SQL-generation pipeline
+// reads — with discovery_method='value_overlap_verified'.
+//
+// See api/app/modules/knowledge_graph/ and the "Schema Discovery" tab
+// inside a datasource's browser view (web/app/datasource/page.tsx).
+
+/** GET Neo4j connectivity check. Public — no auth required. */
+export const getKGHealth = `${baseURL}/api/v1/knowledge-graph/health`;
+
+/**
+ * POST run the discovery pipeline for a schema. Body: { schema_name: string }.
+ * Long-running (batch embedding + per-candidate live-data verification) —
+ * expect several minutes on a large schema.
+ */
+export const postKGDiscover = (datasourceId: string) =>
+  `${baseURL}/api/v1/knowledge-graph/${datasourceId}/discover`;
+
+/**
+ * GET one page of the human review queue — value-overlap-verified candidates
+ * awaiting a decision. Server-paginated (`limit`/`offset` map to Cypher
+ * SKIP/LIMIT on the backend) so a schema with hundreds of verified
+ * candidates doesn't transfer the full queue on every SWR re-fetch.
+ */
+export const getKGCandidates = (
+  datasourceId: string,
+  schemaName: string,
+  limit: number,
+  offset: number,
+) =>
+  `${baseURL}/api/v1/knowledge-graph/${datasourceId}/candidates` +
+  `?schema_name=${encodeURIComponent(schemaName)}&limit=${limit}&offset=${offset}`;
+
+/** POST approve a candidate — writes it into table_relationships. */
+export const postKGApproveCandidate = (
+  datasourceId: string,
+  candidateId: string,
+  schemaName: string,
+) =>
+  `${baseURL}/api/v1/knowledge-graph/${datasourceId}/candidates/${encodeURIComponent(candidateId)}/approve` +
+  `?schema_name=${encodeURIComponent(schemaName)}`;
+
+/**
+ * POST reject a candidate — never reaches table_relationships. `schemaName`
+ * is required so the backend can verify the candidate actually belongs to
+ * this datasource+schema before discarding it.
+ */
+export const postKGRejectCandidate = (
+  datasourceId: string,
+  candidateId: string,
+  schemaName: string,
+) =>
+  `${baseURL}/api/v1/knowledge-graph/${datasourceId}/candidates/${encodeURIComponent(candidateId)}/reject` +
+  `?schema_name=${encodeURIComponent(schemaName)}`;

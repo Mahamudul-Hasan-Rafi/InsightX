@@ -24,13 +24,13 @@ The response body NEVER includes the raw or encrypted OpenRouter API key
 from __future__ import annotations
 
 from typing import Annotated
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.guards import require_role
 from app.core.security import get_current_user
 from app.db.session import get_db
-from app.modules.model_config import service
+from app.modules.model_config import service, token_usage_service
 from app.modules.model_config.schemas import (
     AvailableCloudModelsResponse,
     AvailableLocalModelsResponse,
@@ -38,6 +38,8 @@ from app.modules.model_config.schemas import (
     ModelConfigUpsert,
     TestOpenRouterKeyRequest,
     TestOpenRouterKeyResponse,
+    UsagePeriod,
+    UsageResponse,
 )
 
 CurrentUser = Annotated[dict, Depends(get_current_user)]
@@ -184,6 +186,40 @@ async def test_openrouter_key(
     return await service.test_openrouter_key(
         api_key=payload.api_key,
         endpoint=payload.endpoint,
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# GET /usage — token usage aggregates for the Settings modal (Story 115263)
+# ─────────────────────────────────────────────────────────────────────────
+
+
+@router.get(
+    "/usage",
+    response_model=UsageResponse,
+    summary=(
+        "Aggregated LLM token usage & estimated cost for the caller's tenant. "
+        "Any authenticated user can read (non-admins see the usage panel too)."
+    ),
+)
+async def get_usage(
+    current_user: CurrentUser,
+    db:           DB,
+    period:       UsagePeriod = Query(
+        "month",
+        description="Aggregation window. Month = current calendar month (matches the budget reset).",
+    ),
+) -> UsageResponse:
+    """
+    Returns totals + per-provider breakdown + a zero-filled daily bucket
+    series (see `token_usage_service.get_usage` for the response shape).
+
+    Read is intentionally NOT admin-only — a non-admin using the platform
+    benefits from seeing "the SQL you just ran cost $0.003" too. Writes
+    (budget threshold) remain admin-gated via PUT /model-config/.
+    """
+    return await token_usage_service.get_usage(
+        tenant_id=current_user["tenant_id"], period=period, db=db,
     )
 
 

@@ -12,6 +12,7 @@ import {
   deleteInsight,
   getConversations,
   getInsights,
+  matchesInsightsList,
 } from "@/config/url.config";
 import type { ConversationSummary } from "@/lib/types/interface/features/chat.interface";
 import type { InsightListResult } from "@/lib/types/interface/features/insight.interface";
@@ -61,7 +62,9 @@ function groupConversationsByDay(
 }
 
 interface SidebarProps {
-  onOpenModal: (modal: "settings" | "notifications" | "profile" | "artifacts") => void;
+  onOpenModal: (
+    modal: "settings" | "notifications" | "profile" | "artifacts",
+  ) => void;
 }
 function parseRole(
   role: string,
@@ -154,7 +157,7 @@ export default function Sidebar({ onOpenModal }: SidebarProps) {
 
     try {
       await triggerDeleteInsight(id);
-      mutate(getInsights(10, 0));
+      mutate(matchesInsightsList);
       if (activeInsightId === id) router.push("/insight");
     } catch (err) {
       console.error("[InsightX] Failed to delete insight:", err);

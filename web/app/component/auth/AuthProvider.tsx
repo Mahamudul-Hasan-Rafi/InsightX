@@ -9,6 +9,25 @@
 //   4. /me is called again and returns the decoded identity — now we render children.
 //
 // Tokens never touch JavaScript; they live exclusively in HttpOnly cookies.
+//
+// PUBLIC-PATH BYPASS
+// ──────────────────
+// M6 — Export Insight (Feature 107130, Stories 115259 + 115260): the
+// /share/{token} and /embed/{token} routes are viewable by people with no
+// InsightX account. If those routes hit the redirect above they'd bounce to a
+// Keycloak login screen, defeating the whole point.
+//
+// So when the current path matches a prefix in `PUBLIC_PATH_PREFIXES`
+// (lib/utils/public-paths.ts — one edit point, keep it short), this component
+// skips the /me check entirely and renders children immediately. Crucially it
+// ALSO does not install an AuthContext, which means any accidental
+// `useAuth()` call from a public page throws loudly at render — the correct
+// fail-loud posture, so a page that shouldn't reveal identity can't
+// accidentally do so through a stale hook.
+//
+// Do NOT widen the check to arbitrary URL patterns or make it toggleable at
+// runtime. Its whole safety story is that the prefix list is a compile-time
+// constant reviewers can grep in one place.
 
 import {
   createContext,
@@ -18,8 +37,10 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { usePathname } from 'next/navigation';
 
 import { getAuthLogin, getAuthLogout, getAuthMe } from '@/config/url.config';
+import { isPublicPath } from '@/lib/utils/public-paths';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -47,6 +68,9 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 // ---------------------------------------------------------------------------
 
 export default function AuthProvider({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
+  const publicPath = isPublicPath(pathname);
+
   const [user, setUser] = useState<AuthUser | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   // Guards against React StrictMode's dev-only double-invoke of effects.
@@ -57,6 +81,9 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
   const checkStarted = useRef(false);
 
   useEffect(() => {
+    // Public pages must never trigger a Keycloak redirect. Skipping the /me
+    // call is what makes anonymous share/embed views actually work.
+    if (publicPath) return;
     if (checkStarted.current) return;
     checkStarted.current = true;
 
@@ -76,7 +103,14 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
         console.error('[auth] Could not reach auth service:', err);
         setFailed('Could not reach the authentication server. Please try refreshing.');
       });
-  }, []);
+  }, [publicPath]);
+
+  // Public route — render bare, with NO AuthContext.Provider around it. That
+  // is deliberate: any `useAuth()` call from a public page throws, which is
+  // the correct fail-loud behaviour (see the module docstring).
+  if (publicPath) {
+    return <>{children}</>;
+  }
 
   if (failed) {
     return (

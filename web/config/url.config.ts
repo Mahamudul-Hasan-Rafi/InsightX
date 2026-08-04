@@ -273,21 +273,113 @@ export const deleteConversation = (id: string) =>
 // Insights (M4) — "Save as Insight" generates a whole-conversation PDF report.
 // ---------------------------------------------------------------------------
 
-/** GET list / POST generate share the collection URL. */
-export const getInsights = (limit = 20, offset = 0) =>
-  `${baseURL}/api/v1/insights/?limit=${limit}&offset=${offset}`;
-/** POST { conversation_id, title } — generates the report PDF (synchronous; can take a moment). */
+/**
+ * GET list / POST generate share the collection URL.
+ *
+ * `conversationId` (optional): restricts the list to insights whose CURRENT
+ * head version was produced by that conversation — used by SaveInsightModal's
+ * "update existing" picker so it isn't bounded by a fixed page size (see
+ * `matchesInsightsList` below for why revalidation targets this whole family
+ * of keys rather than one specific limit/offset/conversationId combination).
+ */
+export const getInsights = (
+  limit = 20,
+  offset = 0,
+  conversationId?: string | null,
+) => {
+  const base = `${baseURL}/api/v1/insights/?limit=${limit}&offset=${offset}`;
+  return conversationId
+    ? `${base}&conversation_id=${encodeURIComponent(conversationId)}`
+    : base;
+};
+
+/**
+ * SWR global-mutate matcher for every getInsights(...) cache entry,
+ * regardless of its limit/offset/conversationId — use via
+ * `mutate(matchesInsightsList)`. A single hardcoded `mutate(getInsights(10,
+ * 0))` only invalidates that ONE literal key and silently misses any other
+ * limit/offset/conversationId variant reading the same underlying
+ * collection (e.g. SaveInsightModal's conversation-scoped list).
+ */
+export const matchesInsightsList = (key: unknown): boolean =>
+  typeof key === "string" && key.startsWith(`${baseURL}/api/v1/insights/?`);
+
+/** POST { conversation_id, title } — creates a NEW report (v1). */
 export const postInsight = `${baseURL}/api/v1/insights/`;
 
-/** GET one saved insight — includes a fresh pre-signed PDF download URL. */
+/** GET one saved insight — includes a fresh pre-signed PDF download URL for the head version. */
 export const getInsight = (id: string) => `${baseURL}/api/v1/insights/${id}`;
 
-/** DELETE a saved insight (and its PDF). */
+/** PATCH { title } — rename only (does not bump the version; M5). */
+export const patchInsight = (id: string) => `${baseURL}/api/v1/insights/${id}`;
+
+/** DELETE a saved insight (and every version's PDF). */
 export const deleteInsight = (id: string) => `${baseURL}/api/v1/insights/${id}`;
 
-/** GET a short-lived, pre-signed download URL for the insight's PDF. */
+/** GET a short-lived, pre-signed download URL for the insight's current head PDF. */
 export const getInsightDownloadUrl = (id: string) =>
   `${baseURL}/api/v1/insights/${id}/download`;
+
+// ---------------------------------------------------------------------------
+// Insight History & Versioning (M5) — Feature 107129.
+// Every save-as-new-version appends a row; restore appends another rather
+// than deleting. Rename (PATCH) does NOT bump the version.
+// ---------------------------------------------------------------------------
+
+/** POST { conversation_id } — add another version to an existing report by regenerating its PDF. */
+export const postInsightVersion = (id: string) =>
+  `${baseURL}/api/v1/insights/${id}/versions`;
+
+/** GET the version timeline, newest first. Defaults to the 20/page the UI paginates at. */
+export const getInsightVersions = (id: string, limit = 20, offset = 0) =>
+  `${baseURL}/api/v1/insights/${id}/versions?limit=${limit}&offset=${offset}`;
+
+/** GET a pre-signed download URL for ONE specific version's PDF (History tab per-row button). */
+export const getInsightVersionDownloadUrl = (
+  id: string,
+  versionNumber: number,
+) => `${baseURL}/api/v1/insights/${id}/versions/${versionNumber}/download`;
+
+/** POST — restore to a previous version. Appends a NEW version; never destructive. */
+export const postInsightVersionRestore = (id: string, versionNumber: number) =>
+  `${baseURL}/api/v1/insights/${id}/versions/${versionNumber}/restore`;
+
+/** GET the full audit trail (create/update/new_version/restore/share/export/delete). */
+export const getInsightAuditLog = (id: string, limit = 50, offset = 0) =>
+  `${baseURL}/api/v1/insights/${id}/audit-log?limit=${limit}&offset=${offset}`;
+
+// ---------------------------------------------------------------------------
+// Insight Export & Share (M6) — Feature 107130.
+// Export is PDF-only; a report has no other exportable form. Returns the FILE
+// itself with a Content-Disposition filename following Story 115258's pattern.
+// ---------------------------------------------------------------------------
+
+/** GET the insight as a PDF download with the Story 115258 filename. Navigate to trigger. */
+export const getInsightExport = (id: string) =>
+  `${baseURL}/api/v1/insights/${id}/export?format=pdf`;
+
+/** POST { visibility, allowed_emails?, expires_at?, watermark? }. */
+export const postInsightShare = (id: string) =>
+  `${baseURL}/api/v1/insights/${id}/share`;
+
+/** GET every share link for an insight — including revoked and expired ones. */
+export const getInsightShares = (id: string) =>
+  `${baseURL}/api/v1/insights/${id}/shares`;
+
+/** DELETE — soft-revokes a share link immediately. Returns the updated share. */
+export const deleteInsightShare = (id: string, token: string) =>
+  `${baseURL}/api/v1/insights/${id}/share/${encodeURIComponent(token)}`;
+
+// ---------------------------------------------------------------------------
+// Public share surface (M6) — NO AUTHENTICATION.
+// Backs /share/{token} and /embed/{token}. Fetch with publicGet from
+// lib/utils/public-fetch.utils.ts, NOT the authFetch-backed get() helper —
+// that one redirects anonymous callers to Keycloak, defeating the whole point.
+// ---------------------------------------------------------------------------
+
+/** GET the shared report (narrow public shape — title, watermark, PDF URL only). */
+export const getPublicInsight = (token: string) =>
+  `${baseURL}/api/v1/public/insights/${encodeURIComponent(token)}`;
 
 // ---------------------------------------------------------------------------
 // Shared chat artifacts (M4) — the "Shared files" sidebar drawer.
@@ -434,3 +526,11 @@ export const postKGRejectCandidate = (
 ) =>
   `${baseURL}/api/v1/knowledge-graph/${datasourceId}/candidates/${encodeURIComponent(candidateId)}/reject` +
   `?schema_name=${encodeURIComponent(schemaName)}`;
+/**
+ * GET aggregated LLM token usage & estimated cost for the caller's tenant
+ * (M9 Story 115263). Any authenticated user can read.
+ * `period` defaults to 'month' — same window the budget banner uses.
+ */
+export const getModelConfigUsage = (
+  period: "today" | "week" | "month" = "month",
+) => `${baseURL}/api/v1/model-config/usage?period=${period}`;

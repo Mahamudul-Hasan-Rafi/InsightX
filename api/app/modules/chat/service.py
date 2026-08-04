@@ -15,6 +15,7 @@ from sqlalchemy.orm import selectinload
 from app.db.models.chat import ChatMessage, Conversation
 from app.db.models.nl_query import NLQueryHistory
 from app.db.session import AsyncSessionLocal
+from app.modules.artifacts.service import save_report_artifact
 from app.modules.glossary.service import fetch_terms_for_prompt, format_glossary_context, mark_applied
 from app.modules.nl_query.agent.graph import get_graph
 from app.modules.nl_query.service import _initial_state
@@ -407,6 +408,61 @@ async def run_message_pipeline(
 
             await db.flush()
             await db.commit()
+
+            # ── Archive any PDF/Excel exports the agent's tool loop produced ──
+            #
+            # M6 (Feature 107130). export_tool_node returns generated document
+            # bytes under `export_artifacts_pending` (see
+            # app/modules/nl_query/agent/nodes/export_tool_node.py). Until this
+            # block existed, NOTHING read that key: the ReAct sub-agent ran, the
+            # tool built a real PDF or .xlsx, and the bytes were discarded when
+            # the graph state went out of scope. `save_report_artifact()` had
+            # zero callers and the `export_ready` socket event the frontend has
+            # always listened for (web/app/insight/page.tsx) was never emitted,
+            # so the in-chat download buttons could never appear.
+            #
+            # Runs AFTER the turn's own commit, in an isolated session, for the
+            # same reason the glossary write below does: an artifact failure
+            # (MinIO down, a missing GRANT on chat_artifacts) must degrade to
+            # "no download button" rather than failing a chat answer that has
+            # already been computed and persisted successfully.
+            export_pending = final.get("export_artifacts_pending") or []
+            if export_pending and not final.get("error_message"):
+                saved_exports: list[dict] = []
+                try:
+                    async with AsyncSessionLocal() as artifact_db:
+                        for item in export_pending:
+                            saved_exports.append(
+                                await save_report_artifact(
+                                    tenant_id=tenant_id,
+                                    user_id=user_id,
+                                    conversation_id=conversation_id,
+                                    message_id=str(assistant_msg.id),
+                                    artifact_type=item["artifact_type"],
+                                    title=item["title"],
+                                    filename=item["filename"],
+                                    data=item["data"],
+                                    mime_type=item["mime_type"],
+                                    ext=item["ext"],
+                                    db=artifact_db,
+                                )
+                            )
+                        await artifact_db.commit()
+                except Exception:
+                    logger.exception(
+                        "Failed to archive %d export artifact(s) for message %s "
+                        "(non-fatal). If you see 'permission denied for table "
+                        "chat_artifacts', run: GRANT ALL PRIVILEGES ON TABLE "
+                        "chat_artifacts TO <your_db_user>; as a PostgreSQL superuser.",
+                        len(export_pending), assistant_msg.id,
+                    )
+                    saved_exports = []
+
+                if saved_exports:
+                    # Fires BEFORE `done`, which is the order the frontend
+                    # expects — it folds the artifact list into the in-flight
+                    # turn, then `done` resolves that turn into a message.
+                    yield ("export_ready", {"artifacts": saved_exports})
 
             # Best-effort: mark any attached glossary terms as "applied in
             # chat" (M8). Same isolated-session rationale as the artifact

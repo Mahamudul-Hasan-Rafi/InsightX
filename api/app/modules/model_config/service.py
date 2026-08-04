@@ -115,10 +115,31 @@ async def get_effective_config(*, tenant_id: str, db: AsyncSession) -> TenantMod
 
 async def get_config_view(*, tenant_id: str, db: AsyncSession) -> ModelConfigResponse:
     row = await get_effective_config(tenant_id=tenant_id, db=db)
-    return _to_response(row)
+    return await _response_with_budget(row, tenant_id=tenant_id, db=db)
 
 
-def _to_response(row: TenantModelConfig) -> ModelConfigResponse:
+async def _response_with_budget(
+    row: TenantModelConfig, *, tenant_id: str, db: AsyncSession,
+) -> ModelConfigResponse:
+    """
+    Build the frontend-safe response and attach a FRESH budget-status
+    rollup. Every function that returns a `ModelConfigResponse` (get /
+    upsert / wipe-key) routes through here so the Settings modal's banner
+    is always current on the very next render.
+
+    Lazy import to avoid a cycle: token_usage_service imports THIS module
+    (for pricing lookups via get_effective_config).
+    """
+    from app.modules.model_config.token_usage_service import compute_budget_status
+    budget = await compute_budget_status(tenant_id=tenant_id, db=db)
+    return _to_response(row, budget_status=budget)
+
+
+def _to_response(
+    row: TenantModelConfig,
+    *,
+    budget_status: Optional[dict[str, Any]] = None,
+) -> ModelConfigResponse:
     return ModelConfigResponse(
         ollama_base_url             = row.ollama_base_url,
         ollama_sql_model            = row.ollama_sql_model,
@@ -134,6 +155,12 @@ def _to_response(row: TenantModelConfig) -> ModelConfigResponse:
         provider_sql                = row.provider_sql,           # type: ignore[arg-type]
         provider_narrative          = row.provider_narrative,     # type: ignore[arg-type]
         provider_annotation         = row.provider_annotation,    # type: ignore[arg-type]
+        # `monthly_budget_usd` on the row is Decimal (NUMERIC column); coerce
+        # to float for the wire — the response schema types it as float.
+        monthly_budget_usd          = (
+            float(row.monthly_budget_usd) if row.monthly_budget_usd is not None else None
+        ),
+        budget_status               = budget_status,   # type: ignore[arg-type]
         updated_at                  = row.updated_at.isoformat(),
     )
 
@@ -210,6 +237,20 @@ async def upsert_config(
     if payload.provider_annotation is not None:
         row.provider_annotation = payload.provider_annotation
 
+    # ── M9 Story 115263 — monthly cloud budget threshold ──
+    # 0 (or a negative-clamped-to-0 value) → clear the budget (banner off).
+    # A positive number → set / replace.
+    # None (field omitted) → leave existing budget alone.
+    if payload.monthly_budget_usd is not None:
+        from decimal import Decimal
+        if payload.monthly_budget_usd <= 0:
+            row.monthly_budget_usd = None
+        else:
+            # Quantise to 2 decimal places to match NUMERIC(10,2) column shape
+            # — Postgres would round anyway but silent rounding is a footgun
+            # for accounting fields.
+            row.monthly_budget_usd = Decimal(f"{payload.monthly_budget_usd:.2f}")
+
     # ── Cross-field consistency ──
     # If cloud is off, force provider_* back to Ollama so a stale
     # provider_sql='openrouter' can't sneak past into a live request.
@@ -235,7 +276,7 @@ async def upsert_config(
 
     await db.flush()
     await db.refresh(row)
-    return _to_response(row)
+    return await _response_with_budget(row, tenant_id=tenant_id, db=db)
 
 
 async def wipe_openrouter_key(*, tenant_id: str, db: AsyncSession) -> ModelConfigResponse:
@@ -251,7 +292,7 @@ async def wipe_openrouter_key(*, tenant_id: str, db: AsyncSession) -> ModelConfi
     row.provider_annotation          = "ollama"
     await db.flush()
     await db.refresh(row)
-    return _to_response(row)
+    return await _response_with_budget(row, tenant_id=tenant_id, db=db)
 
 
 # ─────────────────────────────────────────────────────────────────────────

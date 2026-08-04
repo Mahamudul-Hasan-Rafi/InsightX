@@ -246,6 +246,13 @@ class Settings(BaseSettings):
     # How long a presigned download URL handed to the frontend stays valid.
     minio_presigned_url_expiry_seconds: int = 3600
 
+    # ── Rate limiting — public/unauthenticated endpoints ─────────────────────
+    # See app/core/rate_limiter.py. In-process only (no Redis) — correct for
+    # today's single-worker deployment (api/Dockerfile's CMD has no
+    # --workers), not a hard global limit if that ever changes.
+    public_share_rate_limit_max_requests: int = 30
+    public_share_rate_limit_window_seconds: int = 60
+
 @lru_cache()
 def get_settings() -> Settings:
     """

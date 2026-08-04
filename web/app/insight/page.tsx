@@ -45,7 +45,7 @@ import {
   postConversation,
   getConversations,
   getConversation,
-  getInsights,
+  matchesInsightsList,
   getArtifacts,
   getArtifactDownloadUrl,
   postChartImageArtifact,
@@ -263,7 +263,11 @@ function SourceSelector({ onSelect }: SourceSelectorProps) {
           <Icon name="warning" size={22} />
         </div>
         <h3>Could not load data sources</h3>
-        <p>{error instanceof Error ? error.message : "Failed to load datasources"}</p>
+        <p>
+          {error instanceof Error
+            ? error.message
+            : "Failed to load datasources"}
+        </p>
       </div>
     );
   }
@@ -414,15 +418,19 @@ function QueryResultCard({
   const [feedbackGiven, setFeedbackGiven] = useState<boolean | null>(null);
   const [showTablePopup, setShowTablePopup] = useState(false);
   const [showChartPopup, setShowChartPopup] = useState(false);
-  const [showSaveModal, setShowSaveModal] = useState(false);
+  // No per-turn "Save as insight" state — versioning applies to REPORTS, not
+  // to individual chat turns. The single save entry point is the composer's
+  // SaveInsightModal (whole conversation → new report or new version).
 
   const { trigger: triggerSaveCsv } = useSWRMutation(
     postCsvArtifact(),
-    (url: string, { arg }: { arg: CsvArtifactPayload }) => post<unknown, CsvArtifactPayload>(url, arg),
+    (url: string, { arg }: { arg: CsvArtifactPayload }) =>
+      post<unknown, CsvArtifactPayload>(url, arg),
   );
   const { trigger: triggerSaveChartImage } = useSWRMutation(
     postChartImageArtifact(),
-    (url: string, { arg }: { arg: FormData }) => post<unknown, FormData>(url, arg),
+    (url: string, { arg }: { arg: FormData }) =>
+      post<unknown, FormData>(url, arg),
   );
 
   const handleFeedback = (isCorrect: boolean) => {
@@ -440,7 +448,8 @@ function QueryResultCard({
       // Silently omitting it is what caused the "nothing shows up"
       // report; always send it explicitly.
       await triggerSaveCsv({
-        title: result.question || result.narrative.slice(0, 60) || "Query result",
+        title:
+          result.question || result.narrative.slice(0, 60) || "Query result",
         columns: result.columns,
         rows: result.rows,
         message_id: result.query_id,
@@ -452,7 +461,9 @@ function QueryResultCard({
       mutate(getArtifacts(50, 0, conversationId));
       toast.success("Saved to Shared files.");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to save to Shared files");
+      toast.error(
+        err instanceof Error ? err.message : "Failed to save to Shared files",
+      );
     }
   }
 
@@ -483,7 +494,9 @@ function QueryResultCard({
       mutate(getArtifacts(50, 0, conversationId));
       toast.success("Saved to Shared files.");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to save to Shared files");
+      toast.error(
+        err instanceof Error ? err.message : "Failed to save to Shared files",
+      );
     }
   }
 
@@ -502,7 +515,9 @@ function QueryResultCard({
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to render chart image");
+      toast.error(
+        err instanceof Error ? err.message : "Failed to render chart image",
+      );
     }
   }
 
@@ -512,8 +527,6 @@ function QueryResultCard({
   // grid underneath as a "see the actual numbers" detail view.
   const showRawTable =
     result.columns.length > 0 && result.visualization?.vizType !== "data_table";
-
-  
 
   return (
     <div className="insight-body fade-up">
@@ -565,8 +578,8 @@ function QueryResultCard({
             >
               <Icon name="download" size={14} />
             </button>
-            {showChartPopup && (
-              result.visualization.vizType === "data_table" ? (
+            {showChartPopup &&
+              (result.visualization.vizType === "data_table" ? (
                 // Table vizType — save as CSV, not image. Uses the exact
                 // same handlers as the raw table download below, so both
                 // paths converge on one CSV write.
@@ -583,8 +596,7 @@ function QueryResultCard({
                   onSaveToShared={handleSaveChartToShared}
                   onClose={() => setShowChartPopup(false)}
                 />
-              )
-            )}
+              ))}
           </div>
           <VisualizationRenderer {...result.visualization} />
         </div>
@@ -606,7 +618,9 @@ function QueryResultCard({
               title={`${a.filename} — also saved to Shared Files`}
             >
               <Icon name="download" size={13} />{" "}
-              {a.artifact_type === "pdf_report" ? "Download PDF" : "Download Excel"}
+              {a.artifact_type === "pdf_report"
+                ? "Download PDF"
+                : "Download Excel"}
             </button>
           ))}
         </div>
@@ -621,7 +635,10 @@ function QueryResultCard({
             <span className="pill" style={{ marginLeft: 8 }}>
               {result.row_count.toLocaleString()} rows
             </span>
-            <div className="toolbar" style={{ marginLeft: "auto", position: "relative" }}>
+            <div
+              className="toolbar"
+              style={{ marginLeft: "auto", position: "relative" }}
+            >
               <button
                 className="icon-btn"
                 title="Download or share this table"
@@ -733,16 +750,12 @@ function QueryResultCard({
         )}
       </div>
 
-      {showSaveModal && conversationId && (
-        <SaveInsightModal
-          defaultTitle={
-            question || result.narrative.slice(0, 80) || "Untitled insight"
-          }
-          conversationId={conversationId}
-          onClose={() => setShowSaveModal(false)}
-          onSaved={() => mutate(getInsights(10, 0))}
-        />
-      )}
+      {/* NO per-turn "Save as insight" button here — versioning applies to
+          REPORTS, not to individual chat turns. The single Save entry point is
+          the composer bar's "Save as insight" button, which opens
+          SaveInsightModal with a "Create new report / Update existing report"
+          radio so the whole conversation is rendered into a fresh PDF (either
+          as v1 of a new report or v{n+1} of an existing one). */}
     </div>
   );
 }
@@ -852,7 +865,8 @@ function useChatSocket(
       handlersRef.current.onNarrative(e);
     const onErrorEvt = (e: ChatErrorEvent) => handlersRef.current.onError(e);
     const onDone = (e: DoneEvent) => handlersRef.current.onDone(e);
-    const onCancelled = (e: CancelledEvent) => handlersRef.current.onCancelled(e);
+    const onCancelled = (e: CancelledEvent) =>
+      handlersRef.current.onCancelled(e);
     const onExportReady = (e: ExportReadyEvent) =>
       handlersRef.current.onExportReady(e);
 
@@ -953,13 +967,18 @@ function InsightChat() {
     if (typeof window === "undefined") return;
     try {
       if (conversationId) {
-        window.sessionStorage.setItem("insightx.activeConversationId", conversationId);
+        window.sessionStorage.setItem(
+          "insightx.activeConversationId",
+          conversationId,
+        );
       } else {
         window.sessionStorage.removeItem("insightx.activeConversationId");
       }
       // Notify any drawer already open — sessionStorage doesn't fire the
       // 'storage' event on same-tab writes, so we dispatch a custom one.
-      window.dispatchEvent(new CustomEvent("insightx:activeConversationChange"));
+      window.dispatchEvent(
+        new CustomEvent("insightx:activeConversationChange"),
+      );
     } catch {
       /* private-browsing / storage disabled — silently ignore, the drawer
          just falls back to the un-filtered listing */
@@ -971,7 +990,9 @@ function InsightChat() {
       if (typeof window === "undefined") return;
       try {
         window.sessionStorage.removeItem("insightx.activeConversationId");
-        window.dispatchEvent(new CustomEvent("insightx:activeConversationChange"));
+        window.dispatchEvent(
+          new CustomEvent("insightx:activeConversationChange"),
+        );
       } catch {
         /* ignore */
       }
@@ -986,7 +1007,9 @@ function InsightChat() {
   // M8 — glossary terms attached to the NEXT message via the composer's "@"
   // picker. Cleared once the message is actually sent (see send() below) —
   // each message carries only the terms explicitly attached to it.
-  const [attachedGlossaryTerms, setAttachedGlossaryTerms] = useState<GlossaryTerm[]>([]);
+  const [attachedGlossaryTerms, setAttachedGlossaryTerms] = useState<
+    GlossaryTerm[]
+  >([]);
   const [showGlossaryPicker, setShowGlossaryPicker] = useState(false);
   // "Save as Insight" is now conversation-level (generates a whole-chat PDF
   // report), not per-turn — see component/insight/SaveInsightModal.tsx.
@@ -1009,10 +1032,9 @@ function InsightChat() {
   // `null` (no fetch) until a datasource is picked, and SWR automatically
   // re-fetches whenever `datasource`/`schema` change (same pattern as
   // GlossaryMentionPicker's datasource-scoped fetch).
-  const { data: suggestionsData } = useSWR<{ items: { id: string; question: string }[] }>(
-    datasource ? getNLQuerySuggestions(datasource.id, schema) : null,
-    get,
-  );
+  const { data: suggestionsData } = useSWR<{
+    items: { id: string; question: string }[];
+  }>(datasource ? getNLQuerySuggestions(datasource.id, schema) : null, get);
 
   const { trigger: triggerCreateConversation } = useSWRMutation(
     postConversation,
@@ -1036,8 +1058,13 @@ function InsightChat() {
   );
   const { trigger: triggerFeedback } = useSWRMutation(
     "nl-query-feedback",
-    (_key: string, { arg }: { arg: { dsId: string; queryId: string; isCorrect: boolean } }) =>
-      post(postNLQueryFeedback(arg.dsId, arg.queryId), { is_correct: arg.isCorrect }),
+    (
+      _key: string,
+      { arg }: { arg: { dsId: string; queryId: string; isCorrect: boolean } },
+    ) =>
+      post(postNLQueryFeedback(arg.dsId, arg.queryId), {
+        is_correct: arg.isCorrect,
+      }),
   );
 
   // Scroll to bottom whenever messages or the in-flight turn changes.
@@ -1182,29 +1209,38 @@ function InsightChat() {
         console.error("[InsightX] Failed to create conversation:", e);
       }
     },
-    [triggerIndexSchema, triggerCreateConversation, mutateConversations, router],
+    [
+      triggerIndexSchema,
+      triggerCreateConversation,
+      mutateConversations,
+      router,
+    ],
   );
 
   // ── Resume a past conversation (selected via the Sidebar's ?chat= link) ────
 
-  const loadConversation = useCallback(async (id: string) => {
-    setPendingTurn(null);
-    try {
-      const [detail, dsList] = await Promise.all([
-        triggerLoadConversation({ id }),
-        triggerLoadDatasources(),
-      ]);
-      if (!detail || !dsList) return;
+  const loadConversation = useCallback(
+    async (id: string) => {
+      setPendingTurn(null);
+      try {
+        const [detail, dsList] = await Promise.all([
+          triggerLoadConversation({ id }),
+          triggerLoadDatasources(),
+        ]);
+        if (!detail || !dsList) return;
 
-      const ds = dsList.data.find((d) => d.id === detail.datasource_id) ?? null;
-      setDatasource(ds);
-      setSchema(detail.schema_name);
-      setConversationId(detail.id);
-      setMessages(detail.messages.map(chatMessageToLocal));
-    } catch (e) {
-      console.error("[InsightX] Failed to load conversation:", e);
-    }
-  }, [triggerLoadConversation, triggerLoadDatasources]);
+        const ds =
+          dsList.data.find((d) => d.id === detail.datasource_id) ?? null;
+        setDatasource(ds);
+        setSchema(detail.schema_name);
+        setConversationId(detail.id);
+        setMessages(detail.messages.map(chatMessageToLocal));
+      } catch (e) {
+        console.error("[InsightX] Failed to load conversation:", e);
+      }
+    },
+    [triggerLoadConversation, triggerLoadDatasources],
+  );
 
   // ── Reconnect reconciliation ─────────────────────────────────────────────────
   // The socket is a notification hint, not the source of truth — the pipeline
@@ -1467,12 +1503,24 @@ function InsightChat() {
       (() => {
         const empty = messages.length === 0 && !pendingTurn;
         const suggestions = suggestionsData?.items.length
-          ? suggestionsData.items.map((s) => ({ icon: "history", text: s.question }))
+          ? suggestionsData.items.map((s) => ({
+              icon: "history",
+              text: s.question,
+            }))
           : [
-              { icon: "chart", text: "Show total deposits by branch this month" },
+              {
+                icon: "chart",
+                text: "Show total deposits by branch this month",
+              },
               { icon: "table", text: "List top 10 customers by loan balance" },
-              { icon: "coins", text: "What are the NPL ratios by sector this quarter?" },
-              { icon: "trend", text: "Show me monthly transaction volume for the last 6 months" },
+              {
+                icon: "coins",
+                text: "What are the NPL ratios by sector this quarter?",
+              },
+              {
+                icon: "trend",
+                text: "Show me monthly transaction volume for the last 6 months",
+              },
             ];
         return (
           <div className="insight-page">
@@ -1656,7 +1704,11 @@ function InsightChat() {
                       <span
                         key={term.id}
                         className="pill pill-blue"
-                        style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 5,
+                        }}
                       >
                         <Icon name="at" size={10} />
                         {term.keyword}
@@ -1763,7 +1815,7 @@ function InsightChat() {
                 conversationId={conversationId}
                 defaultTitle={`${datasource.name} — ${new Date().toLocaleDateString()}`}
                 onClose={() => setShowSaveInsightModal(false)}
-                onSaved={() => mutate(getInsights(10, 0))}
+                onSaved={() => mutate(matchesInsightsList)}
               />
             )}
           </div>
@@ -1777,7 +1829,7 @@ function InsightChat() {
         <InsightViewer
           insightId={insightIdParam}
           onClose={() => router.push("/insight")}
-          onDeleted={() => mutate(getInsights(10, 0))}
+          onDeleted={() => mutate(matchesInsightsList)}
         />
       ) : (
         <>

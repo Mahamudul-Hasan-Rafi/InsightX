@@ -3,27 +3,32 @@ app/core/chart_renderer.py
 ────────────────────────────
 Server-side static rendering of a Visualization envelope (see
 VISUALIZATION_SPEC.md) to PNG bytes, for embedding in the "Save as Insight"
-PDF report (app/core/report_generator.py). Chat.js on the frontend has no
-server-side equivalent, so this is a separate, deliberately simpler
-renderer aimed at "print-friendly PNG for a report," not at matching the
-interactive chart pixel-for-pixel.
+PDF report (app/core/report_generator.py). Chart.js on the frontend has no
+server-side equivalent, so this is a separate, deliberately simpler renderer
+aimed at "print-friendly PNG for a report," not at matching the interactive
+chart pixel-for-pixel.
 
-Uses matplotlib's object-oriented API (Figure + FigureCanvasAgg) rather
-than pyplot — pyplot keeps a global current-figure state that is NOT safe
-to share across concurrent asyncio requests in this FastAPI server; the OO
-API sidesteps that entirely (no global state, nothing to leak between
-requests).
+Uses matplotlib's object-oriented API (Figure + FigureCanvasAgg) rather than
+pyplot — pyplot keeps a global current-figure state that is NOT safe to share
+across concurrent asyncio requests in this FastAPI server; the OO API
+sidesteps that entirely (no global state, nothing to leak between requests).
 
 Coverage: bar_chart, stacked_bar_chart, line_chart, pie_chart, scatter_plot
 — the five vizTypes visualization_builder.py actually renders as an
-IMAGE-shaped chart. kpi_card is deliberately NOT here — a single number
-reads better as native PDF text than a rasterized image, so
-report_generator.py renders it directly as a reportlab flowable instead.
-data_table/pivot_table need no image (the report already prints the table).
-map/gauge/waterfall/sankey_diagram have no renderer yet — render_visualization_png()
-returns None for them, exactly as it does for any malformed/unsupported
-input, so a report turn with one of these just shows its data table with no
-image, never a broken PDF.
+IMAGE-shaped chart. kpi_card is deliberately NOT here — a single number reads
+better as native PDF text than a rasterised image, so report_generator.py
+renders it directly as a reportlab flowable instead. data_table / pivot_table
+need no image (the report already prints the table).
+map / gauge_chart / waterfall_chart / sankey_diagram have no renderer here —
+`render_visualization_png()` returns None for them, exactly as it does for any
+malformed / unsupported input, so a report turn with one of these just shows
+its data table with no image, never a broken PDF.
+
+An intermediate M5/M6 draft added `_render_kpi` / `_render_waterfall` /
+`_render_gauge` here for a per-insight PNG export endpoint that has since been
+scoped out (M6 export is now PDF-only for report insights). Those helpers were
+removed to keep this module's coverage story a straight 5/12 rather than a
+partial 8/12 that no live code path actually reaches.
 """
 
 from __future__ import annotations
@@ -178,8 +183,8 @@ def render_visualization_png(viz: dict | None) -> bytes | None:
     Returns PNG bytes for a Visualization envelope, or None when there's
     nothing to rasterize — missing/malformed input, or a vizType with no
     renderer above (kpi_card, data_table, pivot_table, map, gauge_chart,
-    waterfall_chart, sankey_diagram). Never raises: a bad chart should
-    degrade to "no image, table still shows," never break the whole report.
+    waterfall_chart, sankey_diagram). Never raises: a bad chart should degrade
+    to "no image, table still shows," never break the whole report.
     """
     if not viz or not isinstance(viz, dict):
         return None

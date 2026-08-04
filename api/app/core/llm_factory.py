@@ -126,18 +126,48 @@ async def get_chat(
     with the model/base_url/API-key part swapped for the tenant's live
     picks. All streaming, tool-binding, and cancel semantics are the
     same as before.
+
+    M9 Story 115263: the returned model also carries a `TokenUsageTap`
+    callback that writes ONE `token_usage_log` row per completed call —
+    best-effort (a failed log write never surfaces to the user), attached
+    via the `callbacks=` constructor arg so `.bind_tools()` still works
+    (the ReAct sub-agent in `export_tool_node` needs that).
     """
     # Local import — avoids a circular dep: service.get_effective_config
     # sits in a module that imports the ORM model, which imports Base,
     # which is imported by the app factory that imports this file.
     from app.modules.model_config import service as model_cfg_service
+    from app.core.token_usage_tap import TokenUsageTap
 
     cfg = await model_cfg_service.get_effective_config(tenant_id=tenant_id, db=db)
 
     provider = getattr(cfg, f"provider_{purpose}", "ollama")
     kwargs: dict[str, Any] = dict(extra_kwargs or {})
 
-    if provider == "openrouter" and cfg.use_cloud:
+    # Resolve the model name the same way _build_* would, so the tap logs
+    # the exact model string — matches what the frontend's per-model
+    # breakdown would want to group by.
+    use_openrouter = (provider == "openrouter" and cfg.use_cloud)
+    if use_openrouter:
+        logged_model = getattr(cfg, f"openrouter_{purpose}_model") or ""
+        logged_provider = "openrouter"
+    else:
+        logged_model = getattr(cfg, f"ollama_{purpose}_model")
+        logged_provider = "ollama"
+
+    tap = TokenUsageTap(
+        tenant_id=tenant_id,
+        provider_name=logged_provider,
+        use_case=purpose,
+        model_name=logged_model,
+    )
+    # Fold the tap into extra_kwargs so both _build_* branches see it —
+    # LangChain's chat models accept `callbacks=[handler]` at construction.
+    # Merge with anything the caller passed rather than overwrite.
+    existing_callbacks = list(kwargs.get("callbacks") or [])
+    kwargs["callbacks"] = existing_callbacks + [tap]
+
+    if use_openrouter:
         return _build_openrouter_chat(
             cfg=cfg,
             purpose=purpose,
@@ -194,14 +224,20 @@ async def get_embeddings(*, tenant_id: str, db: AsyncSession) -> Embeddings:
     Return the LangChain embeddings model for this tenant. Always Ollama
     — see this file's module docstring and `013_*.sql`'s block comment
     for why cloud embeddings aren't offered.
+
+    Wrapped in EmbeddingUsageTap (M9 Story 115263) so embedding calls show
+    up in the token-usage dashboard's use_case breakdown — see that class's
+    docstring for why this can't reuse get_chat's callback-based approach.
     """
+    from app.core.token_usage_tap import EmbeddingUsageTap
     from app.modules.model_config import service as model_cfg_service
 
     cfg = await model_cfg_service.get_effective_config(tenant_id=tenant_id, db=db)
-    return OllamaEmbeddings(
+    real = OllamaEmbeddings(
         model=cfg.ollama_embed_model,
         base_url=cfg.ollama_base_url,
     )
+    return EmbeddingUsageTap(real, tenant_id=tenant_id, model_name=cfg.ollama_embed_model)
 
 
 # ─────────────────────────────────────────────────────────────────────────

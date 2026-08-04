@@ -3,12 +3,17 @@
 import { useEffect, useMemo, useState } from "react";
 import useSWR, { mutate } from "swr";
 import useSWRMutation from "swr/mutation";
+import { Bar } from "react-chartjs-2";
+import type { ChartOptions, TooltipItem } from "chart.js";
 import Icon from "@/app/component/common/Icon";
 import { NOTIFICATIONS } from "@/lib/dummy-data";
 import { useAuth } from "@/app/component/auth/AuthProvider";
 import { hasRole } from "@/lib/utils/roles.utils";
 import { get, del, put, post } from "@/lib/utils/fetch.utils";
 import { toast } from "@/lib/utils/toast.utils";
+// Chart.js requires an explicit register call before the first render.
+// Reuse the one-shot registration the visualization components already do.
+import { ensureChartsRegistered } from "@/app/component/visualization/chart-setup";
 import {
   deleteArtifact,
   deleteOpenrouterKey,
@@ -17,6 +22,7 @@ import {
   getModelConfig,
   getModelConfigAvailableCloud,
   getModelConfigAvailableLocal,
+  getModelConfigUsage,
   postModelConfigTestOpenrouter,
   putModelConfig,
 } from "@/config/url.config";
@@ -28,12 +34,14 @@ import type {
 import type {
   AvailableCloudModelsResponse,
   AvailableLocalModelsResponse,
+  BudgetStatus,
   ModelConfig,
   ModelConfigUpsert,
   ModelPurpose,
   ModelProvider,
   TestOpenRouterKeyRequest,
   TestOpenRouterKeyResponse,
+  UsageResponse,
 } from "@/lib/types/interface/features/modelConfig.interface";
 
 function initials(name?: string, email?: string): string {
@@ -102,6 +110,16 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   const cloudUrl = config?.has_api_key ? getModelConfigAvailableCloud : null;
   const { data: cloudModels } = useSWR<AvailableCloudModelsResponse>(
     cloudUrl,
+    get,
+  );
+
+  // ── M9 Story 115263 — Token usage (running total + daily bars) ──────
+  // Always fetched — non-admins see the panel too, per Story 115263 read
+  // being open. Refresh on window focus (default SWR) so numbers stay live
+  // after a chat turn in another tab. `mutate(getModelConfig)` after save
+  // also refreshes budget_status embedded in the config response.
+  const { data: usage } = useSWR<UsageResponse>(
+    getModelConfigUsage("month"),
     get,
   );
 
@@ -373,6 +391,12 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
             </div>
           )}
 
+          {/* ── M9 Story 115263 — Budget alert banner ─────────────────────
+             Fires when the tenant has a monthly cloud budget AND usage has
+             crossed 80% ('warn') or 100% ('over'). Hidden entirely when the
+             budget is unset ('disabled') or below 80% ('ok'). */}
+          <BudgetAlertBanner status={view?.budget_status ?? null} />
+
           {isLoading && <p className="muted">Loading current configuration…</p>}
           {error && (
             <div
@@ -453,7 +477,8 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                   const isSearching =
                     allOptions.length > 6 && searchValue.trim().length > 0;
                   const listboxRows =
-                    (preservedSavedOption ? 1 : 0) + Math.max(options.length, 1);
+                    (preservedSavedOption ? 1 : 0) +
+                    Math.max(options.length, 1);
                   const selectSize = isSearching
                     ? Math.min(8, Math.max(2, listboxRows))
                     : undefined;
@@ -815,6 +840,19 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                   </div>
                 </div>
               )}
+
+              {/* ── M9 Story 115263 — Budget + token usage ────────────────
+                 Rendered inside the modal body deliberately: the user's
+                 direction was "everything goes into this card/modal" — no
+                 new page. Two sub-sections: an admin-only budget input,
+                 and a read-anyone usage summary + daily bar chart. */}
+              <BudgetAndUsagePanel
+                view={view}
+                usage={usage}
+                isAdmin={isAdmin}
+                pendingBudget={draft.monthly_budget_usd}
+                onBudgetChange={(v) => setField("monthly_budget_usd", v)}
+              />
             </>
           )}
         </div>
@@ -1014,6 +1052,307 @@ export function ProfileDrawer({ onClose }: { onClose: () => void }) {
    successful chat turn. The Messenger/Teams "shared files" panel analogue
    for InsightX: a running history of everything a chat has produced,
    independent of scrolling back through the conversation itself. */
+
+/* ─── M9 Story 115263 — Budget alert banner + Budget/Usage panel ───
+   Both live in the same file as SettingsModal because the story is
+   explicit: "add a monthly budget threshold in the Settings modal" and
+   "usage dashboard renders as a simple bar chart plus a running total
+   card, added to the existing Settings/Admin area". No new page, no new
+   module — they compose into the same modal card.
+*/
+
+function formatUsd(value: number): string {
+  // < $0.01 → four decimals so a fractional-cent local test is still
+  // legible. Otherwise two decimals like a normal invoice line.
+  if (Math.abs(value) < 0.01 && value !== 0) return `$${value.toFixed(4)}`;
+  return `$${value.toFixed(2)}`;
+}
+
+function formatCompactNumber(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`;
+  return `${(n / 1_000_000).toFixed(1)}M`;
+}
+
+function BudgetAlertBanner({ status }: { status: BudgetStatus | null }) {
+  // 'disabled' means no budget set; 'ok' means well below 80% — hide either way.
+  // Only 'warn' (≥80%) and 'over' (≥100%) show the banner.
+  if (!status || status.tier === "disabled" || status.tier === "ok")
+    return null;
+
+  const over = status.tier === "over";
+  const budget = status.monthly_budget_usd ?? 0;
+  const spent = status.current_month_spend_usd;
+  const pct =
+    status.fraction_used == null ? 0 : Math.round(status.fraction_used * 100);
+
+  return (
+    <div
+      role="alert"
+      className="card card-pad"
+      style={{
+        marginBottom: 16,
+        background: over ? "var(--danger-soft)" : "var(--warn-soft)",
+        color: over ? "var(--danger)" : "var(--warn)",
+        border: `1px solid ${over ? "var(--danger)" : "var(--warn)"}`,
+        display: "flex",
+        alignItems: "flex-start",
+        gap: 10,
+      }}
+    >
+      <Icon name="bell" size={18} />
+      <div style={{ flex: 1, fontSize: 12.5, lineHeight: 1.5 }}>
+        <b>
+          {over
+            ? "Monthly cloud budget exceeded."
+            : "Approaching monthly cloud budget."}
+        </b>
+        <div style={{ marginTop: 2, opacity: 0.9 }}>
+          Spent <b>{formatUsd(spent)}</b> of <b>{formatUsd(budget)}</b> ({pct}%)
+          this month.{" "}
+          {over
+            ? "Switch some tasks back to local Ollama, or raise the budget below."
+            : "You’ll cross the budget soon at this pace."}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface BudgetAndUsagePanelProps {
+  view: ModelConfig;
+  usage: UsageResponse | undefined;
+  isAdmin: boolean;
+  /** Draft value the admin is currently typing (undefined = no unsaved edit). */
+  pendingBudget: number | undefined;
+  onBudgetChange: (value: number) => void;
+}
+
+function BudgetAndUsagePanel({
+  view,
+  usage,
+  isAdmin,
+  pendingBudget,
+  onBudgetChange,
+}: BudgetAndUsagePanelProps) {
+  // Register Chart.js on first render. `ensureChartsRegistered` is
+  // idempotent — the M3 visualization components call it the same way.
+  useEffect(() => {
+    ensureChartsRegistered();
+  }, []);
+
+  // Local-only mirror of the input value so an empty string doesn't get
+  // eagerly coerced to 0 (which would clear the budget on every keystroke).
+  // Fall through: pendingBudget (draft) → saved budget → empty.
+  const displayBudget: string =
+    pendingBudget !== undefined
+      ? String(pendingBudget)
+      : view.monthly_budget_usd != null
+        ? String(view.monthly_budget_usd)
+        : "";
+
+  const totals = usage?.totals;
+  // useMemo, not `?? []`: an inline default array is a fresh reference
+  // on every render, which would invalidate the chart's useMemo cache
+  // every parent render even when the underlying data hadn't moved.
+  const daily = useMemo(() => usage?.daily ?? [], [usage?.daily]);
+
+  // Chart.js data — cost per day, USD. Colour by tier: green normally,
+  // amber when today's spend > 20% of daily-average budget, else red.
+  // Kept simple — the banner already carries the alert semantics.
+  const chartData = useMemo(
+    () => ({
+      labels: daily.map((d) =>
+        // Show 'MM/DD' — the axis gets very cramped with full ISO dates.
+        d.date.slice(5).replace("-", "/"),
+      ),
+      datasets: [
+        {
+          label: "Cost (USD)",
+          data: daily.map((d) => d.total_cost_usd),
+          backgroundColor: "rgba(37, 99, 235, 0.65)",
+          borderColor: "rgba(37, 99, 235, 1)",
+          borderWidth: 1,
+        },
+      ],
+    }),
+    [daily],
+  );
+
+  const chartOptions: ChartOptions<"bar"> = useMemo(
+    () => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            // Show the actual USD value (Chart.js's default formatter cuts
+            // trailing zeros and drops the $ sign). Chart.js types the y
+            // value as `number | null` — coerce null to 0 rather than
+            // rendering "$NaN" for it.
+            label: (ctx: TooltipItem<"bar">) =>
+              formatUsd(Number(ctx.parsed.y ?? 0)),
+          },
+        },
+      },
+      scales: {
+        y: {
+          beginAtZero: true,
+          ticks: {
+            callback: (v) => (typeof v === "number" ? formatUsd(v) : String(v)),
+          },
+        },
+        x: { ticks: { maxRotation: 0, autoSkip: true } },
+      },
+    }),
+    [],
+  );
+
+  const hasCloudCall =
+    !!totals && (totals.total_cost_usd > 0 || totals.call_count > 0);
+
+  return (
+    <div
+      className="card card-pad fade-up"
+      style={{ marginTop: 18, background: "var(--surface-2)" }}
+    >
+      <div
+        className="row"
+        style={{ alignItems: "center", gap: 9, marginBottom: 14 }}
+      >
+        <Icon name="chart" size={18} style={{ color: "var(--accent-text)" }} />
+        <b style={{ fontSize: 13.5 }}>Token usage &amp; budget</b>
+        <span className="pill" style={{ marginLeft: "auto", fontSize: 11 }}>
+          this month
+        </span>
+      </div>
+
+      {/* Running totals — 3 stat tiles */}
+      <div
+        className="grid"
+        style={{
+          gap: 10,
+          gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+          marginBottom: 14,
+        }}
+      >
+        <StatTile
+          label="Estimated cost"
+          value={totals ? formatUsd(totals.total_cost_usd) : "—"}
+        />
+        <StatTile
+          label="Tokens"
+          value={totals ? formatCompactNumber(totals.total_tokens) : "—"}
+        />
+        <StatTile
+          label="LLM calls"
+          value={totals ? formatCompactNumber(totals.call_count) : "—"}
+        />
+      </div>
+
+      {/* Daily bar chart — always mounted, even at 0 usage, so the axis
+         communicates "no cloud calls yet this month" rather than a
+         missing panel. */}
+      <div
+        style={{
+          height: 160,
+          background: "var(--surface)",
+          borderRadius: 8,
+          padding: "8px 10px 4px",
+          marginBottom: 14,
+          position: "relative",
+        }}
+      >
+        {daily.length > 0 ? (
+          <Bar data={chartData} options={chartOptions} />
+        ) : (
+          <div
+            className="muted"
+            style={{
+              display: "grid",
+              placeItems: "center",
+              height: "100%",
+              fontSize: 12,
+            }}
+          >
+            Loading usage…
+          </div>
+        )}
+        {daily.length > 0 && !hasCloudCall && (
+          <div
+            className="muted"
+            style={{
+              position: "absolute",
+              inset: 0,
+              display: "grid",
+              placeItems: "center",
+              fontSize: 12,
+              pointerEvents: "none",
+            }}
+          >
+            No cloud calls yet this month.
+          </div>
+        )}
+      </div>
+
+      {/* Budget input — admin-only, matches the Ollama-base-URL row's shape. */}
+      <div className="field">
+        <label>Monthly cloud budget (USD)</label>
+        <input
+          className="input mono"
+          type="number"
+          min={0}
+          step={1}
+          placeholder="0 to disable"
+          value={displayBudget}
+          onChange={(e) => {
+            const raw = e.target.value;
+            // Empty string → 0 → clears the budget on save (backend treats 0
+            // as "unset"). Anything else parses as a positive number.
+            const parsed = raw === "" ? 0 : Number(raw);
+            onBudgetChange(Number.isFinite(parsed) && parsed >= 0 ? parsed : 0);
+          }}
+          disabled={!isAdmin}
+        />
+        <p
+          className="faint"
+          style={{ fontSize: 11.5, margin: "6px 0 0", lineHeight: 1.5 }}
+        >
+          When usage crosses <b>80%</b> of this value, a warning banner appears
+          at the top of this modal; at <b>100%</b> it turns red. Set to <b>0</b>{" "}
+          to disable the alert. Only cloud (OpenRouter) calls are billed — local
+          Ollama tokens are always free.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function StatTile({ label, value }: { label: string; value: string }) {
+  return (
+    <div
+      className="card"
+      style={{
+        background: "var(--surface)",
+        padding: "10px 12px",
+        borderRadius: 8,
+      }}
+    >
+      <div
+        className="muted"
+        style={{
+          fontSize: 10.5,
+          textTransform: "uppercase",
+          letterSpacing: 0.5,
+        }}
+      >
+        {label}
+      </div>
+      <div style={{ fontSize: 18, fontWeight: 700, marginTop: 4 }}>{value}</div>
+    </div>
+  );
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;

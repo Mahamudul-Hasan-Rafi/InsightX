@@ -23,20 +23,19 @@ Only `web/` and `api/` are active today. `infra/`, `job/`, and `mcp/` are placeh
 **Module status at a glance** (`M5`–`M11` are effectively unstarted beyond what's noted; see
 `CLAUDE.local.md` for the full gap analysis against `docs/local/requirements.md`):
 
-| Module                              | Status         | Notes                                                                                                                                                                                                                                                                                                                                                                                                      |
-| ----------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| M1 — Datasource Onboarding          | ✅ Complete    | Kerberos is wired but non-functional today — needs Oracle Thick Mode init, not called anywhere; always returns `UNSUPPORTED_CONFIG`                                                                                                                                                                                                                                                                        |
-| M2 — Data Dictionary / Annotations  | ✅ Complete    | Includes AI-assisted description generation (SSE)                                                                                                                                                                                                                                                                                                                                                          |
-| M3 — NL-to-SQL + Chat               | ✅ Complete    | 9 of 12 `VISUALIZATION_SPEC.md` vizTypes are auto-detected; `waterfall_chart`/`sankey_diagram`/`gauge_chart` have frontend components but no backend producer yet                                                                                                                                                                                                                                          |
-| M4 — Insights & Shared Artifacts    | ✅ Complete    | "Insight" = whole-conversation PDF export, not a per-query saved chart                                                                                                                                                                                                                                                                                                                                     |
-| M5 — Insight History & Versioning   | ⬜ Not started | No version/snapshot/restore/diff anywhere                                                                                                                                                                                                                                                                                                                                                                  |
-| M6 — Export Insight                 | 🟡 Partial     | CSV, chart PNG, whole-conversation PDF, and per-turn PDF/Excel report export all exist; no scheduled email export, public share links, embed/iframe widgets, or watermarking                                                                                                                                                                                                                               |
-| M7 — Notifications & Alerts         | ⬜ Not started | `NotificationsDrawer` in the frontend is a static mock fed from dummy data, no backend                                                                                                                                                                                                                                                                                                                     |
-| M8 — Tools Glossary                 | 🟡 Partial     | CRUD + datasource scoping + chat "@" mention integration done; no full-text search, CSV/JSON import-export, or term versioning                                                                                                                                                                                                                                                                             |
-| M9 — Model Configuration            | 🟡 Partial     | Per-tenant Ollama + OpenRouter provider selection, encrypted OpenRouter API key, live re-config (no restart). Settings modal in the frontend is real. No LM Studio, no other cloud providers, no token usage tracking, no per-provider benchmarking UI                                                                                                                                                     |
-| M10 — Auth & RBAC/ABAC              | 🟡 Partial     | Real Keycloak OIDC/PKCE + coarse RBAC + per-resource (datasource/table) scoping; no true ABAC (PII/sensitivity tags are captured but never enforced), no SAML, no MFA, no permission-matrix UI, no auth audit log                                                                                                                                                                                          |
-| M11 — API/SDK/Widgets               | ⬜ Not started | Only FastAPI's default `/docs`; no SDK, GraphQL, widgets, rate limiting, or webhooks. `developers/page.tsx` is a non-functional mock                                                                                                                                                                                                                                                                       |
-| — Knowledge Graph (Schema Matching) | 🟡 Partial     | Offline discovery pipeline (annotation-embedding + live-value containment verification) → human review queue → approved candidates written into `table_relationships` with `discovery_method='value_overlap_verified'`. Uses a **separate** Neo4j instance from the live-path Apache AGE graph. UI is a peer tab inside a datasource's browser view. No GDS-based review prioritization yet — future work. |
+| Module                             | Status             | Notes                                                                                                                                                                                                                                                  |
+| ---------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| M1 — Datasource Onboarding         | ✅ Complete        | Kerberos is wired but non-functional today — needs Oracle Thick Mode init, not called anywhere; always returns `UNSUPPORTED_CONFIG`                                                                                                                    |
+| M2 — Data Dictionary / Annotations | ✅ Complete        | Includes AI-assisted description generation (SSE)                                                                                                                                                                                                      |
+| M3 — NL-to-SQL + Chat              | ✅ Complete        | 9 of 12 `VISUALIZATION_SPEC.md` vizTypes are auto-detected; `waterfall_chart`/`sankey_diagram`/`gauge_chart` have frontend components but no backend producer yet                                                                                      |
+| M4 — Insights & Shared Artifacts   | ✅ Complete        | An insight = a whole-conversation PDF REPORT. "Save as insight" from chat either creates a new report (v1) or bumps an existing report to a new version (v2, v3, …) by regenerating its PDF from the current conversation state                        |
+| M5 — Insight History & Versioning  | ✅ Complete        | `insight_versions` + `insight_audit_log`; per-version PDF, timeline + narrative-diff UI, non-destructive restore (~50 ms)                                                                                                                              |
+| M6 — Export Insight                | 🟡 Mostly complete | PDF-only export with the AC's filename pattern, public/private share links, embed widget with watermark. **No scheduled email export** (no scheduler/SMTP in the repo, and no user story written for it)                                               |
+| M7 — Notifications & Alerts        | ⬜ Not started     | `NotificationsDrawer` in the frontend is a static mock fed from dummy data, no backend                                                                                                                                                                 |
+| M8 — Tools Glossary                | 🟡 Partial         | CRUD + datasource scoping + chat "@" mention integration done; no full-text search, CSV/JSON import-export, or term versioning                                                                                                                         |
+| M9 — Model Configuration           | 🟡 Partial         | Per-tenant Ollama + OpenRouter provider selection, encrypted OpenRouter API key, live re-config (no restart). Settings modal in the frontend is real. No LM Studio, no other cloud providers, no token usage tracking, no per-provider benchmarking UI |
+| M10 — Auth & RBAC/ABAC             | 🟡 Partial         | Real Keycloak OIDC/PKCE + coarse RBAC + per-resource (datasource/table) scoping; no true ABAC (PII/sensitivity tags are captured but never enforced), no SAML, no MFA, no permission-matrix UI, no auth audit log                                      |
+| M11 — API/SDK/Widgets              | ⬜ Not started     | Only FastAPI's default `/docs`; no SDK, GraphQL, widgets, rate limiting, or webhooks. `developers/page.tsx` is a non-functional mock                                                                                                                   |
 
 ---
 
@@ -130,7 +129,8 @@ Browser (Next.js :3000)
         ├─ /api/v1/annotations   M2 — table/column annotations + FK relationships + AI-assisted generation
         ├─ /api/v1/nl-query      M3 — NL-to-SQL via local Ollama LLM (+ LangGraph agent)
         ├─ /api/v1/chat          M3 — chat session CRUD (REST); live messaging over Socket.IO
-        ├─ /api/v1/insights      M4 — export a chat conversation as a saved, shareable PDF
+        ├─ /api/v1/insights      M4 — saved insights (+ M5 versioning/audit, M6 export/share)
+        ├─ /api/v1/public        M6 — UNAUTHENTICATED share/embed viewing surface
         ├─ /api/v1/artifacts     M4 — "Shared files" drawer (chart images, exports; MinIO-backed)
         ├─ /api/v1/glossary      M8 — business-term glossary, referenced from chat via glossary_term_ids
         ├─ Socket.IO (same ASGI app, see Module 3) — realtime chat send_message/cancel_message events
@@ -161,7 +161,9 @@ Docker Compose maps the frontend to host port `5500` (container listens on `5500
 
 **Key patterns:**
 
-- All routes live under `web/app/` (App Router — not Pages Router).
+- All routes live under `web/app/` (App Router — not Pages Router) in a flat layout — no route groups. `web/app/layout.tsx` wraps everything in `Providers` (Redux → **AuthProvider** → toasts) and `AppShell` (Sidebar + Topbar), including the M6 public routes `/share/{token}` and `/embed/{token}`.
+- **Public-path bypass** for those two routes: `AuthProvider` and `AppShell` each call `usePathname()` and short-circuit when the path starts with a prefix in `PUBLIC_PATH_PREFIXES` (`lib/utils/public-paths.ts` — one edit point to add another public path). AuthProvider skips its `/api/auth/me` check AND does not install its context — any accidental `useAuth()` call from a public page therefore throws, which is the correct fail-loud posture. AppShell renders bare children (no sidebar / topbar / drawers).
+- **Rules for anything added under a public prefix**: must not call `useAuth()`; must not use `get`/`post` from `fetch.utils.ts` (they wrap `authFetch`, which redirects on 401 — use `lib/utils/public-fetch.utils.ts`); must not use `toast.*` (the ToastContainer is mounted but a dead-link viewer needs a full-page explanation, not a transient toast). Do NOT widen `PUBLIC_PATH_PREFIXES` to a prefix that also covers authenticated routes — it's the single decision that turns off auth redirects for a URL.
 - **URL config** — every backend endpoint string lives in `web/config/url.config.ts`. Never hardcode a host or read `process.env` for an API URL anywhere else. Only `NEXT_PUBLIC_BASE_URL` is required.
 - **HTTP layer** — all API calls go through `web/lib/utils/fetch.utils.ts` (`get`, `post`, `put`, `del`, `patch`). It wraps `authFetch` from `web/lib/utils/auth-fetch.utils.ts`, which adds `credentials: 'include'` (sends HttpOnly auth cookies) and redirects to `/api/auth/login` on 401.
 - **Data fetching is SWR-only.** Every wired page (`datasource`, `glossary`, `insight`, sidebar conversation/insight lists) uses `useSWR`/`useSWRMutation` exclusively — there is no separate "getter/fetcher" abstraction layer beyond `fetch.utils.ts`. When adding a new module's frontend, follow this same pattern: add URLs to `url.config.ts`, call `get`/`post`/`del` as the SWR fetcher, don't write a bespoke `useEffect` fetch.
@@ -332,15 +334,28 @@ Session/message CRUD is plain REST; actually _sending_ a message and streaming t
 
 ### Insights (`/api/v1/insights`)
 
-| Method | Path                     | Purpose                                                               |
-| ------ | ------------------------ | --------------------------------------------------------------------- |
-| POST   | `/`                      | Render a conversation to PDF and save it as a named insight           |
-| GET    | `/`                      | List the caller's insights                                            |
-| GET    | `/{insight_id}`          | Fetch one insight's metadata                                          |
-| GET    | `/{insight_id}/download` | Get a short-lived pre-signed MinIO download URL for the PDF           |
-| DELETE | `/{insight_id}`          | Delete a saved insight (removes both the DB row and the MinIO object) |
+| Method   | Path                                  | Purpose                                                                    |
+| -------- | ------------------------------------- | -------------------------------------------------------------------------- |
+| POST     | `/`                                   | Save a NEW report from a conversation (v1)                                 |
+| GET      | `/`                                   | List the caller's insights                                                 |
+| GET      | `/{insight_id}`                       | Fetch one insight's metadata (head version's PDF URL)                      |
+| PATCH    | `/{insight_id}`                       | **M5** — rename (does NOT bump the version)                                |
+| DELETE   | `/{insight_id}`                       | Delete an insight and every version's PDF (cascades)                       |
+| GET      | `/{insight_id}/download`              | Get a short-lived pre-signed MinIO download URL for the head PDF           |
+| POST     | `/{insight_id}/versions`              | **M5** — regenerate the PDF from the current conversation as a new version |
+| GET      | `/{insight_id}/versions`              | **M5** — version timeline, newest first, paginated                         |
+| GET      | `/{insight_id}/versions/{n}/download` | **M5** — pre-signed URL for one specific version's PDF                     |
+| POST     | `/{insight_id}/versions/{n}/restore`  | **M5** — restore an old version as a new head (non-destructive)            |
+| GET      | `/{insight_id}/audit-log`             | **M5** — full audit trail                                                  |
+| GET      | `/{insight_id}/export?format=pdf`     | **M6** — bytes with `{title}_pdf_{date}.pdf` filename                      |
+| POST/GET | `/{insight_id}/share[s]`              | **M6** — create / list share links                                         |
+| DELETE   | `/{insight_id}/share/{token}`         | **M6** — soft-revoke a share link                                          |
 
-An insight is a saved, server-generated PDF export of an entire chat conversation — not a per-query SQL/chart/result snapshot. **The live PDF-rendering path is `api/app/core/report_generator.py::build_report_pdf`** (pairs up Q&A turns via `_pair_up_turns`, synthesizes one whole-conversation narrative, renders via ReportLab). `api/app/modules/insights/pdf_generator.py::render_conversation_pdf` is now **dead code** — nothing calls it; don't extend it, and consider deleting it in a cleanup pass. See `api/database/migrations/011_insights_pdf_export.sql` for the migration that made the pivot from per-query to whole-conversation (dropped `nl_query`/`sql`/`chart_type`/`result_schema`, renamed `source_conversation_id` → `conversation_id` with a real FK). **Note:** `011_insights_become_reports.sql` is a near-duplicate of `011_insights_pdf_export.sql` (same DDL, different comments, same numeric prefix) — both are individually idempotent so this isn't a runtime hazard, but it's a stray file that should be deleted and confirmed against whatever tracks applied migration versions.
+An insight is a whole-conversation PDF REPORT. Versioning applies to reports: saving from chat either creates a NEW report (v1) or bumps an EXISTING one to v{n+1} by regenerating its PDF from the now-longer conversation. **`insights.pdf_object_key` always points at the CURRENT head version's PDF**; per-version PDFs live via their own `insight_versions.pdf_object_key`.
+
+**The live PDF-rendering path is `api/app/core/report_generator.py::build_report_pdf`** (pairs up Q&A turns via `_pair_up_turns`, synthesizes one whole-conversation narrative, renders via ReportLab). `api/app/modules/insights/pdf_generator.py::render_conversation_pdf` is **dead code** — nothing calls it; don't extend it, and consider deleting it in a cleanup pass. See `api/database/migrations/011_insights_pdf_export.sql` for the migration that made the pivot from per-query to whole-conversation; `014_insight_query_snapshot.sql` now just adds `current_version` (an earlier draft added a `query_snapshot` insight kind that was scoped out on user review — the filename is kept for prefix stability, the header explains). **Note:** `011_insights_become_reports.sql` is a near-duplicate of `011_insights_pdf_export.sql`.
+
+Three dead helpers used to live in `insights/service.py`. They were removed during M5/M6 (`_get_datasource_engine_and_name`, `_to_summary_dict`, and a **synchronous** `_to_detail_dict`); the last one actively shadowed the real async `_to_detail_dict` — Python keeps the last definition of a duplicated name — so the live response shape depended on which of two same-named functions sat lower in the file.
 
 The PDF bytes live in MinIO alongside chat artifacts (`pdf_object_key` mirrors `chat_artifacts.object_key`). Auth is plain `Depends(get_current_user)` (personal per-user resource, like a conversation), but any endpoint touching a specific datasource's insight additionally computes `get_allowed_datasources(current_user)` and passes it into `service.py`, which raises `PermissionError` if that insight's datasource isn't in the caller's allowed set — the same access boundary `socket_handlers.py` applies to live chat queries via `get_allowed_tables`. (`delete` deliberately skips this check — deleting your own saved artifact isn't gated by current datasource access.)
 
@@ -356,7 +371,70 @@ Backs the "Shared files" sidebar drawer — CSV exports, client-rendered chart i
 | POST   | `/chart-image`            | Upload a client-rendered chart PNG (multipart/form-data)          |
 | POST   | `/csv`                    | Server-builds a CSV artifact from posted columns/rows             |
 
-Four `artifact_type`s exist: `csv`, `chart_image`, `pdf_report`, `excel_export` (the latter two written by `chat/service.py` via `save_report_artifact()` right after the export tool loop runs). "Shared" describes the sidebar UI panel, not cross-user visibility — artifacts are a personal, per-user listing, same auth pattern as insights and chat.
+Four `artifact_type`s exist: `csv`, `chart_image`, `pdf_report`, `excel_export`. The latter two are written by `chat/service.py` right after the agent's export tool loop runs, via `save_report_artifact()`, which then emits the `export_ready` socket event. **That wiring was added during M5/M6** — before it, `export_tool_node` returned `export_artifacts_pending` and nothing read it, `save_report_artifact()` had zero callers, and `export_ready` was never emitted, so the agent generated real PDF/Excel bytes and silently discarded them while the frontend's download buttons could never appear. "Shared" describes the sidebar UI panel, not cross-user visibility — artifacts are a personal, per-user listing, same auth pattern as insights and chat.
+
+---
+
+## Module 5 — Insight History & Versioning (complete)
+
+Report versioning: saving from chat either creates a new report (v1) or bumps an existing one to v{n+1} by regenerating the PDF from the now-longer conversation. Logic lives in `insights/versioning_service.py`, not `service.py`.
+
+**The model.** An `Insight` row is a REPORT FILE. `insights.pdf_object_key` always points at the CURRENT head version's PDF; `current_version` tracks the head number. `insight_versions` is a complete append-only log — each row is a self-contained downloadable artifact carrying its own `pdf_object_key`, `pdf_filename`, `pdf_size_bytes`, `synthesis` (the LLM narrative, word-diffed in the compare view — see `VersionDiff.tsx`), `turn_count`, and `source_conversation_id`.
+
+**One conversation owns each report.** `POST /{insight_id}/versions` only accepts a `conversation_id` equal to the report's CURRENT `insights.conversation_id` — enforced in `versioning_service.create_new_version` (raises `PermissionError` → 403 otherwise, not just hidden in the frontend picker). A report can never be versioned from a chat conversation other than the one that produced its most recent version, even on the same datasource. Confirmed product decision: reports from different chats must not update/version each other.
+
+**The compare view diffs at the WORD level, not the line level.** The LLM regenerates the entire narrative on every save rather than editing it in place, so a line-level diff on two independently-generated paragraphs almost always finds zero matching lines and degrades into "whole old paragraph removed, whole new paragraph(s) added" — a real diff, but not an informative one. `lib/utils/diff.utils.ts::diffNarrativeWords` (jsdiff's `diffWordsWithSpace`) finds the longest common subsequence of words across the whole text instead, so an unchanged sentence renders as plain text and only the words that actually differ (a changed number, an added clause) get highlighted — "track changes" style. `VersionDiff.tsx` also surfaces turn-count delta, PDF size delta, and title change under "Report details"; it does **not** diff which charts appear in each version — `insight_versions` stores only `synthesis` + `turn_count`, not the individual turns/visualizations, to keep the row small.
+
+Three write flows, all append to `insight_versions`:
+
+```
+create              → v1 = the initial PDF                                 current_version = 1
+new_version         → v(n+1) = a fresh PDF regenerated from the conversation
+                              (new object key, insights head repointed)    current_version = n+1
+restore v(k)        → v(n+1) shares v(k)'s SAME object key (no re-upload); current_version = n+1
+                              insights head repointed to v(k)'s title/PDF   (v(k) itself untouched)
+```
+
+Old versions are NEVER deleted or overwritten. That is what makes the history tamper-evident and satisfies Story 115257's "never destructively rewritten" requirement. `change_summary` ("Regenerated — 15 turns (+3)" / "Restored from v2") is plain-Python — no LLM call — so restore is measured at ~50 ms against the AC's 30-second ceiling.
+
+**Transactionality**: services only `flush()`, the router owns the single `commit()`. **Do not add a `commit()` to `versioning_service.py`.**
+
+**Adaptation vs the literal AC**: Story 115256 calls for a "SQL diff". Reports have no SQL — the compare view diffs the stored `synthesis` narrative line-by-line via `lib/utils/diff.utils.ts::diffTextLines`, and lists `title` / `turn_count` changes separately. Same intent, adapted to the report model.
+
+`insight_audit_log` is named with the `insight_` prefix on purpose — M10's own auth audit log is a separate concern, and claiming the bare `audit_log` name would force it into a shared table or a worse name later. Allowed actions: `create`, `update` (rename), `new_version`, `restore`, `share`, `revoke_share`, `export`, `delete`.
+
+---
+
+## Module 6 — Export, Share & Embed (mostly complete)
+
+### Export (`insights/export_service.py`)
+
+`GET /api/v1/insights/{id}/export?format=pdf` — the ONE format. Streams the head version's PDF bytes with a `{title}_pdf_{date}.pdf` `Content-Disposition` filename (Story 115258's mandated pattern). Any other `format=` value 400s at the router.
+
+An earlier draft supported png / csv / xlsx / json for a per-turn "query_snapshot" insight kind that was scoped out on user review — reports have no single chart or query result to export in those formats. This endpoint returns bytes rather than a pre-signed MinIO URL because a pre-signed URL serves the object under its stored key and can't carry a per-request `Content-Disposition`.
+
+### Share & embed
+
+| Method | Path                                  | Auth                                                   |
+| ------ | ------------------------------------- | ------------------------------------------------------ |
+| POST   | `/api/v1/insights/{id}/share`         | owner                                                  |
+| GET    | `/api/v1/insights/{id}/shares`        | owner                                                  |
+| DELETE | `/api/v1/insights/{id}/share/{token}` | owner (soft revoke — sets `revoked_at`, keeps the row) |
+| GET    | `/api/v1/public/insights/{token}`     | **none**                                               |
+
+`visibility='public'` is genuinely anonymous (Story 115259's explicit requirement, confirmed with the project owner before implementation). `visibility='private'` requires the viewer's authenticated email to be in `allowed_emails`.
+
+**`share_service.resolve_share()` is the ONLY function that turns a token into an insight**, and the check order is fixed: exists → not revoked (410) → not expired (410) → visibility (403). If you find yourself writing another query against `InsightShare.share_token`, use `resolve_share` instead.
+
+The public surface lives in its own module (`app/modules/public_share/`) rather than as more routes on `insights/router.py` — every route in that file is unauthenticated, and isolating them keeps the blast radius obvious instead of making it hinge on one missing `Depends`. `get_optional_user()` in `core/security.py` supplies "authenticated if possible, anonymous otherwise"; it never grants access on its own. **Don't use it anywhere else.**
+
+`to_public_view()` returns a deliberately narrow shape — `{title, watermark, pdf_download_url, created_at}`. No `datasource_id`, no `conversation_id`, no `current_version`. A share link grants "look at this report", not "learn what workspace it came from".
+
+**NO POLL endpoint.** A report is a static PDF, not a re-runnable query — "refresh" means "the owner saved a new version", which the embed picks up automatically the next time its host page loads because `public_share.service.get_public_view` presigns the CURRENT head PDF at request time. The `insight_shares` table also has no `refresh_interval_seconds` column for the same reason.
+
+**Frontend public routes**: `/share/{token}` and `/embed/{token}` live under `web/app/` alongside the authenticated pages. `AuthProvider` and `AppShell` check `usePathname()` against `PUBLIC_PATH_PREFIXES` in `lib/utils/public-paths.ts` and skip their auth-flow / chrome-render for those paths — so an anonymous viewer sees the report iframe without a Keycloak bounce or sidebar. `next.config.ts` sets `Content-Security-Policy: frame-ancestors *` on `/embed/:path*` **only**, so the widget can be framed by an internal wiki while every other route keeps the default posture.
+
+**Not built:** scheduled export via email. There is no scheduler, queue or SMTP anywhere in the repo and no user story was written for it — it is a feature-level scope item only.
 
 ---
 
@@ -481,6 +559,6 @@ Five REST endpoints under `/api/v1/knowledge-graph`:
 
 1. Create `api/app/modules/<name>/` with `router.py`, `schemas.py`, `service.py`.
 2. Register the router in `api/app/main.py`.
-3. Add a migration under `api/database/migrations/` — pick the next unused numeric prefix and check the directory listing first (see the Module 4 note above about the `011` duplicate; don't repeat that mistake).
+3. Add a migration under `api/database/migrations/` — pick the next unused numeric prefix and check the directory listing first (see the Module 4 note above about the `011` duplicate; don't repeat that mistake). **Next unused prefix as of M5/M6: `018`.**
 4. Add frontend types in `web/lib/types/interface/features/<name>.interface.ts`, add all endpoint URLs to `web/config/url.config.ts`, and create the route under `web/app/<name>/`. Use `get`/`post`/`del` from `web/lib/utils/fetch.utils.ts` for all API calls, and `useSWR`/`useSWRMutation` for data fetching — not Redux, not a bespoke `useEffect` fetch (see Frontend patterns above).
 5. Update `docs/local/requirements.md` and `CLAUDE.local.md`'s status table (both gitignored) with the new module's progress — that's where progress tracking belongs, not here.

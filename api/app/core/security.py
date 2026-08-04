@@ -15,7 +15,7 @@ import base64
 import json
 import logging
 import time
-from typing import Annotated
+from typing import Annotated, Optional
 
 import httpx
 from fastapi import Depends, HTTPException, Request, status
@@ -212,6 +212,35 @@ async def get_current_user(request: Request) -> dict:
             token = auth[7:]
 
     return await resolve_user(token)
+
+
+async def get_optional_user(request: Request) -> Optional[dict]:
+    """
+    Like get_current_user(), but returns None instead of raising when the
+    caller is anonymous or presents an unusable token.
+
+    Added for M6's public share/embed surface (app/modules/public_share/), which
+    genuinely serves both audiences from the same endpoint: a `public` share is
+    readable with no session at all, while a `private` share needs the viewer's
+    authenticated email to match its recipient list. Neither
+    Depends(get_current_user) (401s anonymous callers) nor omitting auth
+    entirely (loses the identity private shares need) can express that on its
+    own.
+
+    Swallowing every exception is deliberate here and is NOT a weakening of
+    auth: this dependency never grants access by itself. It only supplies an
+    identity that share_service.resolve_share() may then require. A malformed,
+    expired, or forged token simply yields None, which resolve_share treats
+    exactly as it treats an anonymous viewer — public shares still resolve,
+    private ones still 403.
+
+    IMPORTANT: do not reach for this anywhere else. Every other endpoint in the
+    codebase should keep using get_current_user / require_role.
+    """
+    try:
+        return await get_current_user(request)
+    except Exception:
+        return None
 
 
 # Type alias — routes declare `current_user: CurrentUser` instead of the full Annotated form

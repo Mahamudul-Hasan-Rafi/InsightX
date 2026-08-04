@@ -58,6 +58,37 @@ const nextConfig: NextConfig = {
       // NEXT_PUBLIC_BASE_URL points at this frontend's own origin.
     ];
   },
+
+  // M6 — Export Insight (Feature 107130, Story 115260): the embed widget has
+  // to be iframe-able from an internal wiki, dashboard or intranet page.
+  //
+  // Nothing in this app sets X-Frame-Options or a CSP today, so framing
+  // already happens to work — but relying on the *absence* of a header is
+  // fragile: a reverse proxy adding a blanket `X-Frame-Options: DENY` (a very
+  // common hardening default, and one NGINX sits in front of this app in
+  // production) would silently break every embed with no obvious cause.
+  // Declaring frame-ancestors explicitly makes the intent survive that.
+  //
+  // SCOPE: /embed/* ONLY. Every other route — including /share/*, which is a
+  // full page meant to be opened directly rather than framed — keeps the
+  // default posture. Widening this source pattern would make the whole app
+  // clickjackable, so don't.
+  //
+  // `frame-ancestors *` is intentional for an embeddable widget: the point is
+  // that arbitrary internal pages can host it. The content behind it is not
+  // sensitive by default — the embed renders only what a share token already
+  // authorises, the token is checked server-side on every poll, and the page
+  // carries no auth cookie of its own to be abused by a framing attacker.
+  async headers() {
+    return [
+      {
+        source: "/embed/:path*",
+        headers: [
+          { key: "Content-Security-Policy", value: "frame-ancestors *" },
+        ],
+      },
+    ];
+  },
 };
 
 export default nextConfig;

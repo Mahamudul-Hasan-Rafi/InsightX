@@ -33,7 +33,9 @@ import uuid
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, Index, String, Text, UniqueConstraint, CheckConstraint
+from decimal import Decimal
+
+from sqlalchemy import Boolean, Index, Numeric, String, Text, UniqueConstraint, CheckConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
@@ -86,6 +88,19 @@ class TenantModelConfig(Base):
     provider_sql:        Mapped[str] = mapped_column(String(20), nullable=False, default="ollama")
     provider_narrative:  Mapped[str] = mapped_column(String(20), nullable=False, default="ollama")
     provider_annotation: Mapped[str] = mapped_column(String(20), nullable=False, default="ollama")
+
+    # ── M9 Story 115263 — monthly cloud-spend budget threshold ──
+    # NULL = no budget set; the Settings modal's alert banner never fires.
+    # A positive value is compared against the running total of the current
+    # calendar month (`token_usage_log` sum of `estimated_cost_usd`). At 80%
+    # of this value the banner turns amber; at 100% it turns red. See
+    # `token_usage_service.compute_budget_status`.
+    #
+    # NUMERIC(10,2), not FLOAT — accounting math, and matches the migration.
+    monthly_budget_usd:  Mapped[Optional[Decimal]] = mapped_column(
+        Numeric(10, 2), nullable=True,
+        comment="Tenant-wide monthly cloud LLM budget in USD. NULL = disabled.",
+    )
 
     created_at: Mapped[datetime] = mapped_column(nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(nullable=False, server_default=func.now(), onupdate=func.now())

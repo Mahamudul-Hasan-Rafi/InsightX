@@ -1,23 +1,34 @@
 """
 app/db/models/insight.py
 
-M4 — Create Insight. REDESIGNED: an Insight is now a whole-conversation PDF
-REPORT, not a single-query snapshot. Pressing "Save as Insight" hands the
-entire chat history to the narrative LLM (the same one used for per-turn
-narratives — see app/core/report_generator.py) to write a longer-form
-summary of everything discussed, which is then assembled into a PDF via
-reportlab and stored in MinIO. This model is the metadata row pointing at
-that PDF — the actual report content lives in the object, not this table.
+M4 — Create Insight, extended by M5 (History & Versioning) and M6 (Export,
+Share & Embed).
 
-Previously this table stored a per-query snapshot (nl_query, sql,
-chart_type, result_schema). That data model is gone — see
-database/migrations/011_insights_become_reports.sql for the transition.
+An insight is a whole-conversation PDF REPORT. "Save as Insight" hands the
+entire chat history to the narrative LLM (the same one used for per-turn
+narratives — see app/core/report_generator.py) to write a longer-form summary,
+which is then assembled into a PDF via reportlab and stored in MinIO. The row
+in this table is the METADATA pointing at the current head version's PDF; the
+actual bytes live in the object, and the version history lives in
+`insight_versions` (M5, see 015_create_insight_versions.sql).
+
+`pdf_object_key`, `pdf_filename`, `pdf_size_bytes` always describe the CURRENT
+HEAD VERSION. `current_version` is the head version number; the matching
+version row in `insight_versions` carries the SAME `pdf_object_key`, plus
+every past version's own pointer.
+
+Previously this table stored a per-query snapshot (`nl_query`, `sql`,
+`chart_type`, `result_schema`). Migration `011_insights_pdf_export.sql` moved
+this table to the report-only design; an intermediate M5/M6 draft briefly
+re-added those columns for a per-turn "query_snapshot" kind that was scoped
+out on user review. See `014_insight_query_snapshot.sql` (its header explains
+why the filename is kept despite the misleading name).
 """
 import uuid
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import BigInteger, ForeignKey, Index, String, Text
+from sqlalchemy import BigInteger, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
@@ -40,12 +51,12 @@ class Insight(Base):
 
     title: Mapped[str] = mapped_column(String(255), nullable=False)
 
-    # The conversation this report summarises. Nullable + ON DELETE SET NULL
-    # (not CASCADE, not NOT NULL) even though the API always requires it at
-    # creation time — matches ChatArtifact.conversation_id's reasoning: a
-    # finished report is a self-contained PDF that shouldn't vanish just
-    # because its source conversation was later deleted; it just loses the
-    # "jump back to this chat" link.
+    # The conversation the CURRENT head version was rendered from. Nullable +
+    # ON DELETE SET NULL (not CASCADE, not NOT NULL) even though the API
+    # always requires it at creation time — matches ChatArtifact.conversation_id's
+    # reasoning: a finished report is a self-contained PDF that shouldn't
+    # vanish just because its source conversation was later deleted; it just
+    # loses the "jump back to this chat" link.
     conversation_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("chat_conversations.id", ondelete="SET NULL"),
@@ -58,10 +69,25 @@ class Insight(Base):
     # extra join through chat_conversations every time.
     datasource_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
 
+    # These three describe the CURRENT HEAD VERSION only. A new version
+    # regenerates the PDF under a fresh object key, then UPDATEs these three
+    # columns to point at it. The previous head's object is preserved because
+    # its `insight_versions` row still references it.
     pdf_object_key:  Mapped[str] = mapped_column(Text, nullable=False,
-                                                  comment="MinIO object key within settings.minio_bucket.")
+                                                  comment="MinIO object key for the CURRENT head-version PDF.")
     pdf_filename:    Mapped[str] = mapped_column(String(255), nullable=False)
     pdf_size_bytes:  Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+
+    # ── M5: head version pointer ────────────────────────────────────────────
+    # Denormalised from insight_versions — matches the MAX(version_number) for
+    # this insight and lets list/detail responses show "v3" without a
+    # correlated subquery on every read. The versioning service still
+    # allocates new numbers with MAX(version_number)+1 against the versions
+    # table itself, never by trusting this value — so a drifted counter can't
+    # collide two versions onto one number.
+    current_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1",
+    )
 
     created_at: Mapped[datetime] = mapped_column(nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(nullable=False, server_default=func.now(), onupdate=func.now())

@@ -76,7 +76,7 @@ interface PersistedStats {
 }
 
 const EMPTY_STATS: PersistedStats = {
-  lastResult:    null,
+  lastResult: null,
   approvedCount: 0,
   rejectedCount: 0,
 };
@@ -107,7 +107,7 @@ function loadPersisted(key: string): PersistedStats {
     if (!raw) return EMPTY_STATS;
     const parsed = JSON.parse(raw) as Partial<PersistedStats>;
     return {
-      lastResult:    parsed.lastResult    ?? null,
+      lastResult: parsed.lastResult ?? null,
       approvedCount: parsed.approvedCount ?? 0,
       rejectedCount: parsed.rejectedCount ?? 0,
     };
@@ -157,8 +157,7 @@ function containmentPillProps(
     };
   }
   // Sampled path. Show tilde on point estimate + explicit lower bound.
-  const lowerText =
-    typeof lower === "number" ? ` (≥${pct(lower)})` : "";
+  const lowerText = typeof lower === "number" ? ` (≥${pct(lower)})` : "";
   const populationText =
     population && population > 0
       ? ` out of ${population.toLocaleString()} distinct values`
@@ -181,7 +180,9 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
   // Lazy initializer so the localStorage read happens exactly once at
   // mount, not on every render. Re-reads when (datasource, schema)
   // changes via the effect below.
-  const [persisted, setPersisted] = useState<PersistedStats>(() => loadPersisted(key));
+  const [persisted, setPersisted] = useState<PersistedStats>(() =>
+    loadPersisted(key),
+  );
 
   // If the caller swaps to a different datasource/schema (parent
   // re-renders this component with new props), reload from that key.
@@ -214,14 +215,34 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
   // on every request. Only the current page's worth of JSON crosses the
   // wire, even after each approve/reject re-fetch. `count` in the
   // response is the TOTAL across all pages, not just this page's size.
+  //
+  // keepPreviousData: true — without this, clicking to an offset that
+  // hasn't been fetched yet (e.g. jumping from page 4 to page 5) makes SWR
+  // reset `data` to undefined for one render while the new page loads.
+  // `totalItems` (below) would transiently read 0, `totalPages` would
+  // transiently read 1, and the clamp effect further down — meant to pull
+  // currentPage back only when the queue genuinely SHRANK — would misread
+  // that transient collapse as "you're past the last page" and snap back
+  // to page 1 before page 5's real data ever arrives. keepPreviousData
+  // keeps serving the previous page's data (and its correct totalItems/
+  // totalPages) until the new page's fetch resolves, so the clamp effect
+  // never sees a spurious collapse. Side effect, and a net improvement:
+  // the previous page's cards stay visible during the transition instead
+  // of a blank "Loading review queue…" flash.
   const {
     data: queue,
     error: queueError,
     isLoading: queueLoading,
     mutate: mutateQueue,
   } = useSWR<CandidateListResult>(
-    getKGCandidates(source.id, schema, PAGE_SIZE, (currentPage - 1) * PAGE_SIZE),
+    getKGCandidates(
+      source.id,
+      schema,
+      PAGE_SIZE,
+      (currentPage - 1) * PAGE_SIZE,
+    ),
     get,
+    { keepPreviousData: true },
   );
 
   // Total pages derived from the current queue count. Recomputed every
@@ -267,11 +288,17 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
       // Refresh the review queue so new promoted candidates appear.
       await mutateQueue();
       if (result.promoted > 0) {
-        toast.success(`Discovery complete — ${result.promoted} candidate(s) ready to review.`);
+        toast.success(
+          `Discovery complete — ${result.promoted} candidate(s) ready to review.`,
+        );
       } else if (result.candidates_found > 0) {
-        toast.info(`Discovery complete — ${result.candidates_found} candidate(s) found, none passed value-overlap verification.`);
+        toast.info(
+          `Discovery complete — ${result.candidates_found} candidate(s) found, none passed value-overlap verification.`,
+        );
       } else {
-        toast.info("Discovery complete — no candidates found. Are the schema's columns annotated?");
+        toast.info(
+          "Discovery complete — no candidates found. Are the schema's columns annotated?",
+        );
       }
     } catch (exc) {
       const message = exc instanceof Error ? exc.message : "Discovery failed.";
@@ -289,7 +316,10 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
   // from the server. The optimistic update still removes the card
   // instantly for a snappy feel; the follow-up revalidate (cheap — one
   // page, not the whole queue) reconciles with the real next page.
-  function handleDecided(candidateId: string, decision: "approved" | "rejected") {
+  function handleDecided(
+    candidateId: string,
+    decision: "approved" | "rejected",
+  ) {
     mutateQueue(
       (prev) => {
         if (!prev) return prev;
@@ -324,8 +354,8 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
           </div>
           <h3>No discovery run yet</h3>
           <p>
-            Click <b>Run discovery</b> above to find suggested column relationships
-            for <span className="mono">{schema}</span>.
+            Click <b>Run discovery</b> above to find suggested column
+            relationships for <span className="mono">{schema}</span>.
           </p>
         </div>
       );
@@ -340,7 +370,8 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
           <p>
             Discovery ran, but no candidates survived the value-overlap
             verification step. The columns are semantically similar but their
-            real values don&apos;t overlap enough to suggest a genuine relationship.
+            real values don&apos;t overlap enough to suggest a genuine
+            relationship.
           </p>
         </div>
       );
@@ -360,15 +391,14 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
 
   // Range labels for the "Showing X-Y of Z" line under the pager.
   const startRange = totalItems === 0 ? 0 : (currentPage - 1) * PAGE_SIZE + 1;
-  const endRange   = Math.min(totalItems, currentPage * PAGE_SIZE);
+  const endRange = Math.min(totalItems, currentPage * PAGE_SIZE);
 
   return (
     <div className="fade-up">
       {/* ── Trigger card ────────────────────────────────────────────── */}
       <div
         className={
-          "card card-pad" +
-          (isDiscovering ? " ai-border-wrapper" : "")
+          "card card-pad" + (isDiscovering ? " ai-border-wrapper" : "")
         }
         style={{ marginBottom: 16 }}
       >
@@ -385,8 +415,8 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
               style={{ margin: "6px 0 0", fontSize: 12.5, lineHeight: 1.5 }}
             >
               Discover implicit column-to-column relationships in{" "}
-              <span className="mono">{schema}</span> that aren&apos;t declared as
-              foreign keys. Semantic similarity on annotations, then verified
+              <span className="mono">{schema}</span> that aren&apos;t declared
+              as foreign keys. Semantic similarity on annotations, then verified
               against real column values before anything reaches you for review.
             </p>
           </div>
@@ -426,10 +456,7 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
           className="card card-pad"
           style={{ marginBottom: 16, background: "var(--surface-2)" }}
         >
-          <div
-            className="eyebrow"
-            style={{ marginBottom: 10 }}
-          >
+          <div className="eyebrow" style={{ marginBottom: 10 }}>
             Last run
           </div>
           <div
@@ -439,24 +466,50 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
               gap: 12,
             }}
           >
-            <MetricTile label="Columns embedded" value={lastResult.columns_embedded} />
-            <MetricTile label="Candidates found" value={lastResult.candidates_found} />
-            <MetricTile label="Verified against data" value={lastResult.checked} />
-            <MetricTile label="Promoted to review" value={lastResult.promoted} accent="green" />
-            <MetricTile label="Rejected (low overlap)" value={lastResult.rejected} />
-            <MetricTile label="Errors" value={lastResult.errors} accent={lastResult.errors > 0 ? "red" : undefined} />
+            <MetricTile
+              label="Columns embedded"
+              value={lastResult.columns_embedded}
+            />
+            <MetricTile
+              label="Candidates found"
+              value={lastResult.candidates_found}
+            />
+            <MetricTile
+              label="Verified against data"
+              value={lastResult.checked}
+            />
+            <MetricTile
+              label="Promoted to review"
+              value={lastResult.promoted}
+              accent="green"
+            />
+            <MetricTile
+              label="Rejected (low overlap)"
+              value={lastResult.rejected}
+            />
+            <MetricTile
+              label="Errors"
+              value={lastResult.errors}
+              accent={lastResult.errors > 0 ? "red" : undefined}
+            />
             {/* User decision counters — persisted alongside the run
                 stats. Reset to 0 on the next Run discovery click. */}
-            <MetricTile label="Approved by you" value={approvedCount} accent="green" />
-            <MetricTile label="Rejected by you" value={rejectedCount} accent="red" />
+            <MetricTile
+              label="Approved by you"
+              value={approvedCount}
+              accent="green"
+            />
+            <MetricTile
+              label="Rejected by you"
+              value={rejectedCount}
+              accent="red"
+            />
           </div>
-          {lastResult.promoted > 0 && (approvedCount + rejectedCount) === 0 && (
-            <p
-              className="muted"
-              style={{ margin: "12px 0 0", fontSize: 12.5 }}
-            >
-              {lastResult.promoted} new candidate{lastResult.promoted === 1 ? "" : "s"} ready
-              below — approve to write them into the relationships table, reject to discard.
+          {lastResult.promoted > 0 && approvedCount + rejectedCount === 0 && (
+            <p className="muted" style={{ margin: "12px 0 0", fontSize: 12.5 }}>
+              {lastResult.promoted} new candidate
+              {lastResult.promoted === 1 ? "" : "s"} ready below — approve to
+              write them into the relationships table, reject to discard.
             </p>
           )}
         </div>
@@ -471,19 +524,15 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
           <h3 style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>
             Review queue
           </h3>
-          {queue && (
-            <span className="pill">
-              {queue.count} pending
-            </span>
-          )}
+          {queue && <span className="pill">{queue.count} pending</span>}
           {/* Range label mirrors the tables tab's "Showing 1–10 of 42" hint. */}
           {hasQueue && (
             <span
               className="faint"
               style={{ marginLeft: "auto", fontSize: 12 }}
             >
-              Showing {startRange.toLocaleString()}–{endRange.toLocaleString()} of{" "}
-              {totalItems.toLocaleString()}
+              Showing {startRange.toLocaleString()}–{endRange.toLocaleString()}{" "}
+              of {totalItems.toLocaleString()}
             </span>
           )}
         </div>
@@ -570,7 +619,9 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
                 ⟨
               </button>
 
-              <div style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+              <div
+                style={{ display: "flex", gap: "4px", alignItems: "center" }}
+              >
                 {Array.from(
                   { length: Math.min(PAGE_WINDOW, totalPages) },
                   (_, i) => {
@@ -600,7 +651,9 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
 
               <button
                 className="btn btn-ghost btn-sm"
-                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                onClick={() =>
+                  setCurrentPage((p) => Math.min(totalPages, p + 1))
+                }
                 disabled={currentPage === totalPages}
                 aria-label="Next page"
               >
@@ -855,7 +908,9 @@ function AnnotationBlock({
 }) {
   return (
     <div className="field">
-      <label className="mono" style={{ fontSize: 11.5 }}>{label}</label>
+      <label className="mono" style={{ fontSize: 11.5 }}>
+        {label}
+      </label>
       {text ? (
         <div
           style={{
@@ -867,10 +922,7 @@ function AnnotationBlock({
           {text}
         </div>
       ) : (
-        <div
-          className="faint"
-          style={{ fontSize: 12, fontStyle: "italic" }}
-        >
+        <div className="faint" style={{ fontSize: 12, fontStyle: "italic" }}>
           (not yet annotated)
         </div>
       )}

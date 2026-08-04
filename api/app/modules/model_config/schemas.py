@@ -56,6 +56,14 @@ class ModelConfigResponse(BaseModel):
     provider_narrative:  Provider
     provider_annotation: Provider
 
+    # ── M9 Story 115263 — monthly cloud-spend budget + live status ──
+    # `monthly_budget_usd` is the admin-set threshold (NULL = no budget /
+    # banner never fires). `budget_status` is a live rollup that combines
+    # that threshold with the running total for the current month, so the
+    # Settings modal can render its banner without a second round trip.
+    monthly_budget_usd: Optional[float] = None
+    budget_status:      Optional["BudgetStatus"] = None
+
     updated_at: str
 
 
@@ -85,6 +93,14 @@ class ModelConfigUpsert(BaseModel):
     provider_sql:        Optional[Provider] = None
     provider_narrative:  Optional[Provider] = None
     provider_annotation: Optional[Provider] = None
+
+    # ── M9 Story 115263 — the admin's monthly cloud-spend budget in USD ──
+    # None = leave alone. A number ≥ 0 = set/replace. To CLEAR a budget
+    # (turn the banner off), pass 0 — the service maps 0 to NULL. Choosing
+    # 0-as-null rather than an explicit `None` because the frontend input
+    # can't send "None" from a plain <input type=number> without extra
+    # wiring, and 0 is a semantically obvious "no budget" value here.
+    monthly_budget_usd: Optional[float] = Field(None, ge=0)
 
     @field_validator("openrouter_endpoint")
     @classmethod
@@ -157,3 +173,68 @@ class TestOpenRouterKeyResponse(BaseModel):
     # Human-readable failure message when `ok=False` — surfaced verbatim
     # to the frontend "Verify key" pill.
     message:      Optional[str] = None
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# M9 Story 115263 — Token usage & budget alerts
+# ─────────────────────────────────────────────────────────────────────────
+
+
+BudgetStatusTier = Literal["ok", "warn", "over", "disabled"]
+
+
+class BudgetStatus(BaseModel):
+    """
+    Live rollup embedded in ModelConfigResponse so the Settings modal can
+    render its banner without a second round trip. `tier` drives the
+    banner colour: `disabled` hides it, `ok` hides it, `warn` shows amber,
+    `over` shows red.
+    """
+    monthly_budget_usd:      Optional[float] = None
+    current_month_spend_usd: float
+    fraction_used:           Optional[float] = None
+    tier:                    BudgetStatusTier
+    window_start:            str
+
+
+# Deferred-reference from `ModelConfigResponse.budget_status` — bind here.
+# In Pydantic v2 the forward-ref resolves at first use, but calling this
+# explicitly makes the error site obvious if BudgetStatus ever moves.
+ModelConfigResponse.model_rebuild()
+
+
+UsagePeriod = Literal["today", "week", "month"]
+
+
+class UsageProviderRow(BaseModel):
+    provider_name:  str
+    total_tokens:   int
+    total_cost_usd: float
+    call_count:     int
+
+
+class UsageDailyRow(BaseModel):
+    date:           str  # 'YYYY-MM-DD'
+    total_tokens:   int
+    total_cost_usd: float
+
+
+class UsageTotals(BaseModel):
+    total_tokens:   int
+    total_cost_usd: float
+    call_count:     int
+
+
+class UsageResponse(BaseModel):
+    """
+    GET /api/v1/model-config/usage?period=today|week|month.
+
+    The daily series is ZERO-FILLED across the whole window (see
+    `token_usage_service.get_usage`) so the frontend can draw a bar chart
+    with a bar per day without further grouping.
+    """
+    period:       UsagePeriod
+    window_start: str
+    totals:       UsageTotals
+    by_provider:  list[UsageProviderRow]
+    daily:        list[UsageDailyRow]

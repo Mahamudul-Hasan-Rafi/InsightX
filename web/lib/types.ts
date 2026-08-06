@@ -171,7 +171,7 @@ export interface ModelOption {
 
 export interface AppNotification {
   icon: string;
-  tint: 'blue' | 'amber' | 'green' | 'purple';
+  tint: 'blue' | 'amber' | 'green' | 'slate';
   title: string;
   body: string;
   time: string;

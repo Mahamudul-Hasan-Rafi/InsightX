@@ -77,12 +77,18 @@ export default function SharedInsightPage({
   }
 
   return (
-    <div className="ix" style={{ display: "block", minHeight: "100vh" }}>
+    // .ix-doc, not a bare .ix with inline overrides: `.ix` is the fixed-height
+    // app frame (height:100dvh; overflow:hidden), which an inline `minHeight`
+    // cannot undo — so the bottom of the report and the watermark badge were
+    // clipped off with no way to scroll to them. See design.css.
+    <div className="ix ix-doc">
       <div
         style={{
           maxWidth: 1040,
           margin: "0 auto",
-          padding: "32px 24px 48px",
+          // var(--gutter) keeps the shared view on the same fluid spacing
+          // scale as the authenticated app instead of a fixed 24px.
+          padding: "var(--gutter-y) var(--gutter) 48px",
         }}
       >
         {/* Minimal header — enough to give the report context, no app chrome. */}
@@ -98,7 +104,19 @@ export default function SharedInsightPage({
           >
             Shared report
           </div>
-          <h1 style={{ margin: 0, fontSize: 24, lineHeight: 1.25 }}>{data.title}</h1>
+          <h1
+            style={{
+              margin: 0,
+              // Report titles are user-authored and can be long; scale the
+              // heading down on narrow screens and let it wrap mid-token
+              // rather than forcing the page wider than the viewport.
+              fontSize: "clamp(19px, 4vw, 24px)",
+              lineHeight: 1.25,
+              overflowWrap: "anywhere",
+            }}
+          >
+            {data.title}
+          </h1>
           <div style={{ fontSize: 12, color: "var(--text-faint)", marginTop: 8 }}>
             Created {new Date(data.created_at).toLocaleDateString()}
           </div>
@@ -110,8 +128,13 @@ export default function SharedInsightPage({
             border: "1px solid var(--border-soft)",
             borderRadius: 12,
             overflow: "hidden",
-            height: "78vh",
-            minHeight: 480,
+            // 78dvh tracks the visible viewport. The old `minHeight: 480`
+            // won outright on a landscape phone (~380px tall), making the
+            // iframe taller than the screen so the PDF's own scrollbar and
+            // the page scrollbar fought each other. min() keeps the floor
+            // from ever exceeding the space actually available.
+            height: "78dvh",
+            minHeight: "min(480px, 70dvh)",
           }}
         >
           <iframe

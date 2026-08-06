@@ -21,10 +21,30 @@ import type {
   PieChartData,
   ScatterPlotData,
 } from "@/lib/types/interface/features/visualization.interface";
+import { resolveThemeColors } from "@/app/component/visualization/theme";
 
-const PALETTE = [
-  "#4C6EF5", "#12B886", "#F59F00", "#E8590C", "#7048E8", "#E64980", "#1098AD",
-];
+/**
+ * Series colours + page background for the exported PNG, READ FROM THE LIVE
+ * THEME rather than hard-coded here.
+ *
+ * `resolveThemeColors()` (the same helper the on-screen Chart.js components
+ * use) resolves --c1..--c7 and --surface off the real cascade and normalises
+ * them to plain `rgb()` strings, which vega-lite's colour parser accepts
+ * unconditionally. So an archived chart image matches what the user saw on
+ * screen, and re-theming via globals.css carries into exported artifacts too
+ * instead of leaving them on last season's palette.
+ *
+ * Resolved per call, not once at module load: the values are read from a
+ * probe element, so a module-level constant would capture whatever the
+ * cascade looked like at import time.
+ */
+function chartTheme(): { palette: string[]; background: string } {
+  const t = resolveThemeColors();
+  return {
+    palette: [t.c1, t.c2, t.c3, t.c4, t.c5, t.c6, t.c7],
+    background: t.surface,
+  };
+}
 
 function cartesianToSpec(
   viz: Visualization<CartesianData>,
@@ -39,12 +59,13 @@ function cartesianToSpec(
     series.map((s) => ({ label, series: s.name, value: s.data[i] ?? null })),
   );
   const multi = series.length > 1;
+  const theme = chartTheme();
 
   return {
     $schema: "https://vega.github.io/schema/vega-lite/v6.json",
     width: 640,
     height: 360,
-    background: "#ffffff",
+    background: theme.background,
     title: viz.title,
     data: { values },
     mark: { type: mark, point: mark === "line" },
@@ -52,7 +73,7 @@ function cartesianToSpec(
       x: { field: "label", type: "nominal", sort: null, axis: { labelAngle: -45 } },
       y: { field: "value", type: "quantitative" },
       ...(multi
-        ? { color: { field: "series", type: "nominal", scale: { range: PALETTE } } }
+        ? { color: { field: "series", type: "nominal", scale: { range: theme.palette } } }
         : {}),
       // Grouped (not stacked) bars need an explicit offset per series —
       // vega-lite stacks bars by default the moment `color` is encoded.
@@ -66,18 +87,19 @@ function cartesianToSpec(
 function pieToSpec(viz: Visualization<PieChartData>): TopLevelSpec | null {
   const segments = viz.data?.segments;
   if (!segments?.length) return null;
+  const theme = chartTheme();
 
   return {
     $schema: "https://vega.github.io/schema/vega-lite/v6.json",
     width: 360,
     height: 360,
-    background: "#ffffff",
+    background: theme.background,
     title: viz.title,
     data: { values: segments },
     mark: { type: "arc" },
     encoding: {
       theta: { field: "value", type: "quantitative" },
-      color: { field: "label", type: "nominal", scale: { range: PALETTE } },
+      color: { field: "label", type: "nominal", scale: { range: theme.palette } },
     },
   } as TopLevelSpec;
 }
@@ -90,12 +112,13 @@ function scatterToSpec(viz: Visualization<ScatterPlotData>): TopLevelSpec | null
   const values = series.flatMap((s) =>
     s.points.map((p) => ({ x: p.x, y: p.y, series: s.name })),
   );
+  const theme = chartTheme();
 
   return {
     $schema: "https://vega.github.io/schema/vega-lite/v6.json",
     width: 640,
     height: 360,
-    background: "#ffffff",
+    background: theme.background,
     title: viz.title,
     data: { values },
     mark: "point",
@@ -103,7 +126,7 @@ function scatterToSpec(viz: Visualization<ScatterPlotData>): TopLevelSpec | null
       x: { field: "x", type: "quantitative", title: viz.data?.xLabel },
       y: { field: "y", type: "quantitative", title: viz.data?.yLabel },
       ...(multi
-        ? { color: { field: "series", type: "nominal", scale: { range: PALETTE } } }
+        ? { color: { field: "series", type: "nominal", scale: { range: theme.palette } } }
         : {}),
     },
   } as TopLevelSpec;

@@ -32,6 +32,7 @@ import {
   getInsightShares,
   postInsightShare,
 } from "@/config/url.config";
+import ConfirmModal from "@/app/component/modal/ConfirmModal";
 import { del, get, post } from "@/lib/utils/fetch.utils";
 import { toast } from "@/lib/utils/toast.utils";
 import type {
@@ -56,6 +57,8 @@ function looksLikeEmail(value: string): boolean {
 
 export default function ShareModal({ insightId, insightTitle, onClose }: ShareModalProps) {
   const [tab, setTab] = useState<Tab>("link");
+  // The link awaiting revoke confirmation.
+  const [pendingRevoke, setPendingRevoke] = useState<InsightShare | null>(null);
 
   // ── Create-form state ──────────────────────────────────────────────────
   const [visibility, setVisibility] = useState<ShareVisibility>("private");
@@ -156,10 +159,8 @@ export default function ShareModal({ insightId, insightTitle, onClose }: ShareMo
     }
   }
 
-  async function handleRevoke(share: InsightShare) {
-    if (!window.confirm("Revoke this link? Anyone holding it will lose access immediately.")) {
-      return;
-    }
+  async function doRevoke(share: InsightShare) {
+    setPendingRevoke(null);
     try {
       await triggerRevoke(share.share_token);
       toast.success("Link revoked.");
@@ -218,7 +219,7 @@ export default function ShareModal({ insightId, insightTitle, onClose }: ShareMo
                 background: "transparent",
                 border: "none",
                 borderBottom:
-                  tab === t ? "2px solid var(--accent, #2563eb)" : "2px solid transparent",
+                  tab === t ? "2px solid var(--accent)" : "2px solid transparent",
                 padding: "10px 12px",
                 fontSize: 13,
                 fontWeight: tab === t ? 700 : 500,
@@ -393,7 +394,7 @@ export default function ShareModal({ insightId, insightTitle, onClose }: ShareMo
                             <button
                               className="btn btn-subtle btn-sm"
                               disabled={revoking}
-                              onClick={() => handleRevoke(share)}
+                              onClick={() => setPendingRevoke(share)}
                             >
                               <Icon name="trash" size={12} /> Revoke
                             </button>
@@ -478,6 +479,18 @@ export default function ShareModal({ insightId, insightTitle, onClose }: ShareMo
           </button>
         </div>
       </div>
+
+      {/* Portals to document.body at z-index 95, so it lands ON TOP of this
+          modal rather than inside its scroll area. */}
+      {pendingRevoke && (
+        <ConfirmModal
+          title="Revoke share link"
+          message="Anyone holding this link loses access immediately, including people who already have the page open. The link cannot be re-enabled — you would need to create a new one."
+          confirmLabel="Revoke link"
+          onConfirm={() => doRevoke(pendingRevoke)}
+          onCancel={() => setPendingRevoke(null)}
+        />
+      )}
     </div>
   );
 }

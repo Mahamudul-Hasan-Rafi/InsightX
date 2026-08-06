@@ -13,6 +13,7 @@ import useSWR, { mutate } from "swr";
 import useSWRMutation from "swr/mutation";
 import Icon from "@/app/component/common/Icon";
 import GlossaryTermModal from "@/app/component/glossary/GlossaryTermModal";
+import ConfirmModal from "@/app/component/modal/ConfirmModal";
 import { del, get } from "@/lib/utils/fetch.utils";
 import { toast } from "@/lib/utils/toast.utils";
 import { deleteGlossaryTerm, getGlossaryTerms } from "@/config/url.config";
@@ -28,7 +29,7 @@ const CATEGORY_TINTS = [
   "pill-red",
   "pill-blue",
   "pill-amber",
-  "pill-purple",
+  "pill-slate",
 ] as const;
 function categoryTint(category: string | null): string {
   if (!category) return "pill";
@@ -50,6 +51,8 @@ export default function GlossaryPage() {
     undefined,
   );
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  // The term awaiting delete confirmation.
+  const [pendingDelete, setPendingDelete] = useState<GlossaryTerm | null>(null);
 
   const terms = data?.items ?? [];
 
@@ -61,9 +64,8 @@ export default function GlossaryPage() {
     (_key: string, { arg }: { arg: string }) => del(deleteGlossaryTerm(arg)),
   );
 
-  async function handleDelete(term: GlossaryTerm) {
-    if (!window.confirm(`Delete "${term.keyword}"? This cannot be undone.`))
-      return;
+  async function doDelete(term: GlossaryTerm) {
+    setPendingDelete(null);
     setDeletingId(term.id);
     try {
       await triggerDelete(term.id);
@@ -269,7 +271,7 @@ export default function GlossaryPage() {
                   <button
                     className="icon-btn"
                     title="Delete term"
-                    onClick={() => handleDelete(term)}
+                    onClick={() => setPendingDelete(term)}
                     disabled={deletingId === term.id}
                   >
                     <Icon name="trash" size={14} />
@@ -286,6 +288,22 @@ export default function GlossaryPage() {
           term={modalTerm}
           onClose={() => setModalTerm(undefined)}
           onSaved={handleSaved}
+        />
+      )}
+
+      {pendingDelete && (
+        <ConfirmModal
+          title="Delete glossary term"
+          message={
+            <>
+              <strong>{pendingDelete.keyword}</strong> will be removed from the
+              glossary and will no longer be available as chat context. This
+              cannot be undone.
+            </>
+          }
+          confirmLabel="Delete"
+          onConfirm={() => doDelete(pendingDelete)}
+          onCancel={() => setPendingDelete(null)}
         />
       )}
     </div>

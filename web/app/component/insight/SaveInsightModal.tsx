@@ -381,10 +381,10 @@ function radioLabelStyle(selected: boolean): React.CSSProperties {
     display: "flex",
     alignItems: "flex-start",
     padding: "10px 12px",
-    border: `1px solid ${selected ? "var(--accent, #2563eb)" : "var(--border-soft)"}`,
+    border: `1px solid ${selected ? "var(--accent)" : "var(--border-soft)"}`,
     borderRadius: 8,
     cursor: "pointer",
-    background: selected ? "rgba(37, 99, 235, 0.06)" : "transparent",
+    background: selected ? "var(--accent-soft)" : "transparent",
     userSelect: "none",
   };
 }

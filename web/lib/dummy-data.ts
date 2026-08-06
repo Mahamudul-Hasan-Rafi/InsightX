@@ -84,26 +84,26 @@ export const SUGGESTIONS: Suggestion[] = [
 export const DB_TYPES: DbType[] = [
   { id: 'oracle',    name: 'Oracle DB',    tag: 'Enterprise',   port: '1521',
     blurb: 'Connect to Oracle 12c–21c core banking instances.',
-    color: 'oklch(0.6 0.17 28)',   letter: 'O' },
+    color: 'var(--engine-oracle)',     letter: 'O' },
   { id: 'postgres',  name: 'PostgreSQL',   tag: 'Open source',  port: '5432',
     blurb: 'Connect to PostgreSQL 12+ analytics warehouses.',
-    color: 'oklch(0.55 0.13 250)', letter: 'P' },
+    color: 'var(--engine-postgresql)', letter: 'P' },
   { id: 'sqlserver', name: 'SQL Server',   tag: 'Microsoft',    port: '1433',
     blurb: 'Connect to Microsoft SQL Server 2016+ databases.',
-    color: 'oklch(0.58 0.15 18)',  letter: 'S' },
+    color: 'var(--engine-mssql)',      letter: 'S' },
 ];
 
 export const CONNECTED: ConnectedSource[] = [
   { id: 'core',      name: 'Core Banking',         type: 'Oracle DB',   letter: 'O', slug: 'oracle',
-    color: 'oklch(0.6 0.17 28)',
+    color: 'var(--engine-oracle)',
     host: 'orcl-core.bank.internal:1521/COREPDB',
     status: 'connected', tables: 24, lastSync: '8 min ago' },
   { id: 'warehouse', name: 'Analytics Warehouse',  type: 'PostgreSQL',  letter: 'P', slug: 'postgres',
-    color: 'oklch(0.55 0.13 250)',
+    color: 'var(--engine-postgresql)',
     host: 'pg-warehouse.bank.internal:5432/analytics',
     status: 'connected', tables: 61, lastSync: '1 hr ago' },
   { id: 'cards',     name: 'Cards & Payments',      type: 'SQL Server',  letter: 'S', slug: 'sqlserver',
-    color: 'oklch(0.58 0.15 18)',
+    color: 'var(--engine-mssql)',
     host: 'mssql-cards.bank.internal:1433/CARDS',
     status: 'syncing',   tables: 18, lastSync: 'syncing…' },
 ];
@@ -138,13 +138,13 @@ export const RELATIONSHIPS: Relationship[] = [
 ];
 
 export const USERS: User[] = [
-  { name: 'Farhana Rahman',   email: 'f.rahman@bank.com',     role: 'Administrator',  team: 'Data & Analytics',    status: 'active',    last: '2 min ago',   initials: 'FR', tint: 'oklch(0.6 0.15 28)' },
-  { name: 'Tanvir Ahmed',     email: 't.ahmed@bank.com',      role: 'Analyst',        team: 'Retail Banking',      status: 'active',    last: '1 hr ago',    initials: 'TA', tint: 'oklch(0.58 0.14 250)' },
-  { name: 'Nusrat Jahan',     email: 'n.jahan@bank.com',      role: 'Branch Officer', team: 'Gulshan Branch',      status: 'active',    last: 'Today',       initials: 'NJ', tint: 'oklch(0.58 0.15 300)' },
-  { name: 'Imran Hossain',    email: 'i.hossain@bank.com',    role: 'Analyst',        team: 'Risk & Compliance',   status: 'active',    last: 'Yesterday',   initials: 'IH', tint: 'oklch(0.6 0.13 158)' },
-  { name: 'Sadia Karim',      email: 's.karim@bank.com',      role: 'Branch Officer', team: 'Banani Branch',       status: 'invited',   last: '—',           initials: 'SK', tint: 'oklch(0.62 0.13 75)' },
-  { name: 'Rakib Chowdhury',  email: 'r.chowdhury@bank.com',  role: 'Viewer',         team: 'Treasury',            status: 'active',    last: '3 days ago',  initials: 'RC', tint: 'oklch(0.55 0.13 200)' },
-  { name: 'Mehjabin Alam',    email: 'm.alam@bank.com',        role: 'Branch Officer', team: 'Dhanmondi Branch',   status: 'suspended', last: '2 weeks ago', initials: 'MA', tint: 'oklch(0.58 0.16 350)' },
+  { name: 'Farhana Rahman',   email: 'f.rahman@bank.com',     role: 'Administrator',  team: 'Data & Analytics',    status: 'active',    last: '2 min ago',   initials: 'FR', tint: 'var(--c1)' },
+  { name: 'Tanvir Ahmed',     email: 't.ahmed@bank.com',      role: 'Analyst',        team: 'Retail Banking',      status: 'active',    last: '1 hr ago',    initials: 'TA', tint: 'var(--c2)' },
+  { name: 'Nusrat Jahan',     email: 'n.jahan@bank.com',      role: 'Branch Officer', team: 'Gulshan Branch',      status: 'active',    last: 'Today',       initials: 'NJ', tint: 'var(--c5)' },
+  { name: 'Imran Hossain',    email: 'i.hossain@bank.com',    role: 'Analyst',        team: 'Risk & Compliance',   status: 'active',    last: 'Yesterday',   initials: 'IH', tint: 'var(--c3)' },
+  { name: 'Sadia Karim',      email: 's.karim@bank.com',      role: 'Branch Officer', team: 'Banani Branch',       status: 'invited',   last: '—',           initials: 'SK', tint: 'var(--c4)' },
+  { name: 'Rakib Chowdhury',  email: 'r.chowdhury@bank.com',  role: 'Viewer',         team: 'Treasury',            status: 'active',    last: '3 days ago',  initials: 'RC', tint: 'var(--c7)' },
+  { name: 'Mehjabin Alam',    email: 'm.alam@bank.com',        role: 'Branch Officer', team: 'Dhanmondi Branch',   status: 'suspended', last: '2 weeks ago', initials: 'MA', tint: 'var(--c6)' },
 ];
 
 export const ROLE_PERMS: RolePerms = {
@@ -215,7 +215,7 @@ export const MODELS: ModelOption[] = [
 export const NOTIFICATIONS: AppNotification[] = [
   { icon: 'database', tint: 'blue',   title: 'Cards & Payments sync in progress',   body: '18 tables · started 4 minutes ago',          time: '4m', unread: true },
   { icon: 'shield',   tint: 'amber',  title: 'NPL ratio crossed 4.0% threshold',    body: 'Risk alert on Loan Portfolio dashboard',       time: '1h', unread: true },
-  { icon: 'users',    tint: 'purple', title: 'Sadia Karim accepted her invite',      body: 'Branch Officer · Banani Branch',               time: '3h', unread: true },
+  { icon: 'users',    tint: 'slate', title: 'Sadia Karim accepted her invite',      body: 'Branch Officer · Banani Branch',               time: '3h', unread: true },
   { icon: 'coins',    tint: 'green',  title: 'Monthly token usage at 62%',           body: '4.82M of 7.8M tokens used this cycle',         time: '1d', unread: false },
   { icon: 'key',      tint: 'blue',   title: 'New API key created',                  body: 'Staging · ix_test_…vR9p',                      time: '6d', unread: false },
 ];

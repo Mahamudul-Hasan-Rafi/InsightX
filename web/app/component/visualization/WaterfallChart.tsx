@@ -119,8 +119,8 @@ export default function WaterfallChart({
             legend: { display: false }, // synthetic datasets → no legend
             tooltip: {
               backgroundColor: theme.text,
-              titleColor: '#fff',
-              bodyColor: '#fff',
+              titleColor: theme.surface,
+              bodyColor: theme.surface,
               padding: 10,
               cornerRadius: 8,
               filter: (item) => item.datasetIndex === 1, // hide the invisible base

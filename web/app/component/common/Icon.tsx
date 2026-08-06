@@ -69,6 +69,13 @@ const PATHS: Record<string, string> = {
     '<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>',
   stop: '<rect x="5" y="5" width="14" height="14" rx="2"/>',
   at: '<circle cx="12" cy="12" r="4"/><path d="M16 12v1.5a2.5 2.5 0 0 0 5 0V12a9 9 0 1 0-5.5 8.28"/>',
+  // Hamburger — opens the off-canvas sidebar below the 768px breakpoint.
+  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+  // Severity marks for the shared confirmation dialog (component/modal/
+  // ConfirmModal.tsx): triangle for destructive, circle-i for everything else.
+  alert:
+    '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4.5M12 17h.01"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5h.01"/>',
 };
 
 interface IconProps {

@@ -90,8 +90,8 @@ class Settings(BaseSettings):
 
     # --- BFF OAuth / session cookies ---
     # redirect_uri must be registered in Keycloak as a valid Redirect URI.
-    redirect_uri: str = "http://10.11.200.109:8091/api/auth/callback"
-    frontend_url: str = "http://10.11.200.109:3000"
+    redirect_uri: str = "http://localhost:8091/api/auth/callback"
+    frontend_url: str = "http://localhost:5500"
 
     # Set cookie_secure=True in production (requires HTTPS).
     # SameSite=lax allows the Keycloak redirect (GET) to carry the state cookie.

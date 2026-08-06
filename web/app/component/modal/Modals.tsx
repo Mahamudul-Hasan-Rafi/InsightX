@@ -6,6 +6,7 @@ import useSWRMutation from "swr/mutation";
 import { Bar } from "react-chartjs-2";
 import type { ChartOptions, TooltipItem } from "chart.js";
 import Icon from "@/app/component/common/Icon";
+import ConfirmModal from "@/app/component/modal/ConfirmModal";
 import { NOTIFICATIONS } from "@/lib/dummy-data";
 import { useAuth } from "@/app/component/auth/AuthProvider";
 import { hasRole } from "@/lib/utils/roles.utils";
@@ -93,6 +94,7 @@ const TASKS: Array<{
 export function SettingsModal({ onClose }: { onClose: () => void }) {
   const { user } = useAuth();
   const isAdmin = hasRole(user.roles, "insightx-admin");
+  const [confirmWipeKey, setConfirmWipeKey] = useState(false);
 
   // ── Effective config from backend ────────────────────────────────────
   const {
@@ -240,14 +242,9 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     string
   >(deleteOpenrouterKey, (url) => del<ModelConfig>(url));
 
-  async function handleWipeKey() {
+  async function doWipeKey() {
+    setConfirmWipeKey(false);
     if (!isAdmin || !config?.has_api_key) return;
-    if (
-      !window.confirm(
-        "Remove the saved OpenRouter API key and disable cloud models?",
-      )
-    )
-      return;
     try {
       const updated = await triggerWipe();
       mutate(getModelConfig, updated, { revalidate: false });
@@ -673,7 +670,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                     <Icon
                       name="cloud"
                       size={18}
-                      style={{ color: "var(--purple)" }}
+                      style={{ color: "var(--slate)" }}
                     />
                     <b style={{ fontSize: 13.5 }}>OpenRouter credentials</b>
                     {view.has_api_key && pendingKey === null ? (
@@ -685,7 +682,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                       </span>
                     ) : (
                       <span
-                        className="pill pill-purple"
+                        className="pill pill-slate"
                         style={{ marginLeft: "auto" }}
                       >
                         Required
@@ -808,7 +805,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                       {view.has_api_key && (
                         <button
                           className="btn btn-ghost btn-sm"
-                          onClick={handleWipeKey}
+                          onClick={() => setConfirmWipeKey(true)}
                           disabled={!isAdmin || isWiping}
                           style={{ marginLeft: "auto", color: "var(--danger)" }}
                         >
@@ -874,6 +871,16 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           </button>
         </div>
       </div>
+
+      {confirmWipeKey && (
+        <ConfirmModal
+          title="Remove OpenRouter key"
+          message="The saved API key is deleted and every task that was set to a cloud model falls back to local Ollama. You will need to paste the key again to re-enable cloud models."
+          confirmLabel="Remove key"
+          onConfirm={doWipeKey}
+          onCancel={() => setConfirmWipeKey(false)}
+        />
+      )}
     </div>
   );
 }
@@ -982,7 +989,7 @@ export function ProfileDrawer({ onClose }: { onClose: () => void }) {
                 height: 68,
                 fontSize: 24,
                 background:
-                  "linear-gradient(140deg, oklch(0.62 0.15 28), oklch(0.58 0.16 350))",
+                  "var(--avatar-gradient)",
               }}
             >
               {initials(user?.name, user?.email)}
@@ -1001,7 +1008,7 @@ export function ProfileDrawer({ onClose }: { onClose: () => void }) {
                 style={{ gap: 7, flexWrap: "wrap", justifyContent: "center" }}
               >
                 {realmRoles.map((r) => (
-                  <span key={r} className="pill pill-purple">
+                  <span key={r} className="pill pill-slate">
                     {r}
                   </span>
                 ))}
@@ -1170,8 +1177,8 @@ function BudgetAndUsagePanel({
         {
           label: "Cost (USD)",
           data: daily.map((d) => d.total_cost_usd),
-          backgroundColor: "rgba(37, 99, 235, 0.65)",
-          borderColor: "rgba(37, 99, 235, 1)",
+          backgroundColor: "color-mix(in oklab, var(--accent) 65%, transparent)",
+          borderColor: "var(--accent)",
           borderWidth: 1,
         },
       ],
@@ -1228,12 +1235,15 @@ function BudgetAndUsagePanel({
         </span>
       </div>
 
-      {/* Running totals — 3 stat tiles */}
+      {/* Running totals — 3 stat tiles. auto-fit rather than a hard 3-up:
+          inside a full-width modal on a phone, three fixed tracks left each
+          tile ~100px, which clipped values like "$1,234.56". They now reflow
+          to 2-up / 1-up as the modal narrows. */}
       <div
         className="grid"
         style={{
           gap: 10,
-          gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+          gridTemplateColumns: "repeat(auto-fit, minmax(min(140px, 100%), 1fr))",
           marginBottom: 14,
         }}
       >
@@ -1368,7 +1378,7 @@ function formatBytes(bytes: number): string {
 
 const ARTIFACT_ICON_CLASS: Record<ArtifactSummary["artifact_type"], string> = {
   csv: "blue",
-  chart_spec: "purple",
+  chart_spec: "slate",
   chart_image: "green",
   pdf_report: "amber",
   excel_export: "green",
@@ -1402,6 +1412,10 @@ function timeAgo(iso: string): string {
 
 export function ArtifactsDrawer({ onClose }: { onClose: () => void }) {
   const [busyId, setBusyId] = useState<string | null>(null);
+  // The file awaiting delete confirmation.
+  const [pendingDelete, setPendingDelete] = useState<ArtifactSummary | null>(
+    null,
+  );
 
   // Scope the listing to the currently active chat, when there is one.
   // The Insight page publishes its `conversationId` to sessionStorage
@@ -1496,7 +1510,8 @@ export function ArtifactsDrawer({ onClose }: { onClose: () => void }) {
     }
   }
 
-  async function handleDelete(artifact: ArtifactSummary) {
+  async function doDelete(artifact: ArtifactSummary) {
+    setPendingDelete(null);
     setBusyId(artifact.id);
     try {
       await triggerDelete(artifact.id);
@@ -1593,7 +1608,7 @@ export function ArtifactsDrawer({ onClose }: { onClose: () => void }) {
                   className="icon-btn"
                   title="Delete"
                   disabled={busyId === a.id}
-                  onClick={() => handleDelete(a)}
+                  onClick={() => setPendingDelete(a)}
                 >
                   <Icon name="trash" size={14} />
                 </button>
@@ -1602,6 +1617,26 @@ export function ArtifactsDrawer({ onClose }: { onClose: () => void }) {
           ))}
         </div>
       </div>
+
+      {/* The delete button sits next to Download in a tight icon pair — a
+          mis-click used to destroy the file outright, with no undo and no
+          way to regenerate it short of re-running the chat turn. */}
+      {pendingDelete && (
+        <ConfirmModal
+          title="Delete file"
+          message={
+            <>
+              <strong>{pendingDelete.filename}</strong> will be permanently
+              deleted from storage. Anyone you have already sent a download
+              link for it will no longer be able to open it. This cannot be
+              undone.
+            </>
+          }
+          confirmLabel="Delete"
+          onConfirm={() => doDelete(pendingDelete)}
+          onCancel={() => setPendingDelete(null)}
+        />
+      )}
     </div>
   );
 }

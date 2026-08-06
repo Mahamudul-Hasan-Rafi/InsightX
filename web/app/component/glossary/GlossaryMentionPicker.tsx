@@ -91,12 +91,17 @@ export default function GlossaryMentionPicker({
         bottom: "100%",
         left: 0,
         marginBottom: 8,
-        width: 340,
-        maxHeight: 320,
+        // A flat 340px overflowed the composer on any phone narrower than
+        // ~372px, pushing the whole page into horizontal scroll. Cap it to
+        // the viewport (minus the composer gutters) instead.
+        width: "min(340px, calc(100vw - 32px))",
+        // dvh so a short landscape phone doesn't get a popup taller than the
+        // space above the composer it's anchored to.
+        maxHeight: "min(320px, 50dvh)",
         background: "var(--surface)",
         border: "1px solid var(--border-soft)",
         borderRadius: 12,
-        boxShadow: "0 12px 32px rgba(0,0,0,0.14)",
+        boxShadow: "var(--shadow-pop)",
         display: "flex",
         flexDirection: "column",
         overflow: "hidden",

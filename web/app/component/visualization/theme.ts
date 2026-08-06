@@ -6,7 +6,12 @@
  * So at runtime we resolve each design token to a concrete `rgb(...)` string by
  * letting the browser compute it, then hand those strings to Chart.js.
  *
- * The token list intentionally mirrors `web/app/design.css`.
+ * The token list intentionally mirrors the semantic aliases in
+ * `web/app/design.css`, which in turn resolve to the brand tokens in
+ * `web/app/globals.css` — the single source of truth for every colour.
+ * Nothing here needs editing to re-theme: the values are READ from the live
+ * CSS at runtime. The FALLBACK map below is the one exception and exists
+ * only for the SSR/first-paint frame.
  */
 
 /** Logical names the components ask for → the CSS var they map to. */
@@ -16,6 +21,8 @@ export const TOKEN_VARS = {
   c3: '--c3',
   c4: '--c4',
   c5: '--c5',
+  c6: '--c6',
+  c7: '--c7',
   text: '--text',
   textMuted: '--text-muted',
   textFaint: '--text-faint',
@@ -26,40 +33,50 @@ export const TOKEN_VARS = {
   success: '--success',
   warn: '--warn',
   danger: '--danger',
-  purple: '--purple',
+  slate: '--slate',
   accent: '--accent',
 } as const;
 
 export type TokenName = keyof typeof TOKEN_VARS;
 export type ThemeColors = Record<TokenName, string> & {
-  /** Ordered default series palette (c1..c5). */
+  /** Ordered default series palette (c1..c7). */
   palette: string[];
   /** Add an alpha channel to any resolved rgb() string. */
   alpha: (color: string, a: number) => string;
 };
 
 /**
- * SSR / first-paint fallbacks (approximate the oklch tokens in design.css).
- * These render immediately; the real values replace them once mounted.
+ * SSR / first-paint fallbacks — a flattened SNAPSHOT of the brand tokens in
+ * `globals.css`, needed because `getComputedStyle` does not exist on the
+ * server and a chart must render *something* on the first frame.
+ *
+ * These are the only hard-coded colours left in the frontend, and they are
+ * deliberately not load-bearing: `resolveThemeColors()` overwrites every one
+ * of them the moment the component mounts, so a stale entry costs at most a
+ * single frame of the wrong tint — never a permanently off-brand chart.
+ * Still, if you change a brand seed in globals.css, refresh these to match.
  */
 export const FALLBACK: Record<TokenName, string> = {
-  c1: '#3f6fe0',
-  c2: '#25b1c2',
-  c3: '#2fb37e',
-  c4: '#d29a3a',
-  c5: '#9a5cd0',
-  text: '#39352f',
-  textMuted: '#726a60',
-  textFaint: '#9a9186',
-  border: '#e4dfd8',
-  borderSoft: '#ece8e2',
+  // Series palette: blue/gray alternating by lightness (globals.css block 7).
+  c1: '#2062af', // blue-600
+  c2: '#89b8f2', // blue-300
+  c3: '#5c6472', // gray-700
+  c4: '#002654', // blue-900
+  c5: '#4082d0', // blue-500
+  c6: '#a3a8b0', // gray-500
+  c7: '#333c4c', // gray-800
+  text: '#1c2637', // gray-900
+  textMuted: '#5c6472', // gray-700
+  textFaint: '#848b95', // gray-600
+  border: '#d7dadd', // gray-300
+  borderSoft: '#e8e9eb', // gray-200
   surface: '#ffffff',
-  surface2: '#f6f4f1',
-  success: '#2ea373',
-  warn: '#cf9a3a',
-  danger: '#d5583f',
-  purple: '#8f57c9',
-  accent: '#3f6fe0',
+  surface2: '#f2f3f4', // gray-100
+  success: '#0f7a4e',
+  warn: '#8f6210',
+  danger: '#b42318',
+  slate: '#5c6472',
+  accent: '#2062af',
 };
 
 /**
@@ -138,14 +155,14 @@ export function resolveThemeColors(): Record<TokenName, string> {
 export function buildThemeColors(base: Record<TokenName, string>): ThemeColors {
   return {
     ...base,
-    palette: [base.c1, base.c2, base.c3, base.c4, base.c5],
+    palette: [base.c1, base.c2, base.c3, base.c4, base.c5, base.c6, base.c7],
     alpha: withAlpha,
   };
 }
 
 /**
  * Resolve a semantic color name used in payloads (e.g. gauge thresholds).
- * Accepts a token name (danger|warn|success|accent|c1..c5) or any raw CSS color.
+ * Accepts a token name (danger|warn|success|accent|slate|c1..c7) or any raw CSS color.
  */
 export function resolveSemantic(name: string, theme: ThemeColors): string {
   if (name in theme && typeof (theme as Record<string, unknown>)[name] === 'string') {

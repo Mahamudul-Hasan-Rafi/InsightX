@@ -23,8 +23,8 @@ export default function VizDemoPage() {
     <div
       style={{
         minHeight: '100dvh',
-        background: 'var(--bg, #faf9f7)',
-        color: 'var(--text, #39352f)',
+        background: 'var(--bg)',
+        color: 'var(--text)',
         fontFamily: 'var(--font, system-ui, sans-serif)',
         padding: '24px clamp(12px, 4vw, 40px) 80px',
       }}
@@ -34,11 +34,11 @@ export default function VizDemoPage() {
         <h1 style={{ fontSize: 22, fontWeight: 800, letterSpacing: '-0.02em', margin: 0 }}>
           Visualization Renderer — Demo
         </h1>
-        <p style={{ color: 'var(--text-muted, #726a60)', fontSize: 13, margin: '4px 0 16px' }}>
+        <p style={{ color: 'var(--text-muted)', fontSize: 13, margin: '4px 0 16px' }}>
           All 12 types with example data. Toggle the viewport to check chat-bubble
           responsiveness vs. full width.
         </p>
-        <div style={{ display: 'inline-flex', gap: 6, background: 'var(--surface-2, #f1efec)', padding: 4, borderRadius: 10 }}>
+        <div style={{ display: 'inline-flex', gap: 6, background: 'var(--surface-2)', padding: 4, borderRadius: 10 }}>
           {(['narrow', 'full'] as Mode[]).map((m) => (
             <button
               key={m}
@@ -52,8 +52,8 @@ export default function VizDemoPage() {
                 borderRadius: 7,
                 border: 'none',
                 cursor: 'pointer',
-                background: mode === m ? 'var(--surface, #fff)' : 'transparent',
-                color: mode === m ? 'var(--accent-text, #3a63c8)' : 'var(--text-muted, #726a60)',
+                background: mode === m ? 'var(--surface)' : 'transparent',
+                color: mode === m ? 'var(--accent-text)' : 'var(--text-muted)',
                 boxShadow: mode === m ? 'var(--shadow-sm)' : 'none',
               }}
             >
@@ -72,8 +72,13 @@ export default function VizDemoPage() {
           gap: 20,
           // Narrow: single 360px column (simulates a chat bubble).
           // Full: responsive auto-fill so charts get real width to adapt to.
+          // min(...,100%) on both branches: a fixed 360px "chat bubble" track
+          // and a 420px minmax floor both overflow a phone viewport, which
+          // made the demo page itself scroll sideways.
           gridTemplateColumns:
-            mode === 'narrow' ? '360px' : 'repeat(auto-fill, minmax(420px, 1fr))',
+            mode === 'narrow'
+              ? 'min(360px, 100%)'
+              : 'repeat(auto-fill, minmax(min(420px, 100%), 1fr))',
           justifyContent: mode === 'narrow' ? 'center' : 'start',
           alignItems: 'start',
         }}
@@ -86,7 +91,7 @@ export default function VizDemoPage() {
                 fontWeight: 700,
                 textTransform: 'uppercase',
                 letterSpacing: '0.04em',
-                color: 'var(--text-faint, #9a9186)',
+                color: 'var(--text-faint)',
                 marginBottom: 6,
               }}
             >
@@ -158,7 +163,7 @@ function StateShowcase({ mode }: { mode: Mode }) {
               fontWeight: 700,
               textTransform: 'uppercase',
               letterSpacing: '0.04em',
-              color: 'var(--text-faint, #9a9186)',
+              color: 'var(--text-faint)',
               marginBottom: 6,
             }}
           >

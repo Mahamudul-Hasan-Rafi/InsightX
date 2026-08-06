@@ -804,7 +804,7 @@ function CandidateCard({
         >
           →
         </span>
-        <span style={{ color: "var(--purple)" }}>
+        <span style={{ color: "var(--slate)" }}>
           {item.to_table}.{item.to_column}
         </span>
       </div>
@@ -849,7 +849,7 @@ function CandidateCard({
               {abPill.label}
             </span>
             <span
-              className={"pill " + (baIsSampled ? "pill-blue" : "pill-purple")}
+              className={"pill " + (baIsSampled ? "pill-blue" : "pill-slate")}
               title={baPill.tooltip}
               style={{ cursor: "help" }}
             >

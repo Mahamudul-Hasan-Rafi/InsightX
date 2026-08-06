@@ -65,11 +65,13 @@ export default function DownloadOrSharePopup({
         top: '100%',
         right: 0,
         marginTop: 6,
-        width: 210,
+        // Cap to the viewport so the popup can't push the page sideways when
+        // its anchor sits near the right edge on a narrow screen.
+        width: 'min(210px, calc(100vw - 32px))',
         background: 'var(--surface)',
         border: '1px solid var(--border-soft)',
         borderRadius: 10,
-        boxShadow: '0 12px 32px rgba(0,0,0,0.14)',
+        boxShadow: 'var(--shadow-pop)',
         overflow: 'hidden',
         zIndex: 40,
       }}

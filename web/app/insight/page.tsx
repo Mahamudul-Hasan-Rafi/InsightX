@@ -98,9 +98,13 @@ const ENGINE_LOGO: Record<
   string,
   { slug: string; letter: string; color: string }
 > = {
-  oracle: { slug: "oracle", letter: "O", color: "oklch(0.6 0.17 28)" },
-  postgresql: { slug: "postgres", letter: "P", color: "oklch(0.55 0.13 250)" },
-  mssql: { slug: "sqlserver", letter: "S", color: "oklch(0.58 0.15 18)" },
+  oracle: { slug: "oracle", letter: "O", color: "var(--engine-oracle)" },
+  postgresql: {
+    slug: "postgres",
+    letter: "P",
+    color: "var(--engine-postgresql)",
+  },
+  mssql: { slug: "sqlserver", letter: "S", color: "var(--engine-mssql)" },
 };
 
 interface NLQueryResponse {
@@ -278,10 +282,10 @@ function SourceSelector({ onSelect }: SourceSelectorProps) {
         <div className="es-ic">
           <Icon name="database" size={22} />
         </div>
-        <h3>No active data sources</h3>
+        <h3>No Active Datasources</h3>
         <p>
-          Go to <strong>Data Source</strong> in the sidebar, connect a database,
-          and test it before returning here.
+          Go to <strong>Data Source</strong> in the sidebar, connect a
+          datasource, and test it before returning here.
         </p>
       </div>
     );
@@ -289,14 +293,14 @@ function SourceSelector({ onSelect }: SourceSelectorProps) {
 
   return (
     <div className="chat-empty fade-up">
-      <div className="hi">
-        <div className="spark">
-          <Icon name="sparkle" size={22} />
-        </div>
-        <div>
-          <h2>Pick a data source</h2>
+      {/* The header is centred over the 480px selector column below it, rather
+          than left-aligned against the wider .chat-empty container — otherwise
+          the title block and the cards read as two different columns. */}
+      <div className="hi" style={{ justifyContent: "center" }}>
+        <div style={{ textAlign: "center" }}>
+          <h2>Pick a Datasource</h2>
           <p className="lead" style={{ marginTop: 4 }}>
-            Select which connected database to query.
+            Select which connected datasource to query.
           </p>
         </div>
       </div>
@@ -312,22 +316,12 @@ function SourceSelector({ onSelect }: SourceSelectorProps) {
         }}
       >
         {/* Datasource list */}
-        <div
-          style={{
-            fontSize: 12,
-            fontWeight: 600,
-            color: "var(--text-faint)",
-            textTransform: "uppercase",
-            letterSpacing: "0.06em",
-          }}
-        >
-          Database
-        </div>
+
         {datasources.map((ds) => {
           const logo = ENGINE_LOGO[ds.engine] ?? {
             slug: ds.engine,
             letter: "?",
-            color: "#888",
+            color: "var(--engine-unknown)",
           };
           return (
             <button
@@ -390,7 +384,7 @@ function SourceSelector({ onSelect }: SourceSelectorProps) {
           }
           style={{ marginTop: 8 }}
         >
-          <Icon name="sparkle" size={14} /> Start querying
+          <Icon name="sparkle" size={14} /> Start Exploring
         </button>
       </div>
     </div>

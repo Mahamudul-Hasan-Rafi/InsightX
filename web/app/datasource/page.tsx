@@ -74,19 +74,19 @@ const ENGINE_DISPLAY: Record<
   oracle: {
     slug: 'oracle',
     letter: 'O',
-    color: 'oklch(0.6 0.17 28)',
+    color: 'var(--engine-oracle)',
     label: 'Oracle DB',
   },
   postgresql: {
     slug: 'postgres',
     letter: 'P',
-    color: 'oklch(0.55 0.13 250)',
+    color: 'var(--engine-postgresql)',
     label: 'PostgreSQL',
   },
   mssql: {
     slug: 'sqlserver',
     letter: 'S',
-    color: 'oklch(0.58 0.15 18)',
+    color: 'var(--engine-mssql)',
     label: 'SQL Server',
   },
 };
@@ -777,9 +777,9 @@ function CredentialModal({
                   <div
                     style={{
                       fontSize: 12,
-                      color: 'oklch(0.65 0.15 55)',
-                      background: 'oklch(0.2 0.04 55)',
-                      border: '1px solid oklch(0.35 0.08 55)',
+                      color: 'var(--warn)',
+                      background: 'var(--warn-soft)',
+                      border: '1px solid color-mix(in oklab, var(--warn) 34%, transparent)',
                       borderRadius: 6,
                       padding: '8px 12px',
                     }}
@@ -959,8 +959,11 @@ function TableCard({
   locked?: boolean;
 }) {
   const isView = obj.type === 'VIEW';
-  const iconBg = locked ? 'var(--surface-3)' : isView ? 'oklch(0.92 0.04 280)' : 'oklch(0.91 0.05 240)';
-  const iconColor = locked ? 'var(--text-faint)' : isView ? 'oklch(0.45 0.18 280)' : 'oklch(0.48 0.18 240)';
+  // A VIEW gets the neutral slate tint, a TABLE gets the blue accent — the
+  // blue marks the common case so the eye can skip past it, and both come
+  // from design.css tokens so a re-theme carries them.
+  const iconBg = locked ? 'var(--surface-3)' : isView ? 'var(--slate-soft)' : 'var(--accent-soft-2)';
+  const iconColor = locked ? 'var(--text-faint)' : isView ? 'var(--slate)' : 'var(--accent-text)';
   const clickable = onClick && !locked;
 
   return (
@@ -971,7 +974,7 @@ function TableCard({
         padding: '18px 20px',
         borderRadius: 14,
         border: '1px solid var(--border-soft)',
-        backgroundColor: 'var(--surface-1, var(--surface-2))',
+        backgroundColor: 'var(--surface)',
         display: 'flex',
         alignItems: 'center',
         gap: 16,
@@ -1042,8 +1045,8 @@ function TableCard({
           style={{
             fontSize: 10.5,
             flexShrink: 0,
-            background: 'oklch(0.88 0.06 280)',
-            color: 'oklch(0.42 0.18 280)',
+            background: 'var(--slate-soft)',
+            color: 'var(--slate)',
             border: 'none',
           }}
         >
@@ -1069,7 +1072,7 @@ function TableBrowserView({
 }) {
   const meta =
     ENGINE_DISPLAY[source.engine] ??
-    { slug: 'oracle', letter: '?', color: '#888', label: source.engine };
+    { slug: 'oracle', letter: '?', color: 'var(--engine-unknown)', label: source.engine };
   const schema = source.default_schema;
 
   const { user } = useAuth();
@@ -1402,15 +1405,12 @@ function TableBrowserView({
               )}
             </div>
 
-            {/* Card grid */}
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(2, 1fr)',
-                gap: '14px',
-                marginBottom: 24,
-              }}
-            >
+            {/* Card grid — .tables-grid (design.css) rather than an inline
+                `repeat(2, 1fr)`. The inline version was fixed at two columns
+                at every width, so on a phone each table card was ~150px wide
+                and its monospace table name overflowed; it also ignored the
+                responsive rule that already existed for this exact grid. */}
+            <div className="tables-grid" style={{ marginBottom: 24 }}>
               {pageObjects.map((obj) => (
                 <TableCard
                   key={`${obj.type}-${obj.name}`}
@@ -1567,6 +1567,10 @@ function TableAnnotationView({
   const [savedOk, setSavedOk] = useState(false);
   const [addingRel, setAddingRel] = useState(false);
   const [relSaving, setRelSaving] = useState(false);
+  // The relationship awaiting delete confirmation.
+  const [pendingDeleteRel, setPendingDeleteRel] = useState<Relationship | null>(
+    null,
+  );
   const [newRel, setNewRel] = useState<RelationshipCreatePayload>({
     from_table: table.name,
     from_column: '',
@@ -1751,7 +1755,8 @@ function TableAnnotationView({
     }
   }
 
-  async function handleDeleteRelationship(id: string) {
+  async function doDeleteRelationship(id: string) {
+    setPendingDeleteRel(null);
     try {
       await triggerDeleteRelationship(id);
       mutateRelationships(
@@ -1910,17 +1915,22 @@ function TableAnnotationView({
           )}
           {!metaLoading && !metaError && columnMeta.length > 0 && (
             <div className={generating ? 'ai-border-wrapper' : ''}>
-              <div className="card" style={{ overflow: 'hidden' }}>
-                <table className="annot-table">
+              {/* .table-scroll, not overflow:hidden. Six columns (three of
+                  them fixed-width) have a real minimum readable width, so
+                  below ~900px the table must SCROLL inside the card. With
+                  overflow:hidden the Sensitivity/Status columns were simply
+                  clipped away with no way to reach them. */}
+              <div className="card table-scroll">
+                <table className="annot-table" style={{ minWidth: 720 }}>
                   <thead>
                     <tr>
-                      <th style={{ width: '22%' }}>Column</th>
-                      <th style={{ width: '14%' }}>Type</th>
-                      <th>Annotation</th>
+                      <th style={{ width: '22%', minWidth: 140 }}>Column</th>
+                      <th style={{ width: '14%', minWidth: 90 }}>Type</th>
+                      <th style={{ minWidth: 220 }}>Annotation</th>
                       <th style={{ width: 64, textAlign: 'center' }} title="Personally identifiable information">
                         PII
                       </th>
-                      <th style={{ width: 150 }}>Sensitivity</th>
+                      <th style={{ width: 150, minWidth: 130 }}>Sensitivity</th>
                       <th style={{ width: 80, textAlign: 'center' }}>Status</th>
                     </tr>
                   </thead>
@@ -2083,7 +2093,7 @@ function TableAnnotationView({
                 <button
                   className="icon-btn"
                   title="Delete relationship"
-                  onClick={() => handleDeleteRelationship(r.id)}
+                  onClick={() => setPendingDeleteRel(r)}
                   style={{ color: 'var(--text-faint)', padding: '3px 6px', borderRadius: 5, border: '1px solid transparent', background: 'none', cursor: 'pointer' }}
                   onMouseEnter={(e) => { const b = e.currentTarget as HTMLButtonElement; b.style.color = 'var(--danger)'; b.style.borderColor = 'var(--danger)'; }}
                   onMouseLeave={(e) => { const b = e.currentTarget as HTMLButtonElement; b.style.color = 'var(--text-faint)'; b.style.borderColor = 'transparent'; }}
@@ -2099,7 +2109,10 @@ function TableAnnotationView({
               <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-faint)', marginBottom: 12, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                 New relationship
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: 10, alignItems: 'end', marginBottom: 12 }}>
+              {/* .rel-form-grid is `1fr auto 1fr` on wide screens and stacks
+                  to a single column below 700px — four inputs across three
+                  columns left each field ~70px wide on a phone. */}
+              <div className="rel-form-grid" style={{ marginBottom: 12 }}>
                 <div className="field" style={{ margin: 0 }}>
                   <label style={{ fontSize: 11.5 }}>From table · column</label>
                   <div className="row" style={{ gap: 6 }}>
@@ -2119,7 +2132,7 @@ function TableAnnotationView({
                     />
                   </div>
                 </div>
-                <div style={{ color: 'var(--text-faint)', fontSize: 18, paddingBottom: 6 }}>→</div>
+                <div className="rel-form-arrow" style={{ color: 'var(--text-faint)', fontSize: 18, paddingBottom: 6 }}>→</div>
                 <div className="field" style={{ margin: 0 }}>
                   <label style={{ fontSize: 11.5 }}>To table · column</label>
                   <div className="row" style={{ gap: 6 }}>
@@ -2170,6 +2183,29 @@ function TableAnnotationView({
           )}
         </div>
       )}
+
+      {/* Only MANUAL relationships get a delete button (auto-discovered FKs
+          render an "auto" pill instead), so what this removes is someone's
+          hand-entered join — and the NL-to-SQL pipeline's join paths degrade
+          silently once it's gone. Worth one click of friction. */}
+      {pendingDeleteRel && (
+        <ConfirmModal
+          title="Delete relationship"
+          message={
+            <>
+              <strong>
+                {pendingDeleteRel.from_table}.{pendingDeleteRel.from_column} →{' '}
+                {pendingDeleteRel.to_table}.{pendingDeleteRel.to_column}
+              </strong>{' '}
+              will be removed. Queries that relied on this join path may stop
+              resolving correctly until it is re-added.
+            </>
+          }
+          confirmLabel="Delete"
+          onConfirm={() => doDeleteRelationship(pendingDeleteRel.id)}
+          onCancel={() => setPendingDeleteRel(null)}
+        />
+      )}
     </div>
   );
 }
@@ -2182,6 +2218,7 @@ export default function DataSourcePage() {
     useState<DatasourceRecord | null>(null);
   const [selectedTable, setSelectedTable] = useState<SchemaObject | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  // The connection awaiting delete confirmation.
   const [confirmDelete, setConfirmDelete] = useState<DatasourceRecord | null>(null);
   const [deactivatingId, setDeactivatingId] = useState<string | null>(null);
   const [retestingId, setRetestingId] = useState<string | null>(null);
@@ -2243,7 +2280,10 @@ export default function DataSourcePage() {
         { revalidate: false },
       );
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to deactivate connection');
+      // toast, not alert() — the only native browser dialog left in the app
+      // after the ConfirmModal migration, and every other error path in this
+      // file already reports through the toast layer.
+      toast.error(err instanceof Error ? err.message : 'Failed to deactivate connection');
     } finally {
       setDeactivatingId(null);
     }
@@ -2410,7 +2450,7 @@ export default function DataSourcePage() {
               {
                 slug: 'oracle',
                 letter: '?',
-                color: '#888',
+                color: 'var(--engine-unknown)',
                 label: source.engine,
               };
             const isActive = source.is_active !== false;
@@ -2556,16 +2596,12 @@ export default function DataSourcePage() {
           title="Remove connection"
           message={
             <>
-              Remove{' '}
-              <strong style={{ color: 'var(--text)' }}>
-                {confirmDelete.name}
-              </strong>
-              ? This will permanently delete the connection and its encrypted
-              credentials. This cannot be undone.
+              <strong>{confirmDelete.name}</strong> will be permanently
+              deleted, along with its encrypted credentials and every
+              annotation recorded against it. This cannot be undone.
             </>
           }
           confirmLabel="Remove"
-          variant="danger"
           onConfirm={() => doDelete(confirmDelete)}
           onCancel={() => setConfirmDelete(null)}
         />

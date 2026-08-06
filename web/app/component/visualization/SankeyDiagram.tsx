@@ -95,8 +95,8 @@ export default function SankeyDiagram({
             legend: { display: false },
             tooltip: {
               backgroundColor: theme.text,
-              titleColor: '#fff',
-              bodyColor: '#fff',
+              titleColor: theme.surface,
+              bodyColor: theme.surface,
               padding: 10,
               cornerRadius: 8,
               callbacks: {

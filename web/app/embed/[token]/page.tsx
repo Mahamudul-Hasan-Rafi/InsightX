@@ -72,8 +72,10 @@ export default function EmbeddedInsightPage({
         display: "flex",
         flexDirection: "column",
         // Fills whatever the host iframe gives it, at any size — the "renders
-        // at any container size" half of the AC.
-        minHeight: "100vh",
+        // at any container size" half of the AC. dvh rather than vh so a host
+        // page opening the embed directly on a phone doesn't overflow by the
+        // height of the browser toolbar.
+        minHeight: "100dvh",
         padding: 8,
         boxSizing: "border-box",
         gap: 6,

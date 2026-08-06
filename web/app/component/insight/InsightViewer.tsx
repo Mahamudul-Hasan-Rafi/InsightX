@@ -22,6 +22,7 @@ import useSWR from 'swr';
 import useSWRMutation from 'swr/mutation';
 
 import Icon from '@/app/component/common/Icon';
+import ConfirmModal from '@/app/component/modal/ConfirmModal';
 import { del, get, patch } from '@/lib/utils/fetch.utils';
 import { toast } from '@/lib/utils/toast.utils';
 import { deleteInsight, getInsight, patchInsight } from '@/config/url.config';
@@ -57,6 +58,7 @@ export default function InsightViewer({ insightId, onClose, onDeleted }: Insight
 
   const [tab, setTab] = useState<Tab>('report');
   const [showShare, setShowShare] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   // Inline rename
   const [editingTitle, setEditingTitle] = useState(false);
@@ -88,9 +90,9 @@ export default function InsightViewer({ insightId, onClose, onDeleted }: Insight
     (_key, { arg }) => patch<InsightDetail, InsightRenamePayload>(patchInsight(arg.id), arg.payload),
   );
 
-  async function handleDelete() {
+  async function doDelete() {
     if (!insight) return;
-    if (!window.confirm(`Delete "${insight.title}"? Every version's PDF is removed. This cannot be undone.`)) return;
+    setConfirmDelete(false);
     try {
       await triggerDelete();
       toast.success('Report deleted.');
@@ -202,7 +204,7 @@ export default function InsightViewer({ insightId, onClose, onDeleted }: Insight
           <button className="btn btn-subtle btn-sm" onClick={handleDownload}>
             <Icon name="download" size={13} /> Download PDF
           </button>
-          <button className="btn btn-subtle btn-sm" onClick={handleDelete} disabled={deleting}>
+          <button className="btn btn-subtle btn-sm" onClick={() => setConfirmDelete(true)} disabled={deleting}>
             <Icon name="trash" size={13} /> Delete
           </button>
         </div>
@@ -221,7 +223,7 @@ export default function InsightViewer({ insightId, onClose, onDeleted }: Insight
               background: 'transparent',
               border: 'none',
               borderBottom:
-                tab === t ? '2px solid var(--accent, #2563eb)' : '2px solid transparent',
+                tab === t ? '2px solid var(--accent)' : '2px solid transparent',
               padding: '9px 12px',
               fontSize: 13,
               fontWeight: tab === t ? 700 : 500,
@@ -268,6 +270,21 @@ export default function InsightViewer({ insightId, onClose, onDeleted }: Insight
           insightId={insight.id}
           insightTitle={insight.title}
           onClose={() => setShowShare(false)}
+        />
+      )}
+
+      {confirmDelete && (
+        <ConfirmModal
+          title="Delete report"
+          message={
+            <>
+              <strong>{insight.title}</strong> will be deleted, along with every
+              version&apos;s PDF. This cannot be undone.
+            </>
+          }
+          confirmLabel="Delete report"
+          onConfirm={doDelete}
+          onCancel={() => setConfirmDelete(false)}
         />
       )}
     </div>

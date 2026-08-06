@@ -39,7 +39,7 @@ export default function PoweredByBadge({ style, compact = false }: PoweredByBadg
           width: compact ? 5 : 6,
           height: compact ? 5 : 6,
           borderRadius: "50%",
-          background: "var(--accent, #2563eb)",
+          background: "var(--accent)",
           display: "inline-block",
         }}
       />

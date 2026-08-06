@@ -56,17 +56,17 @@ interface VersionDiffProps {
 
 const PART_STYLES: Record<WordDiffType, React.CSSProperties> = {
   add: {
-    background: "rgba(5, 150, 105, 0.16)",
+    background: "color-mix(in oklab, var(--success) 16%, transparent)",
     color: "var(--text)",
     textDecoration: "underline",
-    textDecorationColor: "rgba(5, 150, 105, 0.6)",
+    textDecorationColor: "color-mix(in oklab, var(--success) 60%, transparent)",
     borderRadius: 2,
   },
   del: {
-    background: "rgba(220, 38, 38, 0.13)",
+    background: "color-mix(in oklab, var(--danger) 13%, transparent)",
     color: "var(--text-muted)",
     textDecoration: "line-through",
-    textDecorationColor: "rgba(220, 38, 38, 0.6)",
+    textDecorationColor: "color-mix(in oklab, var(--danger) 60%, transparent)",
     borderRadius: 2,
   },
   ctx: {},
@@ -207,7 +207,7 @@ export default function VersionDiff({ older, newer, onBack }: VersionDiffProps) 
             <span style={{ color: "var(--text-faint)" }}> → </span>
             <strong>{newer.turn_count}</strong> turn{newer.turn_count === 1 ? "" : "s"}
             {turnDelta !== 0 && (
-              <span style={{ color: turnDelta > 0 ? "#059669" : "#dc2626", marginLeft: 6 }}>
+              <span style={{ color: turnDelta > 0 ? "var(--success)" : "var(--danger)", marginLeft: 6 }}>
                 ({turnDelta > 0 ? "+" : ""}{turnDelta})
               </span>
             )}
@@ -217,16 +217,16 @@ export default function VersionDiff({ older, newer, onBack }: VersionDiffProps) 
             <strong>{formatBytes(older.pdf_size_bytes)}</strong>
             <span style={{ color: "var(--text-faint)" }}> → </span>
             <strong>{formatBytes(newer.pdf_size_bytes)}</strong>
-            <span style={{ color: sizeDelta === 0 ? "var(--text-faint)" : sizeDelta > 0 ? "#059669" : "#dc2626", marginLeft: 6 }}>
+            <span style={{ color: sizeDelta === 0 ? "var(--text-faint)" : sizeDelta > 0 ? "var(--success)" : "var(--danger)", marginLeft: 6 }}>
               ({formatByteDelta(sizeDelta)})
             </span>
           </li>
           {titleChanged && (
             <li>
               <span style={{ color: "var(--text-faint)" }}>Title: </span>
-              <span style={{ color: "#dc2626" }}>{older.title}</span>
+              <span style={{ color: "var(--danger)" }}>{older.title}</span>
               <span style={{ color: "var(--text-faint)" }}> → </span>
-              <span style={{ color: "#059669" }}>{newer.title}</span>
+              <span style={{ color: "var(--success)" }}>{newer.title}</span>
             </li>
           )}
         </ul>

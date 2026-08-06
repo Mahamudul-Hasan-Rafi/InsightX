@@ -30,6 +30,7 @@ import useSWR from "swr";
 import useSWRMutation from "swr/mutation";
 
 import Icon from "@/app/component/common/Icon";
+import ConfirmModal from "@/app/component/modal/ConfirmModal";
 import {
   getInsightVersions,
   postInsightVersionRestore,
@@ -96,6 +97,9 @@ export default function VersionTimeline({
   onRestored,
 }: VersionTimelineProps) {
   const [page, setPage] = useState(0);
+  // The version awaiting restore confirmation.
+  const [pendingRestore, setPendingRestore] =
+    useState<InsightVersionSummary | null>(null);
   // Full version OBJECTS, captured at selection time — not just version
   // numbers looked up against `versions` (the current SWR page only). A
   // number-plus-lookup design silently drops a selection the moment the
@@ -149,14 +153,8 @@ export default function VersionTimeline({
     });
   }
 
-  async function handleRestore(version: InsightVersionSummary) {
-    const ok = window.confirm(
-      `Restore this report to version ${version.version_number}?\n\n` +
-        `Nothing is lost — the current state is kept as a new version, so you ` +
-        `can undo this straight afterwards.`,
-    );
-    if (!ok) return;
-
+  async function doRestore(version: InsightVersionSummary) {
+    setPendingRestore(null);
     try {
       await triggerRestore(version.version_number);
       toast.success(`Restored to version ${version.version_number}.`);
@@ -274,7 +272,7 @@ export default function VersionTimeline({
                   width: 30,
                   height: 30,
                   borderRadius: "50%",
-                  background: "var(--surface-2, rgba(127,127,127,0.14))",
+                  background: "var(--surface-2)",
                   display: "grid",
                   placeItems: "center",
                   fontSize: 11,
@@ -338,7 +336,7 @@ export default function VersionTimeline({
                   <button
                     className="btn btn-subtle btn-sm"
                     disabled={restoring}
-                    onClick={() => handleRestore(version)}
+                    onClick={() => setPendingRestore(version)}
                   >
                     <Icon name="history" size={13} /> Restore
                   </button>
@@ -377,6 +375,20 @@ export default function VersionTimeline({
             Next <Icon name="chevronR" size={13} />
           </button>
         </div>
+      )}
+
+      {/* `primary`, not `danger` — restore is append-only: it publishes
+          v{n+1} pointing at the old PDF and leaves every existing version
+          intact, so this is a "proceed?", not a "you can't take this back". */}
+      {pendingRestore && (
+        <ConfirmModal
+          title={`Restore version ${pendingRestore.version_number}`}
+          message="This becomes the report's new current version. Nothing is lost — the state you have now is kept as its own version, so you can undo this straight afterwards."
+          confirmLabel="Restore"
+          variant="primary"
+          onConfirm={() => doRestore(pendingRestore)}
+          onCancel={() => setPendingRestore(null)}
+        />
       )}
     </div>
   );

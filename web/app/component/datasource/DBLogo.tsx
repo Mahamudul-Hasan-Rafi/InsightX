@@ -7,6 +7,12 @@ const LOGOS: Record<string, string> = {
   postgres:   'https://cdn.jsdelivr.net/gh/devicons/devicon/icons/postgresql/postgresql-original.svg',
   postgresql: 'https://cdn.jsdelivr.net/gh/devicons/devicon/icons/postgresql/postgresql-original.svg',
   sqlserver:  'https://cdn.jsdelivr.net/gh/devicons/devicon/icons/microsoftsqlserver/microsoftsqlserver-plain.svg',
+  // Warehouse engines ship from web/public/logos/ rather than the CDN. They
+  // sit on the roadmap section of the Data Source page, which is the first
+  // thing a new user reads — a CDN hiccup degrading it to grey letter tiles
+  // would read as a broken page, not a slow image.
+  doris:      '/logos/doris.svg',
+  clickhouse: '/logos/clickhouse.svg',
 };
 
 interface DBLogoProps {

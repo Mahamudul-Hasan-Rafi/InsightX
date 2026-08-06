@@ -8,7 +8,7 @@ import DBLogo from '@/app/component/datasource/DBLogo';
 import SchemaDiscoveryTab from '@/app/component/datasource/SchemaDiscoveryTab';
 import { useAuth } from '@/app/component/auth/AuthProvider';
 import { getAllowedNames, hasRole, isNameAllowed } from '@/lib/utils/roles.utils';
-import { DB_TYPES } from '@/lib/dummy-data';
+import { DB_TYPES, WAREHOUSE_TYPES } from '@/lib/dummy-data';
 import type { DbType } from '@/lib/types';
 import {
   getDatasources,
@@ -2383,30 +2383,89 @@ export default function DataSourcePage() {
       >
         Add a connection
       </h3>
-      <div className="conn-cards">
-        {DB_TYPES.map((db) => (
-          <div
-            className="card conn-card"
-            key={db.id}
-            onClick={() => setCredDb(db)}
-          >
-            <div className="between" style={{ alignItems: 'flex-start' }}>
-              <DBLogo
-                slug={db.id}
-                size={46}
-                radius={12}
-                letter={db.letter}
-                color={db.color}
-              />
-              <span className="pill">{db.tag}</span>
+
+      {/* ── Relational databases — the engines that actually connect today ── */}
+      <div className="conn-group">
+        <div className="conn-group-head">
+          <h4>
+            <span className="conn-group-rule" aria-hidden="true" />
+            Relational databases
+            <span className="pill">Available</span>
+          </h4>
+          <p>Transactional systems. Pick one to enter credentials.</p>
+        </div>
+        <div className="conn-cards">
+          {DB_TYPES.map((db) => (
+            <div
+              className="card conn-card"
+              key={db.id}
+              onClick={() => setCredDb(db)}
+            >
+              <div className="between" style={{ alignItems: 'flex-start' }}>
+                <DBLogo
+                  slug={db.id}
+                  size={46}
+                  radius={12}
+                  letter={db.letter}
+                  color={db.color}
+                />
+                <span className="pill">{db.tag}</span>
+              </div>
+              <h3>{db.name}</h3>
+              <p className="blurb">{db.blurb}</p>
+              <div className="conn-cta">
+                Enter credentials <Icon name="chevronR" />
+              </div>
             </div>
-            <h3>{db.name}</h3>
-            <p className="blurb">{db.blurb}</p>
-            <div className="conn-cta">
-              Enter credentials <Icon name="chevronR" />
+          ))}
+        </div>
+      </div>
+
+      {/* ── Data warehouse — ROADMAP ONLY ──
+          Presentation-only cards, rendered from WAREHOUSE_TYPES. There is no
+          EngineType, no entry in config/engines.ts and no backend driver for
+          either engine, so these deliberately have no onClick and never open
+          the credential modal. Everything here is one `aria-disabled` card:
+          if a connector ships, move its entry into DB_TYPES and it picks up
+          the interactive treatment automatically. */}
+      <div className="conn-group">
+        <div className="conn-group-head">
+          <h4>
+            <span className="conn-group-rule" aria-hidden="true" />
+            Data warehouse
+            <span className="pill pill-slate">Coming soon</span>
+          </h4>
+          <p>
+            Column-store engines for analytical workloads. On the roadmap — not
+            connectable yet.
+          </p>
+        </div>
+        <div className="conn-cards">
+          {WAREHOUSE_TYPES.map((db) => (
+            <div
+              className="card conn-card conn-card-soon"
+              key={db.id}
+              aria-disabled="true"
+            >
+              <div className="between" style={{ alignItems: 'flex-start' }}>
+                <DBLogo
+                  slug={db.id}
+                  size={46}
+                  radius={12}
+                  letter={db.letter}
+                  color={db.color}
+                />
+                <span className="pill">{db.tag}</span>
+              </div>
+              <h3>{db.name}</h3>
+              <p className="blurb">{db.blurb}</p>
+              <div className="conn-cta conn-cta-soon">
+                <Icon name="clock" size={14} />
+                Connector in development
+              </div>
             </div>
-          </div>
-        ))}
+          ))}
+        </div>
       </div>
 
       <div className="between" style={{ margin: '34px 0 13px' }}>

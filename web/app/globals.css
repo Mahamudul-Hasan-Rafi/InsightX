@@ -249,6 +249,10 @@
   --engine-oracle: #c74634;
   --engine-postgresql: #336791;
   --engine-mssql: #a4373a;
+  /* Warehouse engines — the roadmap cards on the Data Source page. Same
+     rule: vendor identity, so the brand hex, not a theme colour. */
+  --engine-doris: #0dbe85;
+  --engine-clickhouse: #ffcc00;
   --engine-unknown: var(--gray-500);
 
   /* ───────────────────────────────────────────────────────────────────────

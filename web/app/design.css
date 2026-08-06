@@ -616,6 +616,61 @@
   background-repeat: no-repeat; background-position: right 11px center; padding-right: 32px; cursor: pointer;
 }
 
+/* ── Searchable select (combobox) ──
+   Backs component/common/SearchableSelect.tsx. A native <select> can't host a
+   filter box, so the pattern this replaces was a loose search <input> sitting
+   ABOVE a <select> — two disconnected controls editing one value. Here the
+   trigger matches .select exactly (same height, border, chevron) and the
+   search lives INSIDE the popover it opens, so it reads as a single field. */
+.ss { position: relative; }
+.ss-trigger {
+  width: 100%; display: flex; align-items: center; gap: 8px; text-align: left;
+  font-family: inherit; font-size: 13.5px; color: var(--text);
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-sm);
+  padding: 9px 12px; cursor: pointer; transition: border-color .15s, box-shadow .15s;
+}
+.ss-trigger:hover:not(:disabled) { border-color: var(--border-strong); }
+.ss-trigger:focus-visible, .ss-trigger.open {
+  outline: none; border-color: var(--border-accent); box-shadow: 0 0 0 3px var(--accent-ring);
+}
+.ss-trigger:disabled { cursor: default; background: var(--surface-2); color: var(--text-muted); }
+/* The value ellipsizes rather than pushing the chevron off the edge —
+   OpenRouter model ids run long ("anthropic/claude-sonnet-4.5-20250929"). */
+.ss-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-value.placeholder { color: var(--text-faint); }
+.ss-chev { flex-shrink: 0; color: var(--text-faint); transition: transform .15s; }
+.ss-trigger.open .ss-chev { transform: rotate(180deg); }
+
+.ss-pop {
+  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 60;
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--surface); border: 1px solid var(--border-soft);
+  border-radius: var(--r-md); box-shadow: var(--shadow-pop);
+}
+/* Flipped above the trigger when there's no room below — e.g. the last task
+   card in a scrolled modal body. */
+.ss-pop.up { top: auto; bottom: calc(100% + 4px); }
+.ss-search { padding: 8px; border-bottom: 1px solid var(--border-soft); display: flex; align-items: center; gap: 7px; }
+.ss-search input {
+  flex: 1; min-width: 0; font-family: inherit; font-size: 13px; color: var(--text);
+  background: transparent; border: none; outline: none; padding: 2px 0;
+}
+.ss-search input::placeholder { color: var(--text-faint); }
+.ss-list { overflow-y: auto; max-height: 240px; padding: 4px; }
+.ss-opt {
+  width: 100%; display: flex; align-items: center; gap: 8px; text-align: left;
+  font-family: inherit; font-size: 13px; color: var(--text); background: transparent;
+  border: none; border-radius: calc(var(--r-sm) - 2px); padding: 7px 9px; cursor: pointer;
+}
+/* Hover and the keyboard cursor share ONE highlight so the mouse and the
+   arrow keys can never light up two rows at once. */
+.ss-opt.active { background: var(--surface-2); }
+.ss-opt.selected { color: var(--accent-text); font-weight: 600; }
+.ss-opt:disabled { cursor: default; color: var(--text-faint); }
+.ss-opt-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-opt-hint { flex-shrink: 0; font-size: 11.5px; font-weight: 500; color: var(--text-faint); }
+.ss-empty { padding: 14px 12px; font-size: 12.5px; color: var(--text-faint); text-align: center; }
+
 /* ── Tables ── */
 /* Wrap ANY wide table in .table-scroll. A data table has a genuine minimum
    readable width — squeezing 6 columns into 360px is worse than scrolling —
@@ -1060,11 +1115,54 @@
 .conn-card:hover { border-color: var(--border-strong); box-shadow: var(--shadow-md); transform: translateY(-2px); }
 .db-tile { background: var(--surface); border: 1px solid var(--border); display: grid; place-items: center; overflow: hidden; flex-shrink: 0; }
 .db-tile img { width: 70%; height: 70%; object-fit: contain; display: block; }
+/* ClickHouse's mark is drawn ON its yellow plate (that IS the logo — the bars
+   alone are near-invisible on a light surface and gone on a dark one). Inset
+   at 70% it reads as a small yellow square floating in a white tile, so this
+   one asset fills its tile instead. */
+.db-tile img[src$="clickhouse.svg"] { width: 100%; height: 100%; }
 .conn-card h3   { margin: 14px 0 3px; font-size: 15.5px; font-weight: 700; }
 .conn-card .blurb { font-size: 12.5px; color: var(--text-muted); line-height: 1.45; min-height: 36px; }
 .conn-cta { margin-top: 14px; display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 700; color: var(--accent-text); }
 .conn-cta svg { width: 14px; height: 14px; transition: transform .15s; }
 .conn-card:hover .conn-cta svg { transform: translateX(3px); }
+
+/* ── Engine groups (RDBMS vs data warehouse) ──
+   The Data Source page splits "Add a connection" into one group per engine
+   family. The heading carries the family's status, so a roadmap group says
+   "coming soon" once instead of repeating it on every card.
+
+   Each group is a recessed panel with its own hairline. Spacing alone was not
+   enough separation: the card grids are identical in size and rhythm, so two
+   families 26px apart read as one six-card wall. The panel gives each family
+   a visible edge without turning the cards into cards-inside-cards. */
+.conn-group {
+  border: 1px solid var(--border-soft); border-radius: var(--r-md);
+  background: var(--surface-2); padding: 16px clamp(14px, 2vw, 18px) 18px;
+}
+.conn-group + .conn-group { margin-top: 18px; }
+.conn-group .conn-card { background: var(--surface); }
+.conn-group-head { margin: 0 0 14px; }
+.conn-group-head h4 {
+  margin: 0; font-size: 11px; font-weight: 700; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--text-muted);
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+/* Short accent tick before the family name — the one place blue is spent
+   here, marking "this is a section start" the way the active nav rail does. */
+.conn-group-rule { width: 3px; height: 13px; border-radius: 2px; background: var(--accent); flex-shrink: 0; }
+.conn-group-head .pill { text-transform: none; letter-spacing: 0; font-weight: 600; }
+.conn-group-head p { margin: 6px 0 0; font-size: 12.5px; color: var(--text-muted); max-width: 68ch; line-height: 1.5; }
+
+/* Roadmap card: same anatomy as a live engine card so the family reads as
+   one system, but visibly not actionable — dashed edge, recessed surface,
+   no pointer, no hover lift. The logo keeps its brand colour: greying it out
+   would say "broken", and the card already says "not yet". */
+/* Transparent, not surface-2 — the panel behind it already IS surface-2, so
+   the card recedes into its group instead of stacking another grey on grey. */
+.conn-group .conn-card-soon { cursor: default; border-style: dashed; background: transparent; }
+.conn-card-soon:hover { border-color: var(--border); box-shadow: none; transform: none; }
+.conn-cta-soon { color: var(--text-faint); font-weight: 600; }
+.conn-card-soon:hover .conn-cta svg { transform: none; }
 
 .connected-row { display: flex; align-items: center; gap: 14px; padding: 14px var(--card-pad); border-bottom: 1px solid var(--border-soft); cursor: pointer; transition: background .12s; flex-wrap: wrap; }
 .connected-row:last-child { border-bottom: none; }

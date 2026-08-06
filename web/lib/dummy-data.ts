@@ -81,6 +81,9 @@ export const SUGGESTIONS: Suggestion[] = [
   { icon: 'coins', text: 'Break down card spend by merchant category' },
 ];
 
+// Relational engines InsightX can connect to TODAY. Each id maps to a real
+// EngineType via TO_ENGINE in app/datasource/page.tsx and to a driver in
+// api/app/modules/datasources/drivers/.
 export const DB_TYPES: DbType[] = [
   { id: 'oracle',    name: 'Oracle DB',    tag: 'Enterprise',   port: '1521',
     blurb: 'Connect to Oracle 12c–21c core banking instances.',
@@ -91,6 +94,27 @@ export const DB_TYPES: DbType[] = [
   { id: 'sqlserver', name: 'SQL Server',   tag: 'Microsoft',    port: '1433',
     blurb: 'Connect to Microsoft SQL Server 2016+ databases.',
     color: 'var(--engine-mssql)',      letter: 'S' },
+];
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Roadmap only — analytical (MPP column-store) engines. These render as
+// non-interactive cards in their own "Data warehouse" section on the Data
+// Source page, so the product's direction is visible without implying the
+// connector exists.
+//
+// NOTHING is wired behind them: no EngineType value, no entry in
+// config/engines.ts, no backend driver, no route. They are deliberately kept
+// in a SEPARATE constant from DB_TYPES rather than carried as a flag on it —
+// that way no map over DB_TYPES can ever accidentally offer a credential form
+// for an engine the backend cannot open a connection to.
+// ─────────────────────────────────────────────────────────────────────────────
+export const WAREHOUSE_TYPES: DbType[] = [
+  { id: 'doris',      name: 'Apache Doris', tag: 'MPP analytics', port: '9030',
+    blurb: 'Real-time MPP warehouse for sub-second analytics over billions of rows.',
+    color: 'var(--engine-doris)',      letter: 'D' },
+  { id: 'clickhouse', name: 'ClickHouse',   tag: 'Column store',  port: '8123',
+    blurb: 'Column-oriented OLAP engine built for high-volume event and log analytics.',
+    color: 'var(--engine-clickhouse)', letter: 'C' },
 ];
 
 export const CONNECTED: ConnectedSource[] = [

@@ -6,6 +6,8 @@ import useSWRMutation from "swr/mutation";
 import { Bar } from "react-chartjs-2";
 import type { ChartOptions, TooltipItem } from "chart.js";
 import Icon from "@/app/component/common/Icon";
+import SearchableSelect from "@/app/component/common/SearchableSelect";
+import type { SearchableSelectOption } from "@/app/component/common/SearchableSelect";
 import ConfirmModal from "@/app/component/modal/ConfirmModal";
 import { NOTIFICATIONS } from "@/lib/dummy-data";
 import { useAuth } from "@/app/component/auth/AuthProvider";
@@ -136,18 +138,6 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   // "Verify key" pill state — { ok: true|false, message } after each probe.
   const [verifyResult, setVerifyResult] =
     useState<TestOpenRouterKeyResponse | null>(null);
-
-  // Per-task model search — filters the options rendered inside each
-  // task's <select>. Keyed by ModelPurpose. Empty string = "show all".
-  // OpenRouter's catalog is easily 200+ models; a plain <select> is
-  // unusable at that size, so a filter input above each dropdown lets
-  // a reviewer narrow quickly (e.g. type "claude" or "70b").
-  const [modelSearch, setModelSearch] = useState<Record<ModelPurpose, string>>({
-    sql: "",
-    narrative: "",
-    annotation: "",
-    embed: "",
-  });
 
   // "Change key" affordance — when a key is already saved and the admin
   // hasn't typed anything yet, we display the field as a read-only
@@ -315,41 +305,46 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     }
   }
 
-  // Dropdown options for a given task: intersect installed local models
-  // (Ollama /api/tags) with the embed allow-list for the embed task.
-  // The full catalog is separately kept for the "no matches" empty-state
-  // rendering below — a task with 200 available models but a filter
-  // typed to something with zero matches should say "no match", not
-  // fall back silently to showing everything.
-  function fullOptionsForTask(purpose: ModelPurpose): string[] {
+  // Dropdown options for a given task: the OpenRouter catalog when the task
+  // is routed to cloud, otherwise the installed local models — narrowed to
+  // the 1024-dim allow-list for the embed task.
+  //
+  // Filtering is NOT done here any more. SearchableSelect owns its own query
+  // state and matches on label / value / keywords, so this function just
+  // hands it the full option list. (`keywords` carries the OpenRouter
+  // human-readable name — "Claude Sonnet 4.5" isn't a substring of every
+  // model id, so without it a search for "sonnet" would miss real matches.)
+  function optionsForTask(purpose: ModelPurpose): SearchableSelectOption[] {
     const provider = providerForTask(purpose);
+    let opts: SearchableSelectOption[];
+
     if (provider === "openrouter") {
-      return cloudModels?.models.map((m) => m.id) ?? [];
-    }
-    if (purpose === "embed") {
-      return localModels?.embed_candidates.map((m) => m.name) ?? [];
-    }
-    return localModels?.all_models.map((m) => m.name) ?? [];
-  }
-
-  function optionsForTask(purpose: ModelPurpose): string[] {
-    const all = fullOptionsForTask(purpose);
-    const query = modelSearch[purpose].trim().toLowerCase();
-    if (!query) return all;
-
-    if (providerForTask(purpose) === "openrouter") {
-      return (
-        cloudModels?.models
-          .filter(
-            (model) =>
-              model.id.toLowerCase().includes(query) ||
-              model.name.toLowerCase().includes(query),
-          )
-          .map((model) => model.id) ?? []
-      );
+      opts = (cloudModels?.models ?? []).map((m) => ({
+        value: m.id,
+        label: m.id,
+        keywords: m.name,
+      }));
+    } else if (purpose === "embed") {
+      opts = (localModels?.embed_candidates ?? []).map((m) => ({
+        value: m.name,
+        label: m.name,
+      }));
+    } else {
+      opts = (localModels?.all_models ?? []).map((m) => ({
+        value: m.name,
+        label: m.name,
+      }));
     }
 
-    return all.filter((name) => name.toLowerCase().includes(query));
+    // Keep the saved value selectable even when the catalog doesn't list it
+    // (Ollama host unreachable, model pulled out from under us, key just
+    // swapped) — otherwise the trigger would show a model that isn't the
+    // configured one, which is worse than an unrecognised entry.
+    const current = modelForTask(purpose);
+    if (current && !opts.some((o) => o.value === current))
+      opts = [{ value: current, label: current, hint: "saved" }, ...opts];
+
+    return opts;
   }
 
   // ── Render ───────────────────────────────────────────────────────────
@@ -454,31 +449,10 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
               <div className="grid" style={{ gap: 12 }}>
                 {TASKS.map((task) => {
                   const provider = providerForTask(task.purpose);
-                  const allOptions = fullOptionsForTask(task.purpose);
                   const options = optionsForTask(task.purpose);
                   const currentModel = modelForTask(task.purpose);
                   const isEmbed = task.purpose === "embed";
                   const canPickCloud = view.use_cloud && !isEmbed;
-                  const searchValue = modelSearch[task.purpose];
-                  // A closed native <select> always displays its currently
-                  // selected option, never the filter's results — so typing
-                  // in the search box above previously produced no visible
-                  // change until the dropdown was explicitly opened, which
-                  // reads as "search doesn't work". While a filter is
-                  // active, render the select as an inline listbox (native
-                  // `size` attribute) instead, so filtered matches are
-                  // visible immediately, the same way the search box itself
-                  // gives instant feedback.
-                  const preservedSavedOption =
-                    !!currentModel && !options.includes(currentModel);
-                  const isSearching =
-                    allOptions.length > 6 && searchValue.trim().length > 0;
-                  const listboxRows =
-                    (preservedSavedOption ? 1 : 0) +
-                    Math.max(options.length, 1);
-                  const selectSize = isSearching
-                    ? Math.min(8, Math.max(2, listboxRows))
-                    : undefined;
                   return (
                     <div
                       key={task.purpose}
@@ -552,106 +526,31 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                         </div>
                       </div>
 
-                      {/* Filter box — only rendered when the catalog is
-                          large enough to need it. Prevents clutter for
-                          the tiny embed-candidate list (usually 2-3
-                          options), which fits the dropdown fine. */}
-                      {allOptions.length > 6 && (
-                        <div
-                          className="row"
-                          style={{
-                            gap: 6,
-                            alignItems: "center",
-                            marginBottom: 6,
-                          }}
-                        >
-                          <Icon
-                            name="search"
-                            size={13}
-                            style={{ color: "var(--text-faint)" }}
-                          />
-                          <input
-                            className="input"
-                            value={searchValue}
-                            placeholder={`Filter ${allOptions.length} available model${allOptions.length === 1 ? "" : "s"}…`}
-                            onChange={(e) =>
-                              setModelSearch((s) => ({
-                                ...s,
-                                [task.purpose]: e.target.value,
-                              }))
-                            }
-                            disabled={!isAdmin}
-                            style={{
-                              flex: 1,
-                              fontSize: 12.5,
-                              padding: "6px 10px",
-                            }}
-                          />
-                          {searchValue && (
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              onClick={() =>
-                                setModelSearch((s) => ({
-                                  ...s,
-                                  [task.purpose]: "",
-                                }))
-                              }
-                              title="Clear filter"
-                              style={{ padding: 4 }}
-                            >
-                              <Icon name="x" size={12} />
-                            </button>
-                          )}
-                        </div>
-                      )}
-
-                      {/* Model dropdown. The number of options shown
-                          reflects the current filter, but the saved
-                          value is always kept selectable — otherwise a
-                          typo in the filter would blur the current
-                          config from view. While actively filtering,
-                          `size` turns this into an always-open listbox
-                          so the filtered matches are visible without an
-                          extra click to open the dropdown. */}
-                      <select
-                        className="select"
+                      {/* Model picker — one control. The search box lives
+                          inside the popover (and only appears once the
+                          catalog is big enough to need it, so the 2-3
+                          item embed list stays a plain list), instead of
+                          the old loose filter <input> stacked above a
+                          native <select>. */}
+                      <SearchableSelect
                         value={currentModel}
-                        onChange={(e) =>
-                          setModelForTask(task.purpose, e.target.value)
-                        }
+                        options={options}
+                        onChange={(v) => setModelForTask(task.purpose, v)}
                         disabled={!isAdmin}
-                        size={selectSize}
-                        style={selectSize ? { height: "auto" } : undefined}
-                      >
-                        {/* Preserve the currently saved value even if not in the fetched list */}
-                        {currentModel && !options.includes(currentModel) && (
-                          <option value={currentModel}>
-                            {currentModel} (saved)
-                          </option>
-                        )}
-                        {options.length === 0 && !currentModel && (
-                          <option value="">
-                            {searchValue
-                              ? "No models match this filter."
-                              : provider === "openrouter"
-                                ? "No cloud models — save an API key first."
-                                : "No models detected on the Ollama server."}
-                          </option>
-                        )}
-                        {options.length === 0 &&
-                          currentModel &&
-                          searchValue && (
-                            <option value={currentModel} disabled>
-                              (no other matches for “{searchValue}”)
-                            </option>
-                          )}
-                        {options.map((name) => (
-                          <option key={name} value={name}>
-                            {name}
-                          </option>
-                        ))}
-                      </select>
+                        ariaLabel={`${task.label} model`}
+                        placeholder={
+                          provider === "openrouter"
+                            ? "No cloud model selected"
+                            : "No model selected"
+                        }
+                        searchPlaceholder={`Search ${options.length} model${options.length === 1 ? "" : "s"}…`}
+                        emptyLabel={
+                          provider === "openrouter"
+                            ? "No cloud models — save an API key first."
+                            : "No models detected on the Ollama server."
+                        }
+                        noMatchLabel="No models match “{q}”."
+                      />
                     </div>
                   );
                 })}

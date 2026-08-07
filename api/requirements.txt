@@ -1,0 +1,84 @@
+# ── LangChain / LangGraph (M3 NL2SQL agent + M9 report-export tool loop) ─────
+# Pinned exact (not >=) deliberately — this stack drifted into an
+# unresolvable state once before when a `pip freeze` from a much broader,
+# shared Python environment (it had also picked up langchain-openai,
+# langchain-google-vertexai, pyspark, jupyter, google-cloud-*, ragas, kafka
+# clients, and more, none of which this codebase touches) got pasted in as
+# this file wholesale. These versions are the ones actually verified to
+# install and run together in this project's own venv — always install from
+# this full requirements.txt so the pins hold, rather than installing
+# packages one at a time.
+langchain-core==1.4.8
+langchain==1.3.2
+langchain-community==0.4.2
+langchain-ollama==1.1.0
+# M9 — OpenRouter integration goes through the OpenAI-compatible
+# adapter. Pinned EXACT to the version tested against the rest of this
+# LangChain 1.3.x / core 1.4.x stack. If bumping this, follow the same
+# discipline as the other langchain pins above — a full `pip install -r
+# requirements.txt` in a fresh venv is the only reliable check.
+langchain-openai==1.1.0
+langgraph==1.2.2
+langgraph-prebuilt==1.1.0
+# ─────────────────────────────────────────────────────────────────────────────
+aiofiles==25.1.0
+aiosqlite==0.22.1
+annotated-types==0.7.0
+anyio==4.13.0
+asyncpg==0.31.0
+certifi==2026.5.20
+cffi==2.0.0
+click==8.4.1
+colorama==0.4.6
+cryptography==49.0.0
+fastapi==0.115.5
+greenlet==3.5.1
+h11==0.16.0
+httpcore==1.0.9
+httptools==0.8.0
+httpx==0.28.1
+idna==3.18
+mcp>=1.12.0
+oracledb==4.0.1
+psycopg2-binary==2.9.12
+pycparser==3.0
+pydantic==2.13.4
+pydantic-settings==2.14.1
+pydantic_core==2.46.4
+PyJWT==2.10.1
+pyodbc==5.3.0
+# Delta Lakehouse engine — Spark Connect gRPC client only (no local Spark
+# install). Version tracks the Spark Connect server the user runs (4.1.2 in
+# the reference notebook). Install with `pip install pyspark[connect]==4.1.2`
+# to pull grpcio + protobuf + googleapis-common-protos.
+pyspark[connect]==4.1.2
+python-dotenv==1.2.2
+python-multipart==0.0.32
+python-socketio==5.11.4
+PyYAML==6.0.3
+SQLAlchemy==2.0.50
+sqlglot==30.12.0
+# Pinned deliberately: mcp's own resolver prefers a much newer Starlette
+# (1.x) whose Router API is incompatible with fastapi==0.115.5 (breaks with
+# "Router.__init__() got an unexpected keyword argument 'on_startup'").
+# Installing packages individually can silently bump this — always install
+# from this full requirements.txt so the pin here is honored.
+starlette==0.41.3
+typing-inspection==0.4.2
+typing_extensions==4.15.0
+uvicorn==0.32.1
+watchfiles==1.2.0
+websockets==16.0
+minio>=7.2.0
+# Knowledge-Graph discovery pipeline (Neo4j — column-level similarity +
+# containment-verified candidate graph, populated offline, reviewed by
+# humans, only APPROVED output written into table_relationships).
+# Separate from Apache AGE which stays as-is for live join-path lookup.
+neo4j==5.26.0
+# ── Report export (M9 — agent/nodes/export_tool_node.py) ─────────────────────
+# Pure-Python, no native/system dependency (unlike e.g. WeasyPrint's
+# GTK/Cairo requirement), so these install the same way on local Windows dev
+# as they do in the container.
+reportlab==5.0.0
+matplotlib>=3.9.0
+openpyxl>=3.1.0

@@ -1,0 +1,1866 @@
+"use client";
+/**
+ * web/app/insight/page.tsx
+ * ─────────────────────────
+ * M3: NL-to-SQL chat interface, backed by persistent conversations
+ * (api/app/modules/chat/) with realtime messaging over Socket.IO
+ * (api/app/modules/chat/socket_handlers.py) — long-polling first, upgrading
+ * to WebSocket when available (socket.io-client's default behavior).
+ *
+ * FLOW:
+ *   1.  User opens the page → sidebar lists past conversations (REST);
+ *       SourceSelector asks them to pick a datasource + schema for a new one.
+ *   2.  Picking a source/schema → POST /nl-query/{id}/index (background),
+ *       then POST /chat/conversations to create the conversation row (REST).
+ *   3.  Sending a message emits "send_message" over the socket; the backend
+ *       streams back typed events (start/intent/tables/sql/result/narrative/
+ *       error/done) as the LangGraph pipeline completes each stage —
+ *       rendered as progressive stage indicators, not one static spinner.
+ *   4.  Selecting a past conversation from the sidebar replays its history
+ *       via GET /chat/conversations/{id}.
+ *   5.  Feedback buttons record is_correct via POST /nl-query/{id}/feedback/{qid}.
+ */
+
+import { useState, useEffect, useRef, useCallback, Suspense } from "react";
+import { useSearchParams, useRouter } from "next/navigation";
+import useSWR, { mutate } from "swr";
+import useSWRMutation from "swr/mutation";
+import Icon from "@/app/component/common/Icon";
+import DBLogo from "@/app/component/datasource/DBLogo";
+import SqlBlock from "@/app/component/insight/SqlBlock";
+import VisualizationRenderer from "@/app/component/visualization/VisualizationRenderer";
+import InsightViewer from "@/app/component/insight/InsightViewer";
+import SaveInsightModal from "@/app/component/insight/SaveInsightModal";
+import DownloadOrSharePopup from "@/app/component/insight/DownloadOrSharePopup";
+import GlossaryMentionPicker from "@/app/component/glossary/GlossaryMentionPicker";
+import { get, post } from "@/lib/utils/fetch.utils";
+import { getSocket } from "@/lib/utils/socket.utils";
+import { toast } from "@/lib/utils/toast.utils";
+import { renderMarkdown } from "@/lib/utils/markdown.utils";
+import { renderVisualizationToPng } from "@/lib/utils/chart-image.utils";
+import {
+  getDatasources,
+  postIndexSchema,
+  postNLQueryFeedback,
+  postConversation,
+  getConversations,
+  getConversation,
+  matchesInsightsList,
+  getArtifacts,
+  getArtifactDownloadUrl,
+  postChartImageArtifact,
+  postCsvArtifact,
+  getNLQuerySuggestions,
+} from "@/config/url.config";
+import type {
+  ConversationSummary,
+  ConversationDetail,
+  ChatMessageRecord,
+  CreateConversationPayload,
+  StartEvent,
+  IntentEvent,
+  TablesEvent,
+  SqlEvent,
+  ResultEvent,
+  NarrativeEvent,
+  NarrativeChunkEvent,
+  VisualizationEvent,
+  ChatErrorEvent,
+  DoneEvent,
+  CancelledEvent,
+  ExportReadyEvent,
+  ExportedArtifact,
+} from "@/lib/types/interface/features/chat.interface";
+import type { Visualization } from "@/lib/types/interface/features/visualization.interface";
+import type { GlossaryTerm } from "@/lib/types/interface/features/glossary.interface";
+import type { ArtifactDownloadResult } from "@/lib/types/interface/features/artifact.interface";
+import type { CsvArtifactPayload } from "@/lib/types/interface/features/artifact.interface";
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+interface Datasource {
+  id: string;
+  name: string;
+  engine: string;
+  host: string;
+  port: number;
+  database_name: string;
+  default_schema: string | null;
+  last_test_status: string | null;
+}
+
+// Mirrors datasource/page.tsx's ENGINE_DISPLAY — same slug/letter/color per
+// engine so the DBLogo (Oracle/PostgreSQL/SQL Server icon) matches across
+// both pages.
+const ENGINE_LOGO: Record<
+  string,
+  { slug: string; letter: string; color: string }
+> = {
+  oracle: { slug: "oracle", letter: "O", color: "var(--engine-oracle)" },
+  postgresql: {
+    slug: "postgres",
+    letter: "P",
+    color: "var(--engine-postgresql)",
+  },
+  mssql: { slug: "sqlserver", letter: "S", color: "var(--engine-mssql)" },
+};
+
+interface NLQueryResponse {
+  query_id: string;
+  question: string;
+  sql: string;
+  columns: string[];
+  rows: unknown[][];
+  row_count: number;
+  exec_ms: number;
+  narrative: string;
+  tables_used: string[];
+  model_used: string | null;
+  visualization?: Visualization | null;
+  /** PDF/Excel files the report-export agent tool loop generated for this turn, if any. */
+  exportArtifacts?: ExportedArtifact[];
+}
+
+interface Message {
+  role: "user" | "assistant";
+  text: string;
+  queryResult?: NLQueryResponse;
+  error?: string;
+  /** Stopped by the user mid-generation — distinct from `error` (not a failure). */
+  cancelled?: boolean;
+}
+
+/** In-flight assistant turn — progressively filled in as socket events arrive. */
+interface PendingTurn {
+  question: string;
+  intent?: string;
+  tables?: string[];
+  sql?: string;
+  result?: ResultEvent;
+  visualization?: Visualization;
+  narrative?: string;
+  narrativeComplete?: boolean;
+  exportArtifacts?: ExportedArtifact[];
+}
+
+// Matches chat/service.py's run_message_pipeline() CancelledError handler,
+// which persists a stopped-mid-generation turn with this exact
+// error_message string — distinguished here so reloading a conversation
+// doesn't render a past cancellation as a red error bubble.
+const CANCELLED_MARKER = "Cancelled by user";
+
+/** Converts one persisted ChatMessageRecord into the local Message shape used for rendering. */
+function chatMessageToLocal(m: ChatMessageRecord): Message {
+  if (m.role === "user") return { role: "user", text: m.content };
+  if (m.error_message === CANCELLED_MARKER)
+    return { role: "assistant", text: m.content, cancelled: true };
+  if (m.error_message)
+    return { role: "assistant", text: "", error: m.error_message };
+  return {
+    role: "assistant",
+    text: m.content,
+    queryResult: {
+      query_id: m.query_id ?? m.id,
+      question: "",
+      sql: m.sql ?? "",
+      columns: m.columns ?? [],
+      rows: m.rows ?? [],
+      row_count: m.row_count ?? 0,
+      exec_ms: m.exec_ms ?? 0,
+      narrative: m.content,
+      tables_used: m.tables_used ?? [],
+      model_used: null,
+      visualization: m.visualization ?? null,
+    },
+  };
+}
+
+/**
+ * Scans a (small, recent) slice of messages for the assistant reply that
+ * answers `question`. Looks backward for the last user turn matching the
+ * stranded question, then checks whether the very next message is the
+ * assistant's reply to it — returns null if the pipeline hasn't finished yet.
+ */
+function findResolvedReply(
+  messages: ChatMessageRecord[],
+  question: string,
+): ChatMessageRecord | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === "user" && messages[i].content === question) {
+      const next = messages[i + 1];
+      return next && next.role === "assistant" ? next : null;
+    }
+  }
+  return null;
+}
+
+// Mirrors agent/state.py's SQL_INTENTS — only these intents ever reach
+// table_selector/sql_generator. Everything else (conversational, ambiguous,
+// schema_exploration) goes straight from intent_classifier to chat_node, so
+// showing a SQL-pipeline label ("Selecting relevant tables…") for them would
+// describe a stage that's never actually going to run.
+const SQL_INTENTS = new Set([
+  "data_retrieval",
+  "aggregation",
+  "trend_analysis",
+  "comparison",
+  "anomaly_detection",
+]);
+
+function pendingStageLabel(p: PendingTurn): string {
+  if (p.visualization) return "Writing summary…";
+  if (p.result) return "Building visualization…";
+  if (p.sql) return "Running query…";
+  if (p.tables) return "Generating SQL…";
+  if (p.intent)
+    return SQL_INTENTS.has(p.intent)
+      ? "Selecting relevant tables…"
+      : "Thinking…";
+  return "Understanding your question…";
+}
+
+// ---------------------------------------------------------------------------
+// Source selector modal
+// ---------------------------------------------------------------------------
+
+interface SourceSelectorProps {
+  onSelect: (ds: Datasource, schema: string) => void;
+}
+
+function SourceSelector({ onSelect }: SourceSelectorProps) {
+  const [selected, setSelected] = useState<Datasource | null>(null);
+  const {
+    data,
+    isLoading: loading,
+    error,
+  } = useSWR<{ data: Datasource[] }>(getDatasources, get);
+  const datasources = (data?.data ?? []).filter(
+    (d) => d.last_test_status === "success",
+  );
+
+  useEffect(() => {
+    if (!selected && datasources.length === 1) setSelected(datasources[0]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [datasources]);
+
+  if (loading) {
+    return (
+      <div className="chat-empty fade-up" style={{ textAlign: "center" }}>
+        <div className="thinking">
+          Loading data sources{" "}
+          <span className="dots">
+            <i />
+            <i />
+            <i />
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="chat-empty fade-up">
+        <div className="es-ic">
+          <Icon name="warning" size={22} />
+        </div>
+        <h3>Could not load data sources</h3>
+        <p>
+          {error instanceof Error
+            ? error.message
+            : "Failed to load datasources"}
+        </p>
+      </div>
+    );
+  }
+
+  if (datasources.length === 0) {
+    return (
+      <div className="chat-empty fade-up">
+        <div className="es-ic">
+          <Icon name="database" size={22} />
+        </div>
+        <h3>No Active Datasources</h3>
+        <p>
+          Go to <strong>Data Source</strong> in the sidebar, connect a
+          datasource, and test it before returning here.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="chat-empty fade-up">
+      {/* The header is centred over the 480px selector column below it, rather
+          than left-aligned against the wider .chat-empty container — otherwise
+          the title block and the cards read as two different columns. */}
+      <div className="hi" style={{ justifyContent: "center" }}>
+        <div style={{ textAlign: "center" }}>
+          <h2>Pick a Datasource</h2>
+          <p className="lead" style={{ marginTop: 4 }}>
+            Select which connected datasource to query.
+          </p>
+        </div>
+      </div>
+
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          gap: 10,
+          width: "100%",
+          maxWidth: 480,
+          margin: "0 auto",
+        }}
+      >
+        {/* Datasource list */}
+
+        {datasources.map((ds) => {
+          const logo = ENGINE_LOGO[ds.engine] ?? {
+            slug: ds.engine,
+            letter: "?",
+            color: "var(--engine-unknown)",
+          };
+          return (
+            <button
+              key={ds.id}
+              className={
+                "card card-pad" +
+                (selected?.id === ds.id ? " border-accent" : "")
+              }
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 12,
+                cursor: "pointer",
+                textAlign: "left",
+                border:
+                  selected?.id === ds.id
+                    ? "2px solid var(--accent)"
+                    : undefined,
+                background:
+                  selected?.id === ds.id ? "var(--accent-soft)" : undefined,
+              }}
+              onClick={() => setSelected(ds)}
+            >
+              <DBLogo
+                slug={logo.slug}
+                letter={logo.letter}
+                color={logo.color}
+                size={36}
+                radius={8}
+              />
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 14 }}>{ds.name}</div>
+                <div
+                  style={{
+                    fontSize: 12,
+                    color: "var(--text-faint)",
+                    fontFamily: "var(--font-mono)",
+                  }}
+                >
+                  {ds.engine} · {ds.host}/{ds.database_name}
+                </div>
+              </div>
+              {selected?.id === ds.id && (
+                <Icon
+                  name="check"
+                  size={16}
+                  style={{ marginLeft: "auto", color: "var(--accent)" }}
+                />
+              )}
+            </button>
+          );
+        })}
+
+        <button
+          className="btn btn-primary"
+          disabled={!selected?.default_schema}
+          onClick={() =>
+            selected?.default_schema &&
+            onSelect(selected, selected.default_schema)
+          }
+          style={{ marginTop: 8 }}
+        >
+          <Icon name="sparkle" size={14} /> Start Exploring
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Query result card
+// ---------------------------------------------------------------------------
+
+function QueryResultCard({
+  result,
+  onFeedback,
+  question,
+  conversationId,
+  datasourceId,
+}: {
+  result: NLQueryResponse;
+  datasourceId: string;
+  onFeedback: (queryId: string, isCorrect: boolean) => void;
+  /** The NL question that produced this result — used to pre-fill the Save-as-Insight title. */
+  question: string;
+  conversationId: string | null;
+}) {
+  const [feedbackGiven, setFeedbackGiven] = useState<boolean | null>(null);
+  const [showTablePopup, setShowTablePopup] = useState(false);
+  const [showChartPopup, setShowChartPopup] = useState(false);
+  // No per-turn "Save as insight" state — versioning applies to REPORTS, not
+  // to individual chat turns. The single save entry point is the composer's
+  // SaveInsightModal (whole conversation → new report or new version).
+
+  const { trigger: triggerSaveCsv } = useSWRMutation(
+    postCsvArtifact(),
+    (url: string, { arg }: { arg: CsvArtifactPayload }) =>
+      post<unknown, CsvArtifactPayload>(url, arg),
+  );
+  const { trigger: triggerSaveChartImage } = useSWRMutation(
+    postChartImageArtifact(),
+    (url: string, { arg }: { arg: FormData }) =>
+      post<unknown, FormData>(url, arg),
+  );
+
+  const handleFeedback = (isCorrect: boolean) => {
+    setFeedbackGiven(isCorrect);
+    onFeedback(result.query_id, isCorrect);
+  };
+
+  async function handleSaveTableToShared() {
+    try {
+      // conversation_id is REQUIRED for the "Shared files" drawer's
+      // per-chat scoping to work. If we don't send it, the backend
+      // stores conversation_id=NULL on the row, the drawer's
+      // conversation-filtered query returns empty, and the file
+      // effectively vanishes from the UI even though it's in MinIO.
+      // Silently omitting it is what caused the "nothing shows up"
+      // report; always send it explicitly.
+      await triggerSaveCsv({
+        title:
+          result.question || result.narrative.slice(0, 60) || "Query result",
+        columns: result.columns,
+        rows: result.rows,
+        message_id: result.query_id,
+        conversation_id: conversationId,
+      });
+      // Refresh the Shared Files drawer for the currently active
+      // conversation — same key the drawer subscribes to, so an
+      // already-open drawer picks up the new artifact immediately.
+      mutate(getArtifacts(50, 0, conversationId));
+      toast.success("Saved to Shared files.");
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to save to Shared files",
+      );
+    }
+  }
+
+  async function handleSaveChartToShared() {
+    if (!result.visualization) return;
+    try {
+      const blob = await renderVisualizationToPng(result.visualization);
+      if (!blob) {
+        toast.error("Could not render this chart as an image.");
+        return;
+      }
+      const form = new FormData();
+      form.append("file", blob, "chart.png");
+      form.append("title", result.visualization.title || "Chart");
+      form.append("message_id", result.query_id);
+      // Same reason as handleSaveTableToShared above — missing this
+      // makes the artifact conversation-less on the server, and the
+      // Shared Files drawer's per-chat filter hides it. FormData
+      // requires string values, so we only append when we actually
+      // have a conversation.
+      if (conversationId) {
+        form.append("conversation_id", conversationId);
+      }
+      await triggerSaveChartImage(form);
+      // Refresh the Shared Files drawer for the currently active
+      // conversation — same key the drawer subscribes to, so an
+      // already-open drawer picks up the new artifact immediately.
+      mutate(getArtifacts(50, 0, conversationId));
+      toast.success("Saved to Shared files.");
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to save to Shared files",
+      );
+    }
+  }
+
+  async function handleDownloadChart() {
+    if (!result.visualization) return;
+    try {
+      const blob = await renderVisualizationToPng(result.visualization);
+      if (!blob) {
+        toast.error("Could not render this chart as an image.");
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${(result.visualization.title || "chart").replace(/[^a-z0-9]+/gi, "_")}.png`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to render chart image",
+      );
+    }
+  }
+
+  // The visualization's own data_table component already renders a nicer
+  // (paginated, format-aware) table than the raw grid below — showing both
+  // would just be the same rows twice. Charts (pie/bar/etc.) keep the raw
+  // grid underneath as a "see the actual numbers" detail view.
+  const showRawTable =
+    result.columns.length > 0 && result.visualization?.vizType !== "data_table";
+
+  return (
+    <div className="insight-body fade-up">
+      {/* Narrative */}
+      <div className="insight-narrative" style={{ lineHeight: "1.65" }}>
+        {renderMarkdown(result.narrative)}
+      </div>
+
+      {/* Visualization — VisualizationRenderer supplies its own card shell
+          (VizCard). The download button below is an external overlay
+          rather than something added inside VisualizationRenderer itself,
+          so this works without needing to modify that component.
+
+          The button + popup live inside their OWN inline-block positioning
+          shell (`chartPopupAnchor`) whose only role is to be the popup's
+          `top: 100%` reference. Before, the popup's `top: 100%` resolved
+          against the whole visualization card (the outer relative div),
+          which put the menu at the bottom of the chart instead of directly
+          under the button — the bug the user reported.
+
+          Data-table vizType path: `data_table` visualizations are tabular,
+          not chart-like, so "Save as image" is the wrong offering (PNG of
+          a table looks bad and the API path was PNG-only). Detect and
+          swap the popup's label + handlers to the CSV route. */}
+      {result.visualization && (
+        <div style={{ position: "relative" }}>
+          <div
+            className="chart-popup-anchor"
+            style={{
+              position: "absolute",
+              top: 10,
+              right: 10,
+              zIndex: 5,
+              display: "inline-block",
+            }}
+          >
+            <button
+              className="icon-btn"
+              title={
+                result.visualization.vizType === "data_table"
+                  ? "Download or share this table"
+                  : "Download or share this chart"
+              }
+              onClick={() => setShowChartPopup((s) => !s)}
+              style={{
+                background: "var(--surface)",
+                border: "1px solid var(--border-soft)",
+              }}
+            >
+              <Icon name="download" size={14} />
+            </button>
+            {showChartPopup &&
+              (result.visualization.vizType === "data_table" ? (
+                // Table vizType — save as CSV, not image. Uses the exact
+                // same handlers as the raw table download below, so both
+                // paths converge on one CSV write.
+                <DownloadOrSharePopup
+                  downloadLabel="Download CSV"
+                  onDownload={() => downloadCSV(result)}
+                  onSaveToShared={handleSaveTableToShared}
+                  onClose={() => setShowChartPopup(false)}
+                />
+              ) : (
+                <DownloadOrSharePopup
+                  downloadLabel="Download image"
+                  onDownload={handleDownloadChart}
+                  onSaveToShared={handleSaveChartToShared}
+                  onClose={() => setShowChartPopup(false)}
+                />
+              ))}
+          </div>
+          <VisualizationRenderer {...result.visualization} />
+        </div>
+      )}
+
+      {/* Report exports (PDF/Excel) — already saved to Shared Files by the
+          time this renders; the button here is just the "or download it
+          now" half of the save-vs-download choice. */}
+      {result.exportArtifacts && result.exportArtifacts.length > 0 && (
+        <div
+          className="row"
+          style={{ gap: 8, flexWrap: "wrap", marginBottom: 12 }}
+        >
+          {result.exportArtifacts.map((a) => (
+            <button
+              key={a.id}
+              className="btn btn-subtle btn-sm"
+              onClick={() => downloadExportedArtifact(a)}
+              title={`${a.filename} — also saved to Shared Files`}
+            >
+              <Icon name="download" size={13} />{" "}
+              {a.artifact_type === "pdf_report"
+                ? "Download PDF"
+                : "Download Excel"}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Result table */}
+      {showRawTable && (
+        <div className="insight-card">
+          <div className="insight-card-head">
+            <Icon name="table" />
+            Result set
+            <span className="pill" style={{ marginLeft: 8 }}>
+              {result.row_count.toLocaleString()} rows
+            </span>
+            <div
+              className="toolbar"
+              style={{ marginLeft: "auto", position: "relative" }}
+            >
+              <button
+                className="icon-btn"
+                title="Download or share this table"
+                onClick={() => setShowTablePopup((s) => !s)}
+              >
+                <Icon name="download" size={15} />
+              </button>
+              {showTablePopup && (
+                <DownloadOrSharePopup
+                  downloadLabel="Download CSV"
+                  onDownload={() => downloadCSV(result)}
+                  onSaveToShared={handleSaveTableToShared}
+                  onClose={() => setShowTablePopup(false)}
+                />
+              )}
+            </div>
+          </div>
+          <div
+            className="insight-table"
+            style={{ maxHeight: 380, overflowY: "auto" }}
+          >
+            <table>
+              <thead>
+                <tr>
+                  {result.columns.map((c, i) => (
+                    <th key={i}>{c}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {result.rows.slice(0, 200).map((row, i) => (
+                  <tr key={i}>
+                    {(row as unknown[]).map((cell, j) => (
+                      <td key={j}>{cell == null ? "—" : String(cell)}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {result.rows.length > 200 && (
+              <div
+                style={{
+                  padding: "8px 12px",
+                  fontSize: 12,
+                  color: "var(--text-faint)",
+                }}
+              >
+                Showing first 200 of {result.row_count.toLocaleString()} rows.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SQL block — only when SQL was actually generated (e.g. a blocked/errored turn has none) */}
+      {result.sql && <SqlBlock sql={result.sql} />}
+
+      {/* Meta row */}
+      <div className="insight-meta">
+        <span>
+          <Icon name="table" /> {result.row_count.toLocaleString()} rows
+        </span>
+        <span>
+          <Icon name="clock" /> {(result.exec_ms / 1000).toFixed(2)}s
+        </span>
+        {result.model_used && (
+          <span style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>
+            {result.model_used}
+          </span>
+        )}
+        {/* Feedback */}
+        {feedbackGiven === null ? (
+          <span
+            style={{
+              marginLeft: "auto",
+              display: "flex",
+              gap: 6,
+              alignItems: "center",
+            }}
+          >
+            <span style={{ fontSize: 12, color: "var(--text-faint)" }}>
+              Was this correct?
+            </span>
+            <button
+              className="btn btn-subtle btn-sm"
+              onClick={() => handleFeedback(true)}
+              title="Correct answer"
+            >
+              <Icon name="check" size={13} /> Yes
+            </button>
+            <button
+              className="btn btn-subtle btn-sm"
+              onClick={() => handleFeedback(false)}
+              title="Incorrect answer"
+            >
+              <Icon name="x" size={13} /> No
+            </button>
+          </span>
+        ) : (
+          <span
+            style={{
+              marginLeft: "auto",
+              fontSize: 12,
+              color: feedbackGiven ? "var(--success)" : "var(--text-faint)",
+            }}
+          >
+            {feedbackGiven ? "✓ Marked as correct" : "✗ Marked as incorrect"}
+          </span>
+        )}
+      </div>
+
+      {/* NO per-turn "Save as insight" button here — versioning applies to
+          REPORTS, not to individual chat turns. The single Save entry point is
+          the composer bar's "Save as insight" button, which opens
+          SaveInsightModal with a "Create new report / Update existing report"
+          radio so the whole conversation is rendered into a fresh PDF (either
+          as v1 of a new report or v{n+1} of an existing one). */}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// CSV download helper
+// ---------------------------------------------------------------------------
+
+function downloadCSV(result: NLQueryResponse) {
+  const header = result.columns.join(",");
+  const body = result.rows
+    .map((row) =>
+      (row as unknown[])
+        .map((cell) => {
+          const s = cell == null ? "" : String(cell);
+          return s.includes(",") || s.includes('"')
+            ? `"${s.replace(/"/g, '""')}"`
+            : s;
+        })
+        .join(","),
+    )
+    .join("\n");
+  const blob = new Blob([header + "\n" + body], { type: "text/csv" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `insightx_${Date.now()}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+/**
+ * Downloads a PDF/Excel report the export tool loop generated (see
+ * ExportedArtifact) — resolves a short-lived pre-signed MinIO URL then
+ * hands off to the browser, same pattern as Modals.tsx's ArtifactsDrawer
+ * handleDownload. It's already archived to Shared Files by the time this
+ * button renders (see chat/service.py's export_ready event), so this is
+ * purely the "download it now" half of the save-vs-download choice.
+ */
+async function downloadExportedArtifact(artifact: ExportedArtifact) {
+  try {
+    const result = await get<ArtifactDownloadResult>(
+      getArtifactDownloadUrl(artifact.id),
+    );
+    const a = document.createElement("a");
+    a.href = result.download_url;
+    a.download = artifact.filename;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.click();
+  } catch (err) {
+    console.error("[InsightX] Failed to download exported artifact:", err);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Socket wiring hook
+// ---------------------------------------------------------------------------
+
+interface ChatSocketHandlers {
+  onStart: (e: StartEvent) => void;
+  onIntent: (e: IntentEvent) => void;
+  onTables: (e: TablesEvent) => void;
+  onSql: (e: SqlEvent) => void;
+  onResult: (e: ResultEvent) => void;
+  onVisualization: (e: VisualizationEvent) => void;
+  onNarrativeChunk: (e: NarrativeChunkEvent) => void;
+  onNarrative: (e: NarrativeEvent) => void;
+  onError: (e: ChatErrorEvent) => void;
+  onDone: (e: DoneEvent) => void;
+  onCancelled: (e: CancelledEvent) => void;
+  onExportReady: (e: ExportReadyEvent) => void;
+}
+
+/**
+ * Registers the chat event listeners exactly once (the ref indirection
+ * avoids stale closures without re-subscribing on every render — handlers
+ * passed in each render are always the ones actually invoked).
+ */
+function useChatSocket(
+  conversationId: string | null,
+  handlers: ChatSocketHandlers,
+) {
+  const handlersRef = useRef(handlers);
+  handlersRef.current = handlers;
+
+  // Connection status is surfaced (not just logged) because a failed/refused
+  // handshake — e.g. an auth-cookie or CORS-origin mismatch — otherwise looks
+  // identical to a user's message silently doing nothing when they hit send.
+  const [connected, setConnected] = useState(false);
+  const [connectError, setConnectError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const socket = getSocket();
+    setConnected(socket.connected);
+
+    const onStart = (e: StartEvent) => handlersRef.current.onStart(e);
+    const onIntent = (e: IntentEvent) => handlersRef.current.onIntent(e);
+    const onTables = (e: TablesEvent) => handlersRef.current.onTables(e);
+    const onSql = (e: SqlEvent) => handlersRef.current.onSql(e);
+    const onResult = (e: ResultEvent) => handlersRef.current.onResult(e);
+    const onVisualization = (e: VisualizationEvent) =>
+      handlersRef.current.onVisualization(e);
+    const onNarrativeChunk = (e: NarrativeChunkEvent) =>
+      handlersRef.current.onNarrativeChunk(e);
+    const onNarrative = (e: NarrativeEvent) =>
+      handlersRef.current.onNarrative(e);
+    const onErrorEvt = (e: ChatErrorEvent) => handlersRef.current.onError(e);
+    const onDone = (e: DoneEvent) => handlersRef.current.onDone(e);
+    const onCancelled = (e: CancelledEvent) =>
+      handlersRef.current.onCancelled(e);
+    const onExportReady = (e: ExportReadyEvent) =>
+      handlersRef.current.onExportReady(e);
+
+    const onConnect = () => {
+      setConnected(true);
+      setConnectError(null);
+    };
+    const onDisconnect = () => setConnected(false);
+    const onConnectError = (err: Error) => {
+      setConnected(false);
+      setConnectError(err.message || "Could not connect to the chat server.");
+      console.error("[InsightX] Socket.IO connect_error:", err);
+    };
+
+    socket.on("connect", onConnect);
+    socket.on("disconnect", onDisconnect);
+    socket.on("connect_error", onConnectError);
+    socket.on("start", onStart);
+    socket.on("intent", onIntent);
+    socket.on("tables", onTables);
+    socket.on("sql", onSql);
+    socket.on("result", onResult);
+    socket.on("visualization", onVisualization);
+    socket.on("narrative_chunk", onNarrativeChunk);
+    socket.on("narrative", onNarrative);
+    socket.on("error", onErrorEvt);
+    socket.on("done", onDone);
+    socket.on("cancelled", onCancelled);
+    socket.on("export_ready", onExportReady);
+
+    return () => {
+      socket.off("connect", onConnect);
+      socket.off("disconnect", onDisconnect);
+      socket.off("connect_error", onConnectError);
+      socket.off("start", onStart);
+      socket.off("intent", onIntent);
+      socket.off("tables", onTables);
+      socket.off("sql", onSql);
+      socket.off("result", onResult);
+      socket.off("visualization", onVisualization);
+      socket.off("narrative_chunk", onNarrativeChunk);
+      socket.off("narrative", onNarrative);
+      socket.off("error", onErrorEvt);
+      socket.off("done", onDone);
+      socket.off("cancelled", onCancelled);
+      socket.off("export_ready", onExportReady);
+    };
+  }, []);
+
+  // M8 — glossaryTermIds: IDs of glossary terms attached via the composer's
+  // "@" picker (see InsightChat's attachedGlossaryTerms state below).
+  // Optional so any other future caller of this hook isn't forced to know
+  // about glossary terms.
+  const sendMessage = useCallback(
+    (question: string, glossaryTermIds?: string[]) => {
+      if (!conversationId) return;
+      getSocket().emit("send_message", {
+        conversation_id: conversationId,
+        question,
+        glossary_term_ids: glossaryTermIds ?? [],
+      });
+    },
+    [conversationId],
+  );
+
+  const cancelMessage = useCallback(() => {
+    if (!conversationId) return;
+    getSocket().emit("cancel_message", { conversation_id: conversationId });
+  }, [conversationId]);
+
+  return { sendMessage, cancelMessage, connected, connectError };
+}
+
+// ---------------------------------------------------------------------------
+// Main chat component
+// ---------------------------------------------------------------------------
+
+function InsightChat() {
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const chatIdParam = searchParams.get("chat");
+  // When present, the page shows a saved insight (US 111864's viewer)
+  // instead of the live chat interface — see the final return statement
+  // below. Takes precedence over chatIdParam if somehow both are set.
+  const insightIdParam = searchParams.get("insight");
+
+  const [datasource, setDatasource] = useState<Datasource | null>(null);
+  const [schema, setSchema] = useState<string>("");
+  const [conversationId, setConversationId] = useState<string | null>(null);
+
+  // Publish the active conversation to sessionStorage so the global
+  // "Shared files" drawer (opened from the Topbar via AppShell, which
+  // doesn't have direct access to this component's state) can scope its
+  // artifact listing to the currently-open chat. Cleared on unmount so
+  // navigating to another page doesn't leave a stale value that would
+  // silently narrow an unrelated future drawer open.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      if (conversationId) {
+        window.sessionStorage.setItem(
+          "insightx.activeConversationId",
+          conversationId,
+        );
+      } else {
+        window.sessionStorage.removeItem("insightx.activeConversationId");
+      }
+      // Notify any drawer already open — sessionStorage doesn't fire the
+      // 'storage' event on same-tab writes, so we dispatch a custom one.
+      window.dispatchEvent(
+        new CustomEvent("insightx:activeConversationChange"),
+      );
+    } catch {
+      /* private-browsing / storage disabled — silently ignore, the drawer
+         just falls back to the un-filtered listing */
+    }
+  }, [conversationId]);
+
+  useEffect(() => {
+    return () => {
+      if (typeof window === "undefined") return;
+      try {
+        window.sessionStorage.removeItem("insightx.activeConversationId");
+        window.dispatchEvent(
+          new CustomEvent("insightx:activeConversationChange"),
+        );
+      } catch {
+        /* ignore */
+      }
+    };
+  }, []);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [input, setInput] = useState("");
+  const [pendingTurn, setPendingTurn] = useState<PendingTurn | null>(null);
+  const [indexing, setIndexing] = useState(false);
+  const [streamingNarrative, setStreamingNarrative] = useState("");
+  const [isStreaming, setIsStreaming] = useState(false);
+  // M8 — glossary terms attached to the NEXT message via the composer's "@"
+  // picker. Cleared once the message is actually sent (see send() below) —
+  // each message carries only the terms explicitly attached to it.
+  const [attachedGlossaryTerms, setAttachedGlossaryTerms] = useState<
+    GlossaryTerm[]
+  >([]);
+  const [showGlossaryPicker, setShowGlossaryPicker] = useState(false);
+  // "Save as Insight" is now conversation-level (generates a whole-chat PDF
+  // report), not per-turn — see component/insight/SaveInsightModal.tsx.
+  const [showSaveInsightModal, setShowSaveInsightModal] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const taRef = useRef<HTMLTextAreaElement>(null);
+  // The backend always yields "done" after the graph finishes — even when it
+  // finished by failing (e.g. a permission-denied block sets a terminal
+  // error_message and routes straight to END). onError already pushes the
+  // error bubble for that case; without this guard, onDone would ALSO push a
+  // second, empty message right after it (blank narrative, blank SQL block).
+  const hadErrorRef = useRef(false);
+
+  // Revalidates the "Chat history" list in the persistent app Sidebar
+  // (web/app/component/Sidebar.tsx) — it subscribes to the same SWR key.
+  const mutateConversations = useCallback(() => mutate(getConversations), []);
+
+  // Real, previously thumbs-up'd questions for the empty-state suggestion
+  // cards below, scoped to the current datasource+schema — the key is
+  // `null` (no fetch) until a datasource is picked, and SWR automatically
+  // re-fetches whenever `datasource`/`schema` change (same pattern as
+  // GlossaryMentionPicker's datasource-scoped fetch).
+  const { data: suggestionsData } = useSWR<{
+    items: { id: string; question: string }[];
+  }>(datasource ? getNLQuerySuggestions(datasource.id, schema) : null, get);
+
+  const { trigger: triggerCreateConversation } = useSWRMutation(
+    postConversation,
+    (url: string, { arg }: { arg: CreateConversationPayload }) =>
+      post<ConversationSummary, CreateConversationPayload>(url, arg),
+  );
+
+  const { trigger: triggerIndexSchema } = useSWRMutation(
+    "index-schema",
+    (_key: string, { arg }: { arg: { dsId: string; schemaName: string } }) =>
+      post(postIndexSchema(arg.dsId), { schema_name: arg.schemaName }),
+  );
+  const { trigger: triggerLoadConversation } = useSWRMutation(
+    "load-conversation",
+    (_key: string, { arg }: { arg: { id: string; limit?: number } }) =>
+      get<ConversationDetail>(getConversation(arg.id, arg.limit)),
+  );
+  const { trigger: triggerLoadDatasources } = useSWRMutation(
+    "load-datasources",
+    () => get<{ data: Datasource[] }>(getDatasources),
+  );
+  const { trigger: triggerFeedback } = useSWRMutation(
+    "nl-query-feedback",
+    (
+      _key: string,
+      { arg }: { arg: { dsId: string; queryId: string; isCorrect: boolean } },
+    ) =>
+      post(postNLQueryFeedback(arg.dsId, arg.queryId), {
+        is_correct: arg.isCorrect,
+      }),
+  );
+
+  // Scroll to bottom whenever messages or the in-flight turn changes.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  }, [messages, pendingTurn, streamingNarrative]);
+
+  // ── Socket event handlers ──────────────────────────────────────────────────
+
+  const { sendMessage, cancelMessage, connected, connectError } = useChatSocket(
+    conversationId,
+    {
+      onStart: (e) => {
+        hadErrorRef.current = false;
+        setPendingTurn({ question: e.question });
+        setStreamingNarrative("");
+        setIsStreaming(false);
+      },
+      onIntent: (e) =>
+        setPendingTurn((p) => (p ? { ...p, intent: e.intent } : p)),
+      onTables: (e) =>
+        setPendingTurn((p) => (p ? { ...p, tables: e.tables } : p)),
+      onSql: (e) => setPendingTurn((p) => (p ? { ...p, sql: e.sql } : p)),
+      onResult: (e) => setPendingTurn((p) => (p ? { ...p, result: e } : p)),
+      onVisualization: (e) =>
+        setPendingTurn((p) => (p ? { ...p, visualization: e } : p)),
+      onExportReady: (e) =>
+        setPendingTurn((p) => (p ? { ...p, exportArtifacts: e.artifacts } : p)),
+      onNarrativeChunk: (e) => {
+        // Real streaming from backend — each chunk is plain prose text emitted
+        // as the model generates it, so this is a straight append.
+        setIsStreaming(true);
+        setStreamingNarrative((prev) => prev + e.chunk);
+      },
+      onNarrative: (e) => {
+        // Final complete narrative - stop streaming
+        setPendingTurn((p) =>
+          p ? { ...p, narrative: e.narrative, narrativeComplete: true } : p,
+        );
+        setStreamingNarrative(e.narrative);
+        setIsStreaming(false);
+      },
+      onError: (e) => {
+        hadErrorRef.current = true;
+        setMessages((m) => [
+          ...m,
+          { role: "assistant", text: "", error: e.message },
+        ]);
+        setPendingTurn(null);
+        setStreamingNarrative("");
+        setIsStreaming(false);
+      },
+      onCancelled: () => {
+        // Same double-push guard as onError/onDone — see hadErrorRef's
+        // declaration. Persist whatever partial text had already streamed
+        // (matches what run_message_pipeline() saves server-side).
+        hadErrorRef.current = true;
+        setMessages((m) => [
+          ...m,
+          {
+            role: "assistant",
+            text: streamingNarrative || pendingTurn?.narrative || "",
+            cancelled: true,
+          },
+        ]);
+        setPendingTurn(null);
+        setStreamingNarrative("");
+        setIsStreaming(false);
+        mutateConversations();
+      },
+      onDone: (e) => {
+        // onError already pushed the bubble for this turn — don't push a
+        // second, empty one on top of it. See hadErrorRef's declaration.
+        if (hadErrorRef.current) {
+          setPendingTurn(null);
+          setStreamingNarrative("");
+          setIsStreaming(false);
+          mutateConversations();
+          return;
+        }
+        setMessages((m) => [
+          ...m,
+          {
+            role: "assistant",
+            text: pendingTurn?.narrative ?? "",
+            queryResult: {
+              query_id: e.query_id,
+              question: pendingTurn?.question ?? "",
+              sql: pendingTurn?.sql ?? "",
+              columns: pendingTurn?.result?.columns ?? [],
+              rows: pendingTurn?.result?.rows ?? [],
+              row_count: pendingTurn?.result?.row_count ?? 0,
+              exec_ms: pendingTurn?.result?.exec_ms ?? 0,
+              narrative: pendingTurn?.narrative ?? "",
+              tables_used: pendingTurn?.tables ?? [],
+              model_used: null,
+              visualization: pendingTurn?.visualization ?? null,
+              exportArtifacts: pendingTurn?.exportArtifacts ?? [],
+            },
+          },
+        ]);
+        setPendingTurn(null);
+        setStreamingNarrative("");
+        setIsStreaming(false);
+        mutateConversations();
+      },
+    },
+  );
+
+  // ── Source selection → index schema + create conversation ─────────────────
+
+  const handleSourceSelect = useCallback(
+    async (ds: Datasource, schemaName: string) => {
+      setDatasource(ds);
+      setSchema(schemaName);
+      setMessages([]);
+      setConversationId(null);
+      setPendingTurn(null);
+
+      // Fire-and-forget: the user doesn't need to wait for indexing to complete.
+      setIndexing(true);
+      try {
+        await triggerIndexSchema({ dsId: ds.id, schemaName });
+      } catch (e) {
+        console.warn("[InsightX] Schema indexing failed:", e);
+      } finally {
+        setIndexing(false);
+      }
+
+      try {
+        const conv = await triggerCreateConversation({
+          datasource_id: ds.id,
+          schema_name: schemaName,
+        });
+        setConversationId(conv.id);
+        mutateConversations();
+        // Reflect the new conversation in the URL so the Sidebar's "Chat
+        // history" list highlights it and back/forward navigation works.
+        router.push(`/insight?chat=${conv.id}`);
+      } catch (e) {
+        console.error("[InsightX] Failed to create conversation:", e);
+      }
+    },
+    [
+      triggerIndexSchema,
+      triggerCreateConversation,
+      mutateConversations,
+      router,
+    ],
+  );
+
+  // ── Resume a past conversation (selected via the Sidebar's ?chat= link) ────
+
+  const loadConversation = useCallback(
+    async (id: string) => {
+      setPendingTurn(null);
+      try {
+        const [detail, dsList] = await Promise.all([
+          triggerLoadConversation({ id }),
+          triggerLoadDatasources(),
+        ]);
+        if (!detail || !dsList) return;
+
+        const ds =
+          dsList.data.find((d) => d.id === detail.datasource_id) ?? null;
+        setDatasource(ds);
+        setSchema(detail.schema_name);
+        setConversationId(detail.id);
+        setMessages(detail.messages.map(chatMessageToLocal));
+      } catch (e) {
+        console.error("[InsightX] Failed to load conversation:", e);
+      }
+    },
+    [triggerLoadConversation, triggerLoadDatasources],
+  );
+
+  // ── Reconnect reconciliation ─────────────────────────────────────────────────
+  // The socket is a notification hint, not the source of truth — the pipeline
+  // keeps running and commits its result to the database even if THIS specific
+  // connection drops mid-turn (see socket_handlers.py's independent asyncio.Task).
+  // A drop just means the "narrative"/"done" events were emitted into a room
+  // nobody was listening in anymore. So: whenever we transition from
+  // disconnected back to connected while a turn is still stranded pending,
+  // check the database (the durable record) instead of trusting the stream
+  // to have delivered everything.
+  //
+  // Only fetches the last few messages (?limit=5), not the whole thread —
+  // reconciliation only ever needs to know whether ONE stranded turn
+  // resolved, so re-downloading a potentially long conversation every time
+  // would be pure waste. The fetched tail is MERGED (appended) into local
+  // state, never used to replace it — unlike loadConversation() above, which
+  // intentionally does a full replace because it's loading a conversation
+  // fresh, not patching one already on screen.
+  const wasConnectedRef = useRef(false);
+  useEffect(() => {
+    const justReconnected = connected && !wasConnectedRef.current;
+    wasConnectedRef.current = connected;
+    if (!justReconnected || !pendingTurn || !conversationId) return;
+
+    const question = pendingTurn.question;
+    console.warn(
+      "[InsightX] Reconnected mid-turn — checking whether it resolved.",
+    );
+
+    triggerLoadConversation({ id: conversationId, limit: 5 })
+      .then((detail) => {
+        if (!detail) return;
+        const resolved = findResolvedReply(detail.messages, question);
+        if (!resolved) return; // pipeline may still be running — leave pendingTurn as-is
+        setMessages((m) => [...m, chatMessageToLocal(resolved)]);
+        setPendingTurn(null);
+      })
+      .catch((e) =>
+        console.error("[InsightX] Reconciliation fetch failed:", e),
+      );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connected, pendingTurn, conversationId]);
+
+  // ── Stall timeout ─────────────────────────────────────────────────────────────
+  // Belt-and-braces for the case where nothing ever drops (so reconnect
+  // reconciliation above never fires) but the pipeline is just taking too
+  // long — never let "pending" mean "forever." Resets on every stage update
+  // (start/intent/tables/sql/result/narrative all replace pendingTurn with a
+  // new object), so a slow-but-progressing turn — e.g. 2-3 syntax-retry
+  // cycles — isn't punished, only genuine silence is.
+  useEffect(() => {
+    if (!pendingTurn) return;
+    const timer = setTimeout(() => {
+      setMessages((m) => [
+        ...m,
+        {
+          role: "assistant",
+          text: "",
+          error:
+            "This is taking longer than expected. The result may still complete in the " +
+            "background — reopen this conversation in a moment to check.",
+        },
+      ]);
+      setPendingTurn(null);
+    }, 180_000);
+    return () => clearTimeout(timer);
+  }, [pendingTurn]);
+
+  const handleNewConversation = useCallback(() => {
+    setDatasource(null);
+    setSchema("");
+    setConversationId(null);
+    setMessages([]);
+    setPendingTurn(null);
+    router.push("/insight");
+  }, [router]);
+
+  // The app Sidebar's "Chat history" links / "New" button drive navigation
+  // via the ?chat= query param — react to it here rather than owning a
+  // second, duplicate conversation list inside this page.
+  useEffect(() => {
+    if (chatIdParam) {
+      if (chatIdParam !== conversationId) loadConversation(chatIdParam);
+    } else if (conversationId !== null) {
+      setDatasource(null);
+      setSchema("");
+      setConversationId(null);
+      setMessages([]);
+      setPendingTurn(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatIdParam]);
+
+  // ── Send a message ──────────────────────────────────────────────────────────
+
+  const send = useCallback(
+    (text?: string) => {
+      const q = (text ?? input).trim();
+      if (!q || pendingTurn || !datasource || !schema || !conversationId)
+        return;
+
+      if (!connected) {
+        // Otherwise this looks exactly like a message that silently vanished.
+        setMessages((m) => [
+          ...m,
+          { role: "user", text: q },
+          {
+            role: "assistant",
+            text: "",
+            error:
+              "Not connected to the chat server — check your connection and try again.",
+          },
+        ]);
+        setInput("");
+        if (taRef.current) taRef.current.style.height = "auto";
+        return;
+      }
+
+      setMessages((m) => [...m, { role: "user", text: q }]);
+      setInput("");
+      if (taRef.current) taRef.current.style.height = "auto";
+      sendMessage(
+        q,
+        attachedGlossaryTerms.map((t) => t.id),
+      );
+      setAttachedGlossaryTerms([]);
+    },
+    [
+      input,
+      pendingTurn,
+      datasource,
+      schema,
+      conversationId,
+      connected,
+      sendMessage,
+      attachedGlossaryTerms,
+    ],
+  );
+
+  const handleKey = (e: React.KeyboardEvent) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      send();
+    }
+  };
+
+  const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const value = e.target.value;
+    // M8 — typing "@" opens the same picker the button does. Only triggers
+    // when "@" is the character that was JUST typed at the end of the
+    // input (value grew by one and now ends with "@"), not when "@"
+    // appears elsewhere already in the text (e.g. loaded from a draft) —
+    // a simple, good-enough heuristic for "the person just pressed @"
+    // without needing full cursor-position tracking on a plain textarea.
+    //
+    // KEEP the "@" character in the input (this used to strip it) so the
+    // reviewer can continue typing after the "@" without the character
+    // disappearing on them. The picker still opens; selecting a term
+    // will insert the term text after the "@" (see handleAttachGlossaryTerm).
+    setInput(value);
+    if (value.length === input.length + 1 && value.endsWith("@")) {
+      setShowGlossaryPicker(true);
+    }
+    e.target.style.height = "auto";
+    e.target.style.height = Math.min(e.target.scrollHeight, 160) + "px";
+  };
+
+  const handleFeedback = async (queryId: string, isCorrect: boolean) => {
+    if (!datasource) return;
+    try {
+      await triggerFeedback({ dsId: datasource.id, queryId, isCorrect });
+    } catch (e) {
+      console.warn("[InsightX] Feedback failed:", e);
+    }
+  };
+
+  // M8 — attach/remove a glossary term for the NEXT message being composed.
+  const handleAttachGlossaryTerm = (term: GlossaryTerm) => {
+    setAttachedGlossaryTerms((prev) =>
+      prev.some((t) => t.id === term.id) ? prev : [...prev, term],
+    );
+    setShowGlossaryPicker(false);
+
+    // Also insert the term keyword INLINE at the caret position — so the
+    // reviewer sees "@ChannelCode " sitting in the composer alongside
+    // the chip above. Two placement strategies depending on how the
+    // picker was opened:
+    //   1. Opened by typing "@" (input ends with an unresolved "@") →
+    //      replace that trailing "@" with "@keyword " so we don't end
+    //      up with "@@keyword".
+    //   2. Opened via the "@" toolbar button (no unresolved "@") →
+    //      append "@keyword " at the cursor.
+    // "keyword" here is the raw term id-like short form (e.g. `NPL`,
+    // `CASA`) — matching the pill chip's own label so the two visibly
+    // refer to the same thing.
+    setInput((prev) => {
+      const insertion = `@${term.keyword} `;
+      if (prev.endsWith("@")) {
+        return prev.slice(0, -1) + insertion;
+      }
+      return prev + (prev && !prev.endsWith(" ") ? " " : "") + insertion;
+    });
+
+    // The picker's own search input steals focus while open (see
+    // GlossaryMentionPicker) — return it to the composer so typing
+    // continues naturally, whether the picker was opened via the button or
+    // by typing "@". Defer to next tick so the caret lands at the end of
+    // the newly-inserted text rather than at whatever position the
+    // browser's default focus restoration picked.
+    setTimeout(() => {
+      const ta = taRef.current;
+      if (!ta) return;
+      ta.focus();
+      const end = ta.value.length;
+      try {
+        ta.setSelectionRange(end, end);
+      } catch {
+        /* IE-era browsers only — ignore */
+      }
+    }, 0);
+  };
+  const handleRemoveGlossaryTerm = (termId: string) => {
+    setAttachedGlossaryTerms((prev) => prev.filter((t) => t.id !== termId));
+  };
+
+  // ── Render ────────────────────────────────────────────────────────────────
+
+  const mainContent =
+    !datasource || !schema ? (
+      <div className="insight-page">
+        <div className="chat-scroll" ref={scrollRef}>
+          <SourceSelector onSelect={handleSourceSelect} />
+        </div>
+        <div
+          className="composer-wrap"
+          style={{ opacity: 0.4, pointerEvents: "none" }}
+        >
+          <div className="composer">
+            <div className="composer-box">
+              <textarea
+                rows={1}
+                placeholder="Select a data source first…"
+                disabled
+              />
+              <div className="composer-bar">
+                <button className="source-chip" disabled>
+                  <span className="dot-g" /> Select a data source
+                  <Icon name="chevronD" />
+                </button>
+              </div>
+            </div>
+            <p className="composer-hint">
+              InsightX reads your annotated schema &amp; glossary. Always verify
+              figures before reporting.
+            </p>
+          </div>
+        </div>
+      </div>
+    ) : (
+      (() => {
+        const empty = messages.length === 0 && !pendingTurn;
+        const suggestions = suggestionsData?.items.length
+          ? suggestionsData.items.map((s) => ({
+              icon: "history",
+              text: s.question,
+            }))
+          : [
+              {
+                icon: "chart",
+                text: "Show total deposits by branch this month",
+              },
+              { icon: "table", text: "List top 10 customers by loan balance" },
+              {
+                icon: "coins",
+                text: "What are the NPL ratios by sector this quarter?",
+              },
+              {
+                icon: "trend",
+                text: "Show me monthly transaction volume for the last 6 months",
+              },
+            ];
+        return (
+          <div className="insight-page">
+            <div className="chat-scroll" ref={scrollRef}>
+              {empty ? (
+                <div className="chat-empty fade-up">
+                  <div className="hi">
+                    <div className="spark">
+                      <Icon name="sparkle" size={22} />
+                    </div>
+                    <div>
+                      <h2>Ask your data</h2>
+                      {indexing && (
+                        <p
+                          style={{
+                            fontSize: 13,
+                            color: "var(--text-faint)",
+                            marginTop: 4,
+                          }}
+                        >
+                          Indexing schema <strong>{schema}</strong>…
+                          <span className="dots">
+                            <i />
+                            <i />
+                            <i />
+                          </span>
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <p className="lead">
+                    Query <strong>{datasource.name}</strong> /{" "}
+                    <code>{schema}</code> in plain language. InsightX writes the
+                    SQL, runs it, and explains the result.
+                  </p>
+                  <div className="suggest-grid">
+                    {suggestions.map((s, i) => (
+                      <button
+                        className="suggest-card"
+                        key={i}
+                        onClick={() => send(s.text)}
+                      >
+                        <span className="si">
+                          <Icon name={s.icon as never} />
+                        </span>
+                        {s.text}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="chat-col">
+                  {messages.map((m, i) =>
+                    m.role === "user" ? (
+                      <div className="msg-user fade-up" key={i}>
+                        <div className="bubble">{m.text}</div>
+                      </div>
+                    ) : (
+                      <div className="msg-assistant" key={i}>
+                        <div className="msg-avatar">
+                          <Icon name="sparkle" size={17} />
+                        </div>
+                        {m.cancelled ? (
+                          <div className="insight-body fade-up">
+                            {m.text && (
+                              <div
+                                className="insight-narrative"
+                                style={{ lineHeight: 1.65, marginBottom: 8 }}
+                              >
+                                {renderMarkdown(m.text)}
+                              </div>
+                            )}
+                            <div
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: 6,
+                                color: "var(--text-faint)",
+                                background: "var(--surface-2)",
+                                padding: "5px 11px",
+                                borderRadius: 99,
+                                fontSize: 12,
+                              }}
+                            >
+                              <Icon name="stop" size={11} />
+                              Stopped
+                            </div>
+                          </div>
+                        ) : m.error ? (
+                          <div className="insight-body fade-up">
+                            <div
+                              className="insight-narrative"
+                              style={{
+                                color: "var(--danger)",
+                                background: "var(--danger-soft)",
+                                padding: "12px 16px",
+                                borderRadius: 8,
+                                fontSize: 13,
+                              }}
+                            >
+                              ⚠ {m.error}
+                            </div>
+                          </div>
+                        ) : m.queryResult ? (
+                          <QueryResultCard
+                            result={m.queryResult}
+                            onFeedback={handleFeedback}
+                            question={
+                              m.queryResult.question ||
+                              (messages[i - 1]?.role === "user"
+                                ? messages[i - 1].text
+                                : "")
+                            }
+                            conversationId={conversationId}
+                            datasourceId={datasource?.id ?? ""}
+                          />
+                        ) : (
+                          <div className="insight-narrative fade-up">
+                            {renderMarkdown(m.text)}
+                          </div>
+                        )}
+                      </div>
+                    ),
+                  )}
+                  {pendingTurn && (
+                    <div className="msg-assistant fade-in">
+                      <div className="msg-avatar">
+                        <Icon name="sparkle" size={17} />
+                      </div>
+                      {streamingNarrative ? (
+                        <div className={isStreaming ? "ai-border-wrapper" : ""}>
+                          <div
+                            className="insight-narrative"
+                            style={{ lineHeight: "1.65" }}
+                          >
+                            {renderMarkdown(streamingNarrative)}
+                            {isStreaming && (
+                              <span
+                                style={{
+                                  marginLeft: 3,
+                                  animation: "blink 1s infinite",
+                                  fontWeight: "bold",
+                                  color: "var(--accent-text)",
+                                  fontSize: "16px",
+                                }}
+                              >
+                                ▊
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="thinking">
+                          {pendingStageLabel(pendingTurn)}
+                          <span className="dots">
+                            <i />
+                            <i />
+                            <i />
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Composer */}
+            <div className="composer-wrap">
+              <div className="composer">
+                {/* M8 — attached glossary terms show as removable chips just
+                    above the input, since selecting one attaches a REFERENCE
+                    (not inline text) — see GlossaryMentionPicker's docstring
+                    for why this isn't an inline "@"-while-typing autocomplete. */}
+                {attachedGlossaryTerms.length > 0 && (
+                  <div
+                    className="row"
+                    style={{ gap: 6, flexWrap: "wrap", marginBottom: 8 }}
+                  >
+                    {attachedGlossaryTerms.map((term) => (
+                      <span
+                        key={term.id}
+                        className="pill pill-blue"
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 5,
+                        }}
+                      >
+                        <Icon name="at" size={10} />
+                        {term.keyword}
+                        <button
+                          onClick={() => handleRemoveGlossaryTerm(term.id)}
+                          title="Remove reference"
+                          style={{
+                            background: "none",
+                            border: "none",
+                            cursor: "pointer",
+                            padding: 0,
+                            display: "inline-flex",
+                            color: "inherit",
+                          }}
+                        >
+                          <Icon name="x" size={10} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div
+                  className={pendingTurn ? "ai-border-wrapper" : undefined}
+                  style={{ position: "relative" }}
+                >
+                  {showGlossaryPicker && (
+                    <GlossaryMentionPicker
+                      datasourceId={datasource.id}
+                      excludeIds={attachedGlossaryTerms.map((t) => t.id)}
+                      onSelect={handleAttachGlossaryTerm}
+                      onClose={() => setShowGlossaryPicker(false)}
+                    />
+                  )}
+                  <div className="composer-box">
+                    <textarea
+                      ref={taRef}
+                      value={input}
+                      onChange={handleChange}
+                      onKeyDown={handleKey}
+                      rows={1}
+                      placeholder={`Ask about ${datasource.name} / ${schema}…`}
+                      disabled={!!pendingTurn}
+                    />
+                    <div className="composer-bar">
+                      {/* M8 — reference a glossary term for this message */}
+                      <button
+                        className="icon-btn"
+                        onClick={() => setShowGlossaryPicker((s) => !s)}
+                        title="Reference a glossary term"
+                        disabled={!!pendingTurn}
+                      >
+                        <Icon name="at" size={16} />
+                      </button>
+                      {/* Generates a whole-conversation PDF report — see
+                          component/insight/SaveInsightModal.tsx. Disabled
+                          until there's at least one completed turn to
+                          report on. */}
+                      <button
+                        className="btn btn-subtle btn-sm"
+                        onClick={() => setShowSaveInsightModal(true)}
+                        title="Generate a report for this whole conversation"
+                        disabled={messages.length === 0 || !!pendingTurn}
+                      >
+                        <Icon name="star" size={13} /> Save as Insight
+                      </button>
+                      {/* Functional source chip */}
+                      <button
+                        className="source-chip"
+                        onClick={handleNewConversation}
+                        title="Change data source"
+                      >
+                        <span className="dot-g" />
+                        {datasource.name} · {schema}
+                        <Icon name="chevronD" />
+                      </button>
+                      {pendingTurn ? (
+                        <button
+                          className="composer-send composer-stop"
+                          onClick={() => cancelMessage()}
+                          title="Stop generating"
+                        >
+                          <Icon name="stop" size={15} />
+                        </button>
+                      ) : (
+                        <button
+                          className="composer-send"
+                          disabled={!input.trim()}
+                          onClick={() => send()}
+                        >
+                          <Icon name="send" size={17} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <p className="composer-hint">
+                  InsightX reads your annotated schema &amp; glossary. Always
+                  verify figures before reporting.
+                </p>
+              </div>
+            </div>
+            {showSaveInsightModal && conversationId && (
+              <SaveInsightModal
+                conversationId={conversationId}
+                defaultTitle={`${datasource.name} — ${new Date().toLocaleDateString()}`}
+                onClose={() => setShowSaveInsightModal(false)}
+                onSaved={() => mutate(matchesInsightsList)}
+              />
+            )}
+          </div>
+        );
+      })()
+    );
+
+  return (
+    <>
+      {insightIdParam ? (
+        <InsightViewer
+          insightId={insightIdParam}
+          onClose={() => router.push("/insight")}
+          onDeleted={() => mutate(matchesInsightsList)}
+        />
+      ) : (
+        <>
+          {!connected && (
+            <div
+              style={{
+                padding: "8px 16px",
+                fontSize: 12,
+                textAlign: "center",
+                background: "var(--danger-soft)",
+                color: "var(--danger)",
+              }}
+            >
+              ⚠ {connectError ?? "Connecting to the chat server…"}
+            </div>
+          )}
+          {mainContent}
+        </>
+      )}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Page export
+// ---------------------------------------------------------------------------
+
+export default function InsightPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="insight-page">
+          <div className="chat-scroll" />
+        </div>
+      }
+    >
+      <InsightChat />
+    </Suspense>
+  );
+}

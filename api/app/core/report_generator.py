@@ -1,0 +1,329 @@
+"""
+app/core/report_generator.py
+
+M4 — "Save as Insight" report generation.
+
+Two steps, kept in one module since neither is reusable independently:
+  1. generate_synthesis() — one LLM call over the WHOLE conversation,
+     producing a cohesive narrative that ties findings together across
+     turns (as opposed to the per-turn narratives already stored on each
+     ChatMessage, which this reuses rather than re-generates).
+  2. build_report_pdf() — assembles the synthesis + per-turn detail
+     (question, narrative, a data preview table, the SQL) into a PDF via
+     reportlab, entirely in memory (io.BytesIO — nothing touches local
+     disk, since the result goes straight to MinIO).
+
+Chart images are rendered server-side via app/core/chart_renderer.py
+(matplotlib, headless) from the SAME `visualization` JSON envelope already
+persisted on each ChatMessage — no frontend involvement needed, since the
+"Save as Insight" request is (and stays) a single blocking JSON POST with
+no chart upload step. kpi_card is the one exception: rendered as a native
+reportlab flowable (_kpi_card_flowable below) rather than an image, since a
+single number reads sharper as real PDF text than as a rasterized PNG.
+Raw SQL is deliberately NOT included in the report — this is a business
+document, not a debugging artifact; the data table already shows what the
+query returned, which is what a report reader actually needs.
+"""
+from __future__ import annotations
+
+import io
+import json
+import logging
+from typing import Any, Optional
+from xml.sax.saxutils import escape as _xml_escape
+
+from langchain_core.messages import HumanMessage, SystemMessage
+from sqlalchemy.ext.asyncio import AsyncSession
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import letter
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib.units import inch
+from reportlab.platypus import (
+    Image,
+    KeepTogether,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
+
+from app.core.chart_renderer import render_visualization_png
+from app.core.llm_factory import get_chat
+
+logger = logging.getLogger(__name__)
+
+# Data preview rows shown per turn in the PDF — this is a printed report,
+# not a data export (the CSV/download options already cover "give me every
+# row"), so a short preview plus the row count is what's actually useful
+# on a page.
+_MAX_PREVIEW_ROWS_PER_TURN = 15
+_MAX_PREVIEW_COLS_PER_TURN = 6   # wide result sets get truncated column-wise too, to fit the page
+
+
+_SYNTHESIS_SYSTEM_PROMPT = (
+    "You are a senior financial analyst writing the executive summary of a "
+    "bank management report. You will be given a sequence of questions and "
+    "the findings that answered each one. Write a concise, professional "
+    "synthesis (2-4 short paragraphs — NOT 4-8) that pulls the key findings "
+    "into a single coherent narrative for a busy executive reader.\n\n"
+    "Hard rules:\n"
+    "- STATE EACH FIGURE ONCE. Do not repeat the same number, percentage, or "
+    "finding in more than one sentence or paragraph — say it, then move on.\n"
+    "- STAY GROUNDED. Only report what the data actually shows (counts, "
+    "totals, comparisons, trends). NEVER speculate about causes, motives, "
+    "or implications the query didn't measure (e.g. don't infer WHY a "
+    "number is what it is, or what it means for strategy/marketing/"
+    "business model, unless the data itself answers that).\n"
+    "- NO FILLER. Cut hedging and throat-clearing phrases like 'it's worth "
+    "noting', 'this is a significant finding', 'ultimately', 'as we move "
+    "forward' — every sentence should carry a fact.\n"
+    "- GROUP, DON'T LIST. Combine related findings into one paragraph rather "
+    "than restating each question-and-answer pair in sequence.\n"
+    "- Use precise, formal business language — plain declarative sentences, "
+    "not marketing tone.\n\n"
+    "Respond with ONLY the narrative prose — no markdown headers, no "
+    "preamble, no bullet lists."
+)
+
+
+async def generate_synthesis(
+    turns: list[dict],
+    *,
+    tenant_id: str,
+    db: AsyncSession,
+) -> str:
+    """
+    turns: [{"question": str, "narrative": str}, ...] — one entry per
+    successful chat turn, in order. M9 — routes through the LLM factory
+    (purpose="narrative"), so a tenant that has switched narrative
+    generation to OpenRouter gets the same cloud model here too, keeping
+    the report tone consistent with the per-turn narratives already in
+    the conversation.
+    """
+    if not turns:
+        return "This conversation has no completed queries to summarise yet."
+
+    body = "\n\n".join(
+        f"Q{i+1}: {t['question']}\nFindings: {t['narrative']}"
+        for i, t in enumerate(turns)
+    )
+
+    try:
+        llm = await get_chat(
+            purpose="narrative",
+            tenant_id=tenant_id,
+            db=db,
+            temperature=0.3,
+            num_predict=1024,
+        )
+        response = await llm.ainvoke([
+            SystemMessage(content=_SYNTHESIS_SYSTEM_PROMPT),
+            HumanMessage(content=body),
+        ])
+        text = (response.content or "").strip()
+        if text:
+            return text
+        raise ValueError("Model returned an empty synthesis")
+    except Exception as exc:
+        logger.warning("Report synthesis LLM call failed, using fallback: %s", exc)
+        # Fallback: concatenate the per-turn narratives plainly rather than
+        # failing the whole report — a less polished summary is still a
+        # working report.
+        return "\n\n".join(f"• {t['narrative']}" for t in turns)
+
+
+def _esc(text: Optional[str]) -> str:
+    """Escapes text for safe use inside a reportlab Paragraph (which parses
+    a subset of XML/HTML markup — raw '<'/'>'/'&' from SQL or narrative
+    text would otherwise break rendering or be silently mis-parsed)."""
+    return _xml_escape(text or "")
+
+
+def _build_styles():
+    styles = getSampleStyleSheet()
+    styles.add(ParagraphStyle(
+        name="ReportTitle", parent=styles["Title"], fontSize=22, spaceAfter=4,
+    ))
+    styles.add(ParagraphStyle(
+        name="ReportMeta", parent=styles["Normal"], fontSize=9.5,
+        textColor=colors.HexColor("#6b7280"), spaceAfter=16,
+    ))
+    styles.add(ParagraphStyle(
+        name="SectionHeading", parent=styles["Heading1"], fontSize=15, spaceBefore=18, spaceAfter=8,
+    ))
+    styles.add(ParagraphStyle(
+        name="TurnQuestion", parent=styles["Heading2"], fontSize=11.5,
+        textColor=colors.HexColor("#1f2937"), spaceBefore=14, spaceAfter=4,
+    ))
+    styles.add(ParagraphStyle(
+        name="TurnNarrative", parent=styles["Normal"], fontSize=10, leading=14, spaceAfter=6,
+    ))
+    styles.add(ParagraphStyle(
+        name="TableCaption", parent=styles["Normal"], fontSize=8.5,
+        textColor=colors.HexColor("#6b7280"), spaceBefore=2, spaceAfter=10,
+    ))
+    styles.add(ParagraphStyle(
+        name="KpiValue", parent=styles["Normal"], fontSize=22, leading=26,
+        textColor=colors.HexColor("#1f2937"), spaceBefore=4, spaceAfter=0,
+    ))
+    styles.add(ParagraphStyle(
+        name="KpiLabel", parent=styles["Normal"], fontSize=9.5,
+        textColor=colors.HexColor("#6b7280"), spaceBefore=0, spaceAfter=8,
+    ))
+    return styles
+
+
+def _format_kpi_value(value: Any, unit: Optional[str]) -> str:
+    if isinstance(value, bool):
+        text = str(value)
+    elif isinstance(value, (int, float)):
+        text = f"{value:,.0f}" if float(value).is_integer() else f"{value:,.2f}"
+    else:
+        text = str(value)
+    return f"{text} {unit}".strip() if unit else text
+
+
+def _kpi_card_flowable(viz: dict, styles) -> list:
+    """
+    Native reportlab text, not an image — a single headline number reads
+    sharper as real PDF text (crisp at any zoom/print size) than as a
+    rasterized chart, and there's no axes/legend/series to justify the
+    overhead of a matplotlib figure for one value.
+    """
+    data = viz.get("data") or {}
+    value = data.get("value")
+    if value is None:
+        return []
+    label = data.get("label") or viz.get("title") or ""
+    value_text = _format_kpi_value(value, data.get("unit"))
+
+    flowables = [Paragraph(_esc(value_text), styles["KpiValue"])]
+    if label:
+        flowables.append(Paragraph(_esc(str(label)), styles["KpiLabel"]))
+    delta = data.get("delta") or {}
+    if delta.get("value") is not None:
+        direction = {"up": "▲", "down": "▼", "flat": "→"}.get(delta.get("direction"), "")
+        delta_text = f"{direction} {delta['value']}% {_esc(str(delta.get('label') or ''))}".strip()
+        flowables.append(Paragraph(delta_text, styles["KpiLabel"]))
+    return flowables
+
+
+def _chart_image_flowable(viz: Optional[dict]) -> list:
+    """[Image, Spacer] for one turn's chart, or [] if there's nothing to
+    rasterize (no visualization, or a vizType chart_renderer doesn't cover —
+    see its module docstring for the exact list)."""
+    if not viz:
+        return []
+    png_bytes = render_visualization_png(viz)
+    if not png_bytes:
+        return []
+    # Matches chart_renderer._FIGSIZE's 7.2:4.0 aspect ratio so the image
+    # isn't stretched — the page's content width (letter minus 0.75in
+    # margins each side) is 7.0in, so 6.4in leaves a small margin of its own.
+    width = 6.4 * inch
+    height = width * (4.0 / 7.2)
+    return [Image(io.BytesIO(png_bytes), width=width, height=height), Spacer(1, 6)]
+
+
+def _data_table_flowable(columns: list[str], rows: list[list[Any]], row_count: int, styles) -> list:
+    """Returns [Table, Paragraph(caption)] for one turn's result preview, or [] if there's no data."""
+    if not columns or not rows:
+        return []
+
+    cols = columns[:_MAX_PREVIEW_COLS_PER_TURN]
+    preview = rows[:_MAX_PREVIEW_ROWS_PER_TURN]
+
+    header = [Paragraph(f"<b>{_esc(str(c))}</b>", styles["TableCaption"]) for c in cols]
+    data = [header]
+    for row in preview:
+        cells = [str(c) for c in row[:_MAX_PREVIEW_COLS_PER_TURN]]
+        data.append([Paragraph(_esc(cell)[:60], styles["TableCaption"]) for cell in cells])
+
+    table = Table(data, hAlign="LEFT", repeatRows=1)
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f3f4f6")),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#e5e7eb")),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("TOPPADDING", (0, 0), (-1, -1), 3),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ("LEFTPADDING", (0, 0), (-1, -1), 5),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+    ]))
+
+    caption_bits = [f"Showing {len(preview)} of {row_count:,} rows"]
+    if len(columns) > _MAX_PREVIEW_COLS_PER_TURN:
+        caption_bits.append(f"{len(columns) - _MAX_PREVIEW_COLS_PER_TURN} column(s) omitted for width")
+    caption = Paragraph(" — ".join(caption_bits), styles["TableCaption"])
+
+    return [table, caption]
+
+
+def build_report_pdf(
+    *,
+    title: str,
+    datasource_name: str,
+    conversation_title: str,
+    generated_at: str,
+    synthesis: str,
+    turns: list[dict],
+) -> bytes:
+    """
+    turns: [{
+        "question": str, "narrative": str, "visualization": dict | None,
+        "columns": list[str], "rows": list[list], "row_count": int,
+    }, ...]
+
+    Pure function — takes already-fetched/already-generated content and
+    returns PDF bytes. No I/O here (DB/LLM/MinIO all happen in
+    app/modules/insights/service.py, which calls generate_synthesis() above
+    and then this).
+    """
+    styles = _build_styles()
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf, pagesize=letter,
+        topMargin=0.75 * inch, bottomMargin=0.75 * inch,
+        leftMargin=0.75 * inch, rightMargin=0.75 * inch,
+        title=title,
+    )
+
+    story: list = [
+        Paragraph(_esc(title), styles["ReportTitle"]),
+        Paragraph(
+            f"{_esc(datasource_name)} &nbsp;·&nbsp; {_esc(conversation_title)} "
+            f"&nbsp;·&nbsp; Generated {_esc(generated_at)}",
+            styles["ReportMeta"],
+        ),
+        Paragraph("Executive Summary", styles["SectionHeading"]),
+    ]
+    for para in synthesis.split("\n\n"):
+        para = para.strip()
+        if para:
+            story.append(Paragraph(_esc(para), styles["TurnNarrative"]))
+    story.append(Spacer(1, 8))
+
+    if turns:
+        story.append(Paragraph("Detailed Findings", styles["SectionHeading"]))
+        for i, turn in enumerate(turns, start=1):
+            turn_block: list = [
+                Paragraph(f"{i}. {_esc(turn['question'])}", styles["TurnQuestion"]),
+                Paragraph(_esc(turn.get("narrative") or ""), styles["TurnNarrative"]),
+            ]
+            viz = turn.get("visualization")
+            if viz and viz.get("vizType") == "kpi_card":
+                turn_block.extend(_kpi_card_flowable(viz, styles))
+            else:
+                turn_block.extend(_chart_image_flowable(viz))
+            turn_block.extend(_data_table_flowable(
+                turn.get("columns") or [], turn.get("rows") or [],
+                turn.get("row_count") or 0, styles,
+            ))
+            # KeepTogether: best-effort — reportlab will still split a turn
+            # across pages if the block genuinely doesn't fit on one, but
+            # this avoids a question getting orphaned from its own answer
+            # on a page break for the common case.
+            story.append(KeepTogether(turn_block))
+
+    doc.build(story)
+    return buf.getvalue()

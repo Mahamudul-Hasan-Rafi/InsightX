@@ -1,0 +1,100 @@
+# api/app/core/guards.py
+#
+# FastAPI dependency factory for role-based access control.
+#
+# Pattern from the project guide:
+#   Depends(require_role("feat:datasource:create"))
+#
+# The factory returns a dependency that:
+#   1. Resolves the current user (from cookie or Bearer header via get_current_user)
+#   2. Checks whether the user holds the required role
+#   3. Raises 403 if not — the route handler is never reached
+#   4. Returns the current_user dict so the route can read claims (tenant_id, id, etc.)
+#
+# Admins (insightx-admin realm role) bypass all role checks.
+
+from typing import Callable
+
+from fastapi import Depends, HTTPException, status
+
+from app.core.security import get_current_user
+
+
+def require_role(role: str) -> Callable:
+    """
+    Return a FastAPI dependency that enforces a single role.
+
+    Usage:
+        @router.post("/")
+        async def create(..., current_user: dict = Depends(require_role("feat:datasource:create"))):
+            ...
+
+    Adding a new guarded operation = one Depends() call. Nothing else changes.
+    """
+    def _checker(current_user: dict = Depends(get_current_user)) -> dict:
+        realm_roles:  list[str] = current_user.get("roles", [])
+        client_roles: list[str] = current_user.get("client_roles", [])
+
+        # insightx-admin (realm role) bypasses all feature-level checks
+        if "insightx-admin" in realm_roles:
+            return current_user
+
+        if role not in client_roles:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have permission to perform this action. "
+                       "Please contact your administrator.",
+            )
+        return current_user
+
+    # Give the inner function a unique name so FastAPI generates distinct dependency keys
+    _checker.__name__ = f"require_role_{role.replace(':', '_')}"
+    return _checker
+
+
+# ── Fine-grained, per-resource permission sets ──────────────────────────────
+#
+# Unlike require_role() (all-or-nothing per operation), these derive the SET
+# of resource names a user may act on from their client_roles — used to
+# filter query results / candidate lists rather than reject a whole request.
+#
+# feat:{datasource_name}:read — which datasources a user may see/use at all.
+# table:{table_name}:read     — which tables within an allowed datasource a
+#                                user's queries may actually touch.
+#
+# Roles are provisioned automatically by app/core/keycloak_roles.py.
+
+def _parse_role(role: str) -> tuple[str, str, str] | None:
+    """Split "prefix:name:permission" into its 3 parts, or None if malformed."""
+    parts = role.split(":")
+    if len(parts) != 3:
+        return None
+    return parts[0], parts[1], parts[2]
+
+
+def _allowed_names(current_user: dict, prefix: str) -> set[str] | None:
+    """
+    Returns the set of resource names granted via "{prefix}:{name}:read"
+    client roles, or None if the user is unrestricted (same insightx-admin
+    bypass require_role() uses — an empty set would incorrectly mean "no
+    access to anything," so "no restriction" needs its own sentinel).
+    """
+    if "insightx-admin" in current_user.get("roles", []):
+        return None
+
+    names: set[str] = set()
+    for role in current_user.get("client_roles", []):
+        parsed = _parse_role(role)
+        if parsed and parsed[0] == prefix and parsed[2] == "read":
+            names.add(parsed[1])
+    return names
+
+
+def get_allowed_datasources(current_user: dict) -> set[str] | None:
+    """Datasource names this user may see/use — None means unrestricted."""
+    return _allowed_names(current_user, "feat")
+
+
+def get_allowed_tables(current_user: dict) -> set[str] | None:
+    """Table names this user's queries may touch — None means unrestricted."""
+    return _allowed_names(current_user, "table")

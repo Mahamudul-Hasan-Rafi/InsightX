@@ -1,0 +1,277 @@
+/* ============================================================================
+   visualization.css — styling for <VisualizationRenderer /> and all sub-types.
+
+   Everything here is built from the platform design tokens declared in
+   web/app/design.css (--surface, --border, --text*, --c1..--c7, --r-*,
+   --shadow-*, --font, --mono), which in turn resolve to the brand palette in
+   web/app/globals.css. No new palette is introduced; the goal is that these
+   render as a native part of InsightX, not a bolted-on chart library.
+
+   The var() calls here deliberately carry NO colour fallback. design.css is
+   loaded globally in app/layout.tsx, so a fallback could never fire — all it
+   did was park a copy of the old palette in the file, which then silently
+   went stale when the brand changed. Non-colour fallbacks (radii, font
+   stacks) are kept, since those are genuine defaults.
+
+   All selectors are namespaced under `.viz-` and the components never assume a
+   fixed pixel width — they flow to their container (chat bubble → full page).
+   ========================================================================== */
+
+/* ── Card shell ─────────────────────────────────────────────────────────── */
+.viz-card {
+  margin: 0;
+  width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg, 16px);
+  box-shadow: var(--shadow-sm);
+  font-family: var(--font, system-ui, sans-serif);
+  color: var(--text);
+  overflow: hidden;
+  container-type: inline-size; /* enables width-aware tweaks below */
+}
+
+.viz-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 10px;
+}
+.viz-card-titles { min-width: 0; }
+.viz-card-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.viz-card-subtitle {
+  margin: 2px 0 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+.viz-card-aside { flex-shrink: 0; }
+.viz-card-body { padding: 4px 16px 16px; }
+.viz-card-body--flush { padding: 0; }
+
+/* ── Responsive canvas frame ────────────────────────────────────────────── */
+.viz-chart-frame {
+  position: relative; /* Chart.js responsive sizing anchors to this */
+  width: 100%;
+  min-width: 0;
+}
+
+/* ── Shared states ──────────────────────────────────────────────────────── */
+.viz-skeleton,
+.viz-empty,
+.viz-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 120px;
+  padding: 20px;
+  font-family: var(--font, system-ui, sans-serif);
+  font-size: 13px;
+  text-align: center;
+}
+.viz-skeleton { flex-direction: column; color: var(--text-faint); }
+.viz-skeleton-text { font-size: 12px; }
+.viz-empty { color: var(--text-faint); flex-direction: column; }
+.viz-error {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-radius: var(--r-md, 12px);
+  align-items: flex-start;
+  text-align: left;
+}
+.viz-error-title { font-weight: 600; }
+.viz-error-detail {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-family: var(--mono, monospace);
+  overflow-wrap: anywhere;
+}
+
+.viz-spinner {
+  width: 20px;
+  height: 20px;
+  border: 2.5px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: viz-spin 0.7s linear infinite;
+}
+@keyframes viz-spin { to { transform: rotate(360deg); } }
+
+/* ── KPI card ───────────────────────────────────────────────────────────── */
+.viz-kpi { display: flex; flex-direction: column; gap: 8px; }
+.viz-kpi-value {
+  font-size: clamp(1.6rem, 6cqw, 2.4rem); /* scales with card width */
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.05;
+  color: var(--text);
+}
+.viz-kpi-label { font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.viz-kpi-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.viz-kpi-delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.viz-kpi-delta--up { color: var(--success); background: var(--success-soft); }
+.viz-kpi-delta--down { color: var(--danger); background: var(--danger-soft); }
+.viz-kpi-delta--flat { color: var(--text-muted); background: var(--surface-2); }
+.viz-kpi-delta-note { font-size: 11px; font-weight: 500; color: var(--text-faint); }
+.viz-kpi-spark { width: 100%; height: 40px; margin-top: 2px; }
+
+/* ── Tables (data + pivot) ──────────────────────────────────────────────── */
+.viz-table-scroll { width: 100%; overflow-x: auto; }
+.viz-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.viz-table thead th {
+  position: sticky;
+  top: 0;
+  text-align: left;
+  font-weight: 700;
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  background: var(--surface-2);
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.viz-table tbody td {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--text);
+}
+.viz-table tbody tr:last-child td { border-bottom: none; }
+.viz-table tbody tr:hover td { background: var(--surface-2); }
+.viz-table .viz-td--right, .viz-table .viz-th--right { text-align: right; }
+.viz-table .viz-td--center, .viz-table .viz-th--center { text-align: center; }
+.viz-table tfoot td {
+  padding: 9px 12px;
+  font-weight: 700;
+  background: var(--surface-2);
+  border-top: 1px solid var(--border);
+  color: var(--text);
+}
+.viz-table--sortable thead th { cursor: pointer; user-select: none; }
+.viz-sort-caret { margin-left: 4px; opacity: 0.55; font-size: 10px; }
+
+.viz-pivot-rowhead {
+  font-weight: 600;
+  color: var(--text);
+  background: var(--surface);
+  position: sticky;
+  left: 0;
+}
+
+/* ── Pagination ─────────────────────────────────────────────────────────── */
+.viz-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border-soft);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.viz-pagination-range { font-variant-numeric: tabular-nums; }
+.viz-pagination-controls { display: flex; gap: 6px; }
+.viz-page-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm, 8px);
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.viz-page-btn:hover:not(:disabled) { background: var(--surface-2); border-color: var(--border-strong); }
+.viz-page-btn:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 1px; }
+.viz-page-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* ── Legend (below chart on narrow) ─────────────────────────────────────── */
+.viz-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 10px 4px 2px;
+  justify-content: center;
+}
+.viz-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.viz-legend-swatch { width: 10px; height: 10px; border-radius: 3px; flex-shrink: 0; }
+
+/* ── Gauge ──────────────────────────────────────────────────────────────── */
+.viz-gauge-wrap { position: relative; width: 100%; }
+.viz-gauge-readout {
+  position: absolute;
+  left: 0; right: 0;
+  bottom: 6%;
+  text-align: center;
+  pointer-events: none;
+}
+.viz-gauge-value {
+  font-size: clamp(1.3rem, 7cqw, 2rem);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  line-height: 1;
+}
+.viz-gauge-label { font-size: 11.5px; font-weight: 600; color: var(--text-muted); margin-top: 2px; }
+
+/* ── Map ────────────────────────────────────────────────────────────────── */
+.viz-map { width: 100%; }
+.viz-map-leaflet { width: 100%; border-radius: var(--r-md, 12px); overflow: hidden; }
+.viz-choropleth-legend {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.viz-choropleth-scale {
+  height: 8px;
+  flex: 1;
+  border-radius: 999px;
+  min-width: 60px;
+}
+
+/* Container-width tweaks: tighten paddings inside very narrow bubbles. */
+@container (max-width: 380px) {
+  .viz-card-head { padding: 12px 12px 8px; }
+  .viz-card-body { padding: 2px 12px 12px; }
+  .viz-table thead th, .viz-table tbody td { padding: 8px 9px; }
+}

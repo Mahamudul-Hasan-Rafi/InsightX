@@ -1,0 +1,45 @@
+services:
+
+  # ── FastAPI backend ────────────────────────────────────────────────────────
+  app:
+    build:
+      context:    ./api
+      dockerfile: Dockerfile
+    restart: unless-stopped
+
+    env_file: ./api/.env
+
+    environment:
+      SECURE_FILES_DIR: /app/secure-uploads
+
+    volumes:
+      - secure_uploads:/app/secure-uploads
+    ports:
+      - "8091:8091"
+
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8091/docs', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  # ── Next.js frontend ───────────────────────────────────────────────────────
+  web:
+    build:
+      context:    ./web
+      dockerfile: Dockerfile
+
+    env_file: ./web/.env
+
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "5500:5500"
+
+# ── Volumes ────────────────────────────────────────────────────────────────
+volumes:
+  secure_uploads:
+    driver: local

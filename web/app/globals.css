@@ -1,0 +1,499 @@
+@import "tailwindcss";
+
+/* ═════════════════════════════════════════════════════════════════════════
+   InsightX — THEME SOURCE OF TRUTH
+   ═════════════════════════════════════════════════════════════════════════
+
+   ▸ THIS FILE IS THE ONLY PLACE IN THE APP THAT CONTAINS A LITERAL COLOR. ◂
+
+   To re-theme the entire product, change the five hex values in the
+   "1 — SEEDS" block below. Everything else — surfaces, borders, text, focus
+   rings, gradients, shadows, chart series, hover/press states — is derived
+   from those seeds with `color-mix()`, so they all move together and keep
+   the same relationship to one another.
+
+   ── THE DESIGN, IN ONE PARAGRAPH ───────────────────────────────────────
+   The interface is GRAY. Page, cards, hairlines, table rules, body copy,
+   labels, disabled states: all neutral cool gray. BLUE is spent only where
+   it means something — the primary action, the active nav item, a link, the
+   focus ring, a selected row, the brand mark, and series #1 in a chart.
+   That restraint IS the design: colour reads as information because almost
+   nothing else is coloured. If a new surface "needs" to be blue, the answer
+   is almost always gray.
+
+   The one hue outside blue/gray is STATUS (green/amber/red). Those are
+   functional, not decorative — a destructive action must not be mistakable
+   for a primary one — and they appear only in pills, toasts and deltas.
+
+   ── LAYERING ───────────────────────────────────────────────────────────
+   Each layer may only read the layer above it:
+
+     1. SEEDS         the raw brand hexes + the gray anchor    ← EDIT HERE
+     2. GRAY RAMP     50→900, the interface's actual palette
+     3. BLUE RAMP     50→900, the accent
+     4. SURFACES      page / card / sidebar / border / text (all gray)
+     5. ACCENT        the blue roles + focus ring
+     6. STATUS        success / warn / danger / slate
+     7. DATA VIZ      the ordered chart series palette
+     8. COMPOSITES    gradients, scrims, shadows, code-block colours
+     9. VENDOR        third-party product colours (DB engine logos)
+    10. TAILWIND      exposes the tokens as Tailwind utility classes
+
+   `design.css` consumes these as SEMANTIC aliases (--accent, --surface,
+   --text, …). Components read those semantic names — never a seed, never a
+   ramp step, never a literal — so a component keeps working no matter what
+   the palette becomes.
+
+   WHY color-mix AND NOT PRE-COMPUTED HEXES: a pre-computed ramp goes stale
+   the moment someone edits a seed, which is exactly the failure mode this
+   file exists to prevent. `in oklab` mixes in a perceptually-uniform space,
+   so "50% toward white" lightens by a consistent perceived amount whatever
+   hue the seed happens to be.
+
+   CONTRAST: every pairing the UI actually renders was measured, and the
+   ratios are noted inline. Body/muted text, button labels and pill text all
+   clear WCAG AA (4.5:1). Keep it that way when editing a seed.
+   ═════════════════════════════════════════════════════════════════════════ */
+
+:root {
+  /* ───────────────────────────────────────────────────────────────────────
+     1 — SEEDS  ▸ THE ONLY VALUES YOU NEED TO EDIT TO RE-THEME ◂
+     ─────────────────────────────────────────────────────────────────────── */
+
+  /* Brand Blue (Primary) — the accent. 6.1:1 on white, so white text on it
+     and it as text on white both pass AA. Keep a replacement at or above. */
+  --brand-primary: #2062af;
+
+  /* Sky Blue — the light end of the blue ramp: hover tints, chart series,
+     the bright end of a gradient. 2.9:1 on white, so never small text. */
+  --brand-sky: #599ceb;
+
+  /* Soft Blue — the selected/active fill. Behind an active nav item, a
+     selected row, a blue pill. Never text. */
+  --brand-soft: #dbe3f2;
+
+  /* Brand Navy (Secondary) — the dark end of the blue ramp: pressed states,
+     deep gradient stops, chart series. 14.9:1 on white. */
+  --brand-navy: #002654;
+
+  /* Gray anchor — the darkest gray, and the ONE value that sets how cool
+     every neutral in the app is. It carries a slight blue cast so the gray
+     sits with the brand instead of fighting it; push it toward #202020 for
+     a warmer, more neutral interface, or toward #17223a for a cooler one.
+     This is the colour of body text, so it must stay very dark. */
+  --gray-ink: #1c2637;
+
+  /* ───────────────────────────────────────────────────────────────────────
+     2 — GRAY RAMP  ▸ this is what the interface is actually made of ◂
+     Ten steps of --gray-ink over white. Contrast vs white noted per step.
+     ─────────────────────────────────────────────────────────────────────── */
+  --gray-900: var(--gray-ink); /* #1c2637 · 15.2 — body text, headings */
+  --gray-800: color-mix(in oklab, var(--gray-ink) 88%, white); /* 11.1 */
+  --gray-700: color-mix(in oklab, var(--gray-ink) 68%, white); /*  6.0 — muted text */
+  --gray-600: color-mix(in oklab, var(--gray-ink) 50%, white); /*  3.4 — faint text */
+  --gray-500: color-mix(in oklab, var(--gray-ink) 37%, white); /*  2.4 — icons at rest */
+  --gray-400: color-mix(in oklab, var(--gray-ink) 25%, white); /*  1.8 — strong border */
+  --gray-300: color-mix(in oklab, var(--gray-ink) 15.5%, white); /* 1.4 — default border */
+  --gray-200: color-mix(in oklab, var(--gray-ink) 9%, white); /*  1.2 — hairline, hover fill */
+  --gray-100: color-mix(in oklab, var(--gray-ink) 5%, white); /*  1.1 — subtle fill */
+  --gray-50: color-mix(in oklab, var(--gray-ink) 2.6%, white); /* 1.05 — page canvas */
+
+  /* ───────────────────────────────────────────────────────────────────────
+     3 — BLUE RAMP  (built from the four brand seeds)
+     Spend these deliberately — see "THE DESIGN, IN ONE PARAGRAPH" above.
+     ─────────────────────────────────────────────────────────────────────── */
+  --blue-900: var(--brand-navy); /* #002654 · 14.9 */
+  --blue-800: color-mix(in oklab, var(--brand-primary) 45%, var(--brand-navy)); /* 10.3 — pressed */
+  --blue-700: color-mix(in oklab, var(--brand-primary) 80%, var(--brand-navy)); /*  7.4 — hover, blue text */
+  --blue-600: var(--brand-primary); /* #2062af · 6.1 — THE accent */
+  --blue-500: color-mix(in oklab, var(--brand-primary) 45%, var(--brand-sky)); /* 4.0 */
+  --blue-400: var(--brand-sky); /* #599ceb · 2.9 */
+  --blue-300: color-mix(in oklab, var(--brand-sky) 72%, white); /* 2.1 */
+  --blue-200: color-mix(in oklab, var(--brand-soft) 70%, var(--brand-sky)); /* 1.6 */
+  --blue-100: var(--brand-soft); /* #dbe3f2 · 1.3 — selected fill */
+  --blue-50: color-mix(in oklab, var(--brand-soft) 45%, white); /* 1.1 — subtle blue fill */
+
+  /* ───────────────────────────────────────────────────────────────────────
+     4 — SURFACES, BORDERS, TEXT  ▸ all gray, no exceptions ◂
+     ─────────────────────────────────────────────────────────────────────── */
+
+  /* The canvas is a hair off-white and cards are pure white, so a card reads
+     as raised without needing a heavy shadow to say so. The sidebar is white
+     too — a crisp white rail against the gray canvas, separated by a rule
+     rather than by a fill, which keeps the chrome quiet. */
+  --tone-bg: var(--gray-50);
+  --tone-surface: #ffffff;
+  --tone-surface-2: var(--gray-100); /* row hover, inset panels */
+  --tone-surface-3: var(--gray-200); /* pressed / track / disabled */
+  --tone-sidebar: #ffffff;
+
+  /* Three border weights. Default hairlines are deliberately faint — a table
+     with 1.4:1 rules reads as structured; one with 3:1 rules reads as a
+     cage. --tone-border-strong is for controls with a real edge (input at
+     rest, toggle track); --tone-border-accent is the focus/selected edge. */
+  --tone-border-soft: var(--gray-200);
+  --tone-border: var(--gray-300);
+  --tone-border-strong: var(--gray-400);
+  --tone-border-accent: var(--blue-600);
+
+  --tone-text: var(--gray-900); /* 15.2 on white, 14.4 on the canvas */
+  --tone-text-muted: var(--gray-700); /*  6.0 on white,  5.4 on surface-2 */
+  --tone-text-faint: var(--gray-600); /*  3.4 — timestamps, eyebrows, units.
+      Below AA on purpose: this tier is for text that is decoration or
+      redundant metadata. Anything a user must READ belongs in -muted. */
+  --tone-text-on-accent: #ffffff; /* 6.1 on --blue-600 */
+
+  /* ───────────────────────────────────────────────────────────────────────
+     5 — ACCENT  (the blue roles)
+     ─────────────────────────────────────────────────────────────────────── */
+  --accent-base: var(--blue-600);
+  --accent-hover-c: var(--blue-700);
+  --accent-press-c: var(--blue-800);
+
+  /* Three fill weights behind active nav, selected rows, pills, icon tiles. */
+  --accent-fill: var(--blue-50);
+  --accent-fill-2: var(--blue-100);
+  --accent-fill-3: var(--blue-200);
+
+  /* Blue TEXT sits one step darker than blue fills so a 12px label on
+     --accent-fill still clears AA (6.6:1) — and 5.8:1 even on -fill-2. */
+  --accent-ink: var(--blue-700);
+
+  /* Focus ring. The ring is a soft blue halo; the element's BORDER goes to
+     --tone-border-accent at the same time, and that border is what carries
+     the 3:1 non-text contrast WCAG 2.4.11 asks for (4.4:1 against the
+     gray-300 edge it replaces). The halo alone would not be enough. */
+  --accent-ring: color-mix(in oklab, var(--blue-500) 32%, transparent);
+  --accent-ring-strong: color-mix(in oklab, var(--blue-500) 50%, transparent);
+
+  /* ───────────────────────────────────────────────────────────────────────
+     6 — STATUS  (the only non-blue, non-gray hues in the system)
+     Each is paired with a 10%-over-white fill mixed from its own seed, so a
+     pill re-tints automatically if a seed changes. Ratios below are: on
+     white · on its own -soft fill. Both clear AA — pill text runs 11–13px.
+     ─────────────────────────────────────────────────────────────────────── */
+  --status-success: #0f7a4e; /* 5.4 · 4.7 */
+  --status-warn: #8f6210; /* 5.4 · 4.7 — amber must sit this deep to clear AA */
+  --status-danger: #b42318; /* 6.6 · 5.6 */
+  --status-slate: var(--gray-700); /* 6.0 · 5.1 — the neutral 4th category.
+      Replaced a purple that had no business in a blue-and-gray system; a
+      plain gray pill is the honest way to say "some other category". */
+
+  --status-success-soft: color-mix(in oklab, var(--status-success) 10%, white);
+  --status-warn-soft: color-mix(in oklab, var(--status-warn) 10%, white);
+  --status-danger-soft: color-mix(in oklab, var(--status-danger) 10%, white);
+  --status-slate-soft: var(--gray-100);
+
+  /* ───────────────────────────────────────────────────────────────────────
+     7 — DATA VIZ  (ordered chart series palette)
+     Blue and gray only, alternating dark blue → light blue → mid gray →
+     navy, so adjacent series separate by LIGHTNESS rather than by hue. That
+     is what keeps a 5-series chart legible without importing five hues, and
+     it degrades correctly for colour-blind viewers and in grayscale print.
+     Read at runtime by `component/visualization/theme.ts` (canvas cannot
+     resolve CSS variables, so it resolves them to rgb() through a probe).
+     ─────────────────────────────────────────────────────────────────────── */
+  --chart-1: var(--blue-600); /* #2062af */
+  --chart-2: var(--blue-300); /* #89b8f2 */
+  --chart-3: var(--gray-700); /* #5c6472 */
+  --chart-4: var(--blue-900); /* #002654 */
+  --chart-5: var(--blue-500); /* #4082d0 */
+  --chart-6: var(--gray-500); /* #a3a8b0 */
+  --chart-7: var(--gray-800); /* #333c4c */
+
+  /* ───────────────────────────────────────────────────────────────────────
+     8 — COMPOSITES  (gradients, scrims, shadows, code blocks)
+     Tokenised so a re-theme reaches the decorative surfaces too — the brand
+     mark, the AI-generate button and the modal scrim are the three places a
+     palette change most often visibly misses.
+     ─────────────────────────────────────────────────────────────────────── */
+
+  /* Gradients are kept SHALLOW — one or two adjacent ramp steps. A wide
+     sweep across the whole ramp is what made the previous theme look toy. */
+  --brand-gradient: linear-gradient(145deg, var(--blue-500), var(--blue-700));
+  --brand-gradient-wide: linear-gradient(
+    90deg,
+    var(--blue-800),
+    var(--blue-600),
+    var(--blue-400),
+    var(--blue-600),
+    var(--blue-800)
+  );
+  --avatar-gradient: linear-gradient(140deg, var(--blue-500), var(--blue-800));
+
+  /* Scrims — neutral, not blue. A tinted scrim makes the dialog above it
+     look colour-cast; a neutral one just removes the page. */
+  --scrim: color-mix(in oklab, var(--gray-900) 45%, transparent);
+  --scrim-soft: color-mix(in oklab, var(--gray-900) 32%, transparent);
+
+  /* Shadow tint. Tight and low-opacity on purpose: at this surface contrast
+     a card only needs a whisper of separation, and large blurred shadows are
+     the fastest way to make an enterprise tool look like a landing page. */
+  --shadow-tint: color-mix(in oklab, var(--gray-900) 6%, transparent);
+  --shadow-tint-2: color-mix(in oklab, var(--gray-900) 10%, transparent);
+  --shadow-tint-3: color-mix(in oklab, var(--gray-900) 16%, transparent);
+
+  /* Dark code surface (developers page samples). */
+  --code-bg: var(--gray-900);
+  --code-text: var(--gray-200);
+  --code-keyword: var(--blue-300);
+  --code-string: #8fd0ae;
+  --code-comment: var(--gray-500);
+
+  /* ───────────────────────────────────────────────────────────────────────
+     9 — VENDOR  (third-party identity — deliberately NOT theme-derived)
+     A PostgreSQL tile has to look like PostgreSQL. Centralised here anyway
+     so there is one definition instead of the three copies that used to sit
+     in datasource/page.tsx, insight/page.tsx and dummy-data.ts.
+     ─────────────────────────────────────────────────────────────────────── */
+  --engine-oracle: #c74634;
+  --engine-postgresql: #336791;
+  --engine-mssql: #a4373a;
+  /* Delta Lakehouse — Delta Lake's brand red (delta.io). Same rule as the
+     relational engines: vendor identity, so it's the brand hex. */
+  --engine-delta: #00ADD4;
+  /* Warehouse engines — the roadmap cards on the Data Source page. Same
+     rule: vendor identity, so the brand hex, not a theme colour. */
+  --engine-doris: #0dbe85;
+  --engine-clickhouse: #ffcc00;
+  --engine-elasticsearch: #00bfb3;
+  --engine-unknown: var(--gray-500);
+
+  /* ───────────────────────────────────────────────────────────────────────
+     Next.js scaffold aliases. `body` below is the only consumer; they point
+     at the theme so the page behind the app shell matches it.
+     ─────────────────────────────────────────────────────────────────────── */
+  --background: var(--tone-bg);
+  --foreground: var(--tone-text);
+}
+
+/* NOTE — no `prefers-color-scheme: dark` block.
+   InsightX ships a single light theme; the app shell (`.ix` in design.css)
+   paints light surfaces unconditionally. The scaffold used to flip
+   --background to #0a0a0a on a dark OS, which only ever produced a black
+   frame around a light app. When a real dark theme is built, the hook is
+   block 4 — override the `--tone-*` tokens inside `[data-theme="dark"]`
+   (pointing them at the high end of the gray ramp instead of the low end)
+   and every surface in the app follows. */
+
+/* ───────────────────────────────────────────────────────────────────────────
+   10 — TAILWIND BRIDGE
+   Exposes the theme to Tailwind utilities (`bg-brand`, `text-ink`,
+   `border-line`, …) so class-based styling draws from the same tokens as the
+   CSS. `inline` keeps them as var() references rather than snapshotting the
+   computed value, which is what lets a runtime override still cascade.
+   ─────────────────────────────────────────────────────────────────────────── */
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+
+  --color-brand: var(--blue-600);
+  --color-brand-hover: var(--blue-700);
+  --color-brand-fill: var(--blue-50);
+  --color-brand-ink: var(--blue-700);
+
+  --color-surface: var(--tone-surface);
+  --color-surface-2: var(--tone-surface-2);
+  --color-surface-3: var(--tone-surface-3);
+  --color-line: var(--tone-border);
+  --color-line-soft: var(--tone-border-soft);
+  --color-line-strong: var(--tone-border-strong);
+
+  --color-ink: var(--tone-text);
+  --color-ink-muted: var(--tone-text-muted);
+  --color-ink-faint: var(--tone-text-faint);
+
+  --color-success: var(--status-success);
+  --color-warn: var(--status-warn);
+  --color-danger: var(--status-danger);
+
+  /* The real families live in design.css (--font / --mono) alongside the
+     @import that loads them. Aliased rather than duplicated so Tailwind's
+     `font-sans` and the app's own `.ix` rule can never disagree. */
+  --font-sans: var(--font);
+  --font-mono: var(--mono);
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: Arial, Helvetica, sans-serif;
+}
+
+/* --- Welcome screen ---
+   The one place the palette is allowed to be expressive: a full-bleed splash
+   with no UI to compete with. Even here it stays inside the blue ramp. */
+.welcome {
+  display: flex;
+  flex: 1;
+  min-height: 100vh;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(
+    -45deg,
+    var(--gray-900),
+    var(--blue-900),
+    var(--blue-800),
+    var(--gray-900)
+  );
+  background-size: 400% 400%;
+  animation: welcome-gradient 16s ease infinite;
+}
+
+.welcome-card {
+  text-align: center;
+  padding: 2rem;
+  opacity: 0;
+  animation: welcome-fade-up 0.9s ease-out 0.2s forwards;
+}
+
+.welcome-title {
+  font-size: clamp(2.5rem, 8vw, 5rem);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: var(--gray-50);
+  line-height: 1.05;
+}
+
+.welcome-brand {
+  background: linear-gradient(90deg, var(--blue-400), var(--blue-200), var(--blue-400));
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: welcome-shimmer 4s linear infinite;
+}
+
+.welcome-subtitle {
+  margin-top: 1rem;
+  font-size: clamp(1rem, 3vw, 1.5rem);
+  color: var(--gray-500);
+  opacity: 0;
+  animation: welcome-fade-up 0.9s ease-out 0.6s forwards;
+}
+
+.welcome-underline {
+  width: 0;
+  height: 3px;
+  margin: 1.75rem auto 0;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, var(--blue-400), var(--blue-600));
+  animation: welcome-grow 0.8s ease-out 1s forwards;
+}
+
+@keyframes welcome-gradient {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes welcome-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes welcome-shimmer {
+  to {
+    background-position: 200% center;
+  }
+}
+
+@keyframes welcome-grow {
+  to {
+    width: 160px;
+  }
+}
+
+/* --- Redux Test widget --- */
+.redux-test {
+  margin-top: 2.5rem;
+  padding: 1.25rem 1.5rem;
+  border: 1px solid color-mix(in oklab, var(--blue-400) 26%, transparent);
+  border-radius: 12px;
+  background: color-mix(in oklab, white 5%, transparent);
+  backdrop-filter: blur(8px);
+  opacity: 0;
+  animation: welcome-fade-up 0.9s ease-out 1s forwards;
+}
+
+.redux-test-label {
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--blue-400);
+  margin-bottom: 0.75rem;
+}
+
+.redux-test-state {
+  display: flex;
+  gap: 1.5rem;
+  justify-content: center;
+  font-size: 0.95rem;
+  color: var(--gray-500);
+  margin-bottom: 1rem;
+}
+
+.redux-test-state strong {
+  color: var(--gray-50);
+}
+
+.redux-test-buttons {
+  display: flex;
+  gap: 0.5rem;
+  justify-content: center;
+}
+
+.redux-test-buttons button {
+  padding: 0.4rem 1rem;
+  border-radius: 8px;
+  border: 1px solid color-mix(in oklab, var(--blue-400) 38%, transparent);
+  background: color-mix(in oklab, var(--blue-400) 12%, transparent);
+  color: var(--blue-300);
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    border-color 0.15s;
+}
+
+.redux-test-buttons button:hover {
+  background: color-mix(in oklab, var(--blue-400) 24%, transparent);
+  border-color: color-mix(in oklab, var(--blue-400) 66%, transparent);
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   InsightX — datasource module utilities
+   (appended; do not remove welcome/redux-test styles above)
+   ───────────────────────────────────────────────────────────────────────────── */
+
+/* Spinner: used in Test Connection / Save buttons */
+@keyframes ix-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.spinner {
+  display: inline-block;
+  width: 0.85em;
+  height: 0.85em;
+  border: 2px solid var(--gray-300);
+  border-top-color: var(--blue-600);
+  border-radius: 50%;
+  animation: ix-spin 0.65s linear infinite;
+  vertical-align: text-bottom;
+  margin-right: 0.4rem;
+}

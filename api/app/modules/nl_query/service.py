@@ -213,6 +213,7 @@ async def run_query(
         history.generated_sql   = result.get("generated_sql", "")
         history.executed_sql    = result.get("generated_sql", "")
         history.tables_selected = result.get("selected_tables") or []
+        history.join_paths      = result.get("join_paths") or []
         history.model_used      = effective_sql_model
         history.row_count       = result.get("row_count", 0)
         history.exec_ms         = result.get("exec_ms", 0)
@@ -229,6 +230,7 @@ async def run_query(
             "exec_ms":     result.get("exec_ms", 0),
             "narrative":   result.get("narrative", ""),
             "tables_used": result.get("selected_tables") or [],
+            "join_paths":  result.get("join_paths") or [],
             "model_used":  effective_sql_model,
             "visualization": result.get("visualization"),
         }

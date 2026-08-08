@@ -195,10 +195,58 @@ async def sql_generator_node(
             parts.append(text)
     raw_output: str = "".join(parts).strip()
 
+    # join_paths as computed by _get_join_paths() is the union of shortest
+    # paths AGE resolved between EVERY PAIR of candidate tables the table
+    # selector chose — a broader set than what the LLM actually ends up
+    # joining in `raw_output`. On a 6+ table candidate set touching a hub
+    # like `applicant`, this union can include several edges the final SQL
+    # never references at all (e.g. table_selector offers `account`,
+    # `risk_grading`, `applicant_file` as plausible candidates; the model
+    # only needs `loans`). Filtering here makes join_paths mean what a
+    # consumer (the "View knowledge graph" UI, or a future Spark-hint
+    # translator) would reasonably assume it means: the edges THIS query's
+    # SQL actually traversed — not every path the KG could have offered.
+    used_join_paths = _filter_join_paths_to_sql(join_paths, raw_output)
+
     logger.debug("Raw SQL output (first 300): %s", raw_output[:300])
     return {
         "schema_context":    schema_ctx,
-        "join_paths":        join_paths,
+        "join_paths":        used_join_paths,
         "few_shot_examples": few_shot,
         "generated_sql":     raw_output,
     }
+
+
+def _filter_join_paths_to_sql(join_paths: list[dict[str, Any]], sql: str) -> list[dict[str, Any]]:
+    """
+    Keep only the join_paths edges whose join condition literally appears
+    in the generated SQL — a simple case-insensitive substring check on
+    "{from_table}.{from_column}" / "{to_table}.{to_column}" (and their
+    single-word forms, since the model may reference a bare aliased column
+    without the table prefix). Not a SQL parser — a deliberately cheap
+    heuristic that is right far more often than the alternative of showing
+    the caller a set of "candidate" edges the query never used.
+    """
+    if not join_paths or not sql:
+        return join_paths
+    sql_lower = sql.lower()
+
+    def _edge_used(edge: dict[str, Any]) -> bool:
+        for table, col in (
+            (edge.get("from_table", ""), edge.get("from_column", "")),
+            (edge.get("to_table", ""),   edge.get("to_column", "")),
+        ):
+            if not table or not col:
+                continue
+            table_l, col_l = table.lower(), col.lower()
+            # Table must appear somewhere (as a FROM/JOIN target) AND the
+            # column must appear somewhere (as a SELECT/ON/WHERE reference)
+            # — checked independently, not as one joined substring, since
+            # SQL almost always aliases tables ("applicant AS a") so
+            # "applicant.riskGradingId" as a literal substring would never
+            # match real generated SQL.
+            if table_l not in sql_lower or col_l not in sql_lower:
+                return False
+        return True
+
+    return [e for e in join_paths if _edge_used(e)]

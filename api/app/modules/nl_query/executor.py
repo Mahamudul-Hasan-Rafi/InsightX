@@ -30,7 +30,7 @@ import asyncio
 import logging
 import re
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 import uuid as _uuid_module
@@ -620,13 +620,22 @@ async def _execute_mssql(config: dict, sql: str, max_rows: int) -> dict:
 # never open one ourselves. All pyspark calls are pushed onto a worker
 # thread via asyncio.to_thread — the Spark Connect client is synchronous.
 #
-# SQL DIALECT NOTE: whatever the LLM produced is executed as-is. Spark SQL
-# is ANSI-close and accepts most PostgreSQL-style queries the sql_generator
-# prompt currently produces, so no cross-dialect transpilation is applied
-# here (unlike _execute_oracle above). If the model starts emitting
-# Postgres-only constructs (e.g. ::cast, TO_CHAR with Postgres masks) that
-# Spark rejects, add a sqlglot.transpile(read="postgres", write="spark")
-# step here — sqlglot already knows the `spark` dialect.
+# SQL DIALECT NOTE: as of the fix below, generated SQL IS transpiled before
+# execution — see _normalize_sql_for_spark(). Previously it ran whatever
+# the LLM produced as-is, on the theory that Spark SQL is ANSI-close
+# enough to accept most PostgreSQL-style output unmodified. That held
+# until a live benchmark run hit Oracle's FETCH FIRST N ROWS ONLY clause
+# clause (used throughout this project's own Oracle-verified training-data
+# SQL bank) — Spark's SQL parser rejects it outright as a syntax error, both
+# via a plain execute AND via EXPLAIN FORMATTED, confirmed by running the
+# identical query both ways. Since Oracle SQL patterns dominate the
+# training data the SQL-generation prompt draws few-shot examples from,
+# any Delta-targeted query is one bad few-shot pull away from the model
+# emitting FETCH FIRST and hard-failing at execution — not a rare edge
+# case, a systematic risk. _normalize_sql_for_spark() below fixes this
+# (and normalizes any other Oracle/Postgres-only construct sqlglot knows
+# how to translate) the same way _transpile_to_oracle() already handles
+# the equivalent problem for the Oracle path.
 def _sync_run_spark_query(session: Any, sql: str, max_rows: int) -> dict:
     """Runs on a worker thread — pyspark DataFrame API is fully synchronous."""
     df = session.sql(sql).limit(max_rows)
@@ -635,6 +644,60 @@ def _sync_run_spark_query(session: Any, sql: str, max_rows: int) -> dict:
     rows_raw = df.collect()
     rows = [_serialise_row(list(row)) for row in rows_raw]
     return {"columns": columns, "rows": rows, "row_count": len(rows)}
+
+
+def _normalize_sql_for_spark(sql: str) -> str:
+    """
+    Transpile generated SQL into Spark's dialect as a RECOVERY PATH ONLY —
+    called from _execute_spark_delta() after the original SQL has already
+    failed to parse on Spark, never unconditionally up front.
+
+    Uses sqlglot's GENERIC reader (read=None, i.e. auto-detect/ANSI-ish
+    parsing) rather than forcing read="oracle" — the sql_generator prompt
+    for delta_lakehouse targets are not consistently Oracle-flavored (they
+    lean closer to Postgres, per the rest of this file's dialect notes),
+    so a generic parse handles both without injecting Oracle-specific
+    output like NULLS LAST that read="oracle" would add unprompted.
+
+    THE CONCRETE BUG THIS FIXES: FETCH FIRST N ROWS ONLY (valid Oracle
+    syntax; used throughout this project's own Oracle-verified training
+    data SQL bank, so it's a live risk any time the SQL generator's
+    few-shot retrieval pulls an Oracle-flavored example for a
+    delta_lakehouse question) is REJECTED outright by Spark's SQL parser —
+    confirmed by running the identical query both through EXPLAIN FORMATTED
+    and through the live executor; both failed with the same
+    PARSE_SYNTAX_ERROR. sqlglot's spark writer correctly normalizes it to
+    LIMIT N, which Spark accepts.
+
+    WHY THIS MUST BE A RETRY, NOT AN UPFRONT PASS: an earlier version of
+    this fix ran unconditionally on every query, which corrupted otherwise-
+    correct Spark SQL. sqlglot's generic reader doesn't know DATE_TRUNC is
+    valid native Spark syntax and reparsed it as a portable date-trunc
+    concept, then its Spark writer emitted TRUNC(ts, 'DAY') instead —
+    which in Spark means "truncate to the start of the week", not "start
+    of the calendar day". That silently collapsed a 30-day GROUP BY into a
+    single NULL bucket with no error at all — confirmed live: 360 rows in
+    November 2020 all landed in one group instead of ~23 daily groups.
+    Gating this behind "the original SQL already failed to parse" (see
+    caller) means DATE_TRUNC and every other already-valid Spark
+    expression is never touched.
+
+    Falls back to the original SQL on any transpile failure, exactly like
+    _transpile_to_oracle() above — a parse error here must never turn a
+    query that would otherwise have executed fine into a hard failure.
+    """
+    try:
+        results = sqlglot.transpile(sql, read=None, write="spark", pretty=False)
+        if results:
+            transpiled = results[0].strip()
+            if transpiled != sql.strip():
+                logger.debug("Normalized SQL for Spark: %s -> %s", sql[:80], transpiled[:80])
+            return transpiled
+    except Exception as e:
+        logger.warning(
+            "sqlglot normalization for Spark failed (%s) — using original SQL.", e
+        )
+    return sql
 
 
 async def _execute_spark_delta(config: dict, sql: str, max_rows: int) -> dict:
@@ -649,26 +712,63 @@ async def _execute_spark_delta(config: dict, sql: str, max_rows: int) -> dict:
         _run_bounded,
     )
 
-    clean_sql = sql.rstrip().rstrip(";").rstrip()
-    logger.warning("Spark Delta SQL to execute:\n%s", clean_sql)
+    original_sql = sql.rstrip().rstrip(";").rstrip()
+    logger.warning("Spark Delta SQL to execute:\n%s", original_sql)
 
     start_ms = int(time.time() * 1000)
-    try:
-        session = await _get_or_create_session(config)
-        result = await _run_bounded(
-            _sync_run_spark_query, session, clean_sql, max_rows,
+    session = await _get_or_create_session(config)
+
+    async def _run(sql_to_run: str) -> dict:
+        return await _run_bounded(
+            _sync_run_spark_query, session, sql_to_run, max_rows,
             timeout=settings.nl_query_statement_timeout_seconds,
         )
+
+    try:
+        result = await _run(original_sql)
+        clean_sql = original_sql
     except asyncio.TimeoutError:
         raise RuntimeError(
             f"Spark Delta query timed out after "
             f"{settings.nl_query_statement_timeout_seconds}s."
         )
     except Exception as e:
-        raise RuntimeError(
-            f"Spark Delta SQL execution error: {e}\n"
-            f"SQL that failed:\n{clean_sql}"
-        ) from e
+        # Only fall back to dialect normalization for genuine parse/syntax
+        # failures (e.g. Oracle's FETCH FIRST N ROWS ONLY). See
+        # _normalize_sql_for_spark's docstring — running it unconditionally
+        # instead of as a retry-on-failure path previously corrupted
+        # already-valid Spark SQL (DATE_TRUNC silently became TRUNC).
+        msg = str(e)
+        if "PARSE_SYNTAX_ERROR" not in msg and "ParseException" not in msg:
+            raise RuntimeError(
+                f"Spark Delta SQL execution error: {e}\n"
+                f"SQL that failed:\n{original_sql}"
+            ) from e
+
+        transpiled_sql = _normalize_sql_for_spark(original_sql)
+        if transpiled_sql.strip() == original_sql.strip():
+            raise RuntimeError(
+                f"Spark Delta SQL execution error: {e}\n"
+                f"SQL that failed:\n{original_sql}"
+            ) from e
+
+        logger.warning(
+            "Original SQL failed to parse on Spark — retrying with "
+            "dialect-normalized SQL:\n%s", transpiled_sql,
+        )
+        try:
+            result = await _run(transpiled_sql)
+            clean_sql = transpiled_sql
+        except asyncio.TimeoutError:
+            raise RuntimeError(
+                f"Spark Delta query timed out after "
+                f"{settings.nl_query_statement_timeout_seconds}s."
+            )
+        except Exception as e2:
+            raise RuntimeError(
+                f"Spark Delta SQL execution error: {e2}\n"
+                f"SQL that failed (dialect-normalized):\n{transpiled_sql}"
+            ) from e2
 
     exec_ms = int(time.time() * 1000) - start_ms
     logger.info("Spark query done in %dms — %d rows.", exec_ms, result["row_count"])
@@ -684,6 +784,12 @@ def _serialise_row(values: list) -> list:
             result.append(None)
         elif isinstance(v, Decimal):
             result.append(float(v))
+        elif isinstance(v, timedelta):
+            # Spark returns INTERVAL DAY TO SECOND columns (e.g. a direct
+            # `timestamp - timestamp` subtraction) as datetime.timedelta,
+            # which json.dumps cannot serialize. total_seconds() is both
+            # serializable and directly usable for duration comparisons.
+            result.append(v.total_seconds())
         elif isinstance(v, (datetime, date)):
             result.append(v.isoformat())
         elif isinstance(v, _uuid_module.UUID):

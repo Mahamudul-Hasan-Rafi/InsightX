@@ -28,6 +28,7 @@ import useSWRMutation from "swr/mutation";
 import Icon from "@/app/component/common/Icon";
 import DBLogo from "@/app/component/datasource/DBLogo";
 import SqlBlock from "@/app/component/insight/SqlBlock";
+import KnowledgeGraphModal from "@/app/component/insight/KnowledgeGraphModal";
 import VisualizationRenderer from "@/app/component/visualization/VisualizationRenderer";
 import InsightViewer from "@/app/component/insight/InsightViewer";
 import SaveInsightModal from "@/app/component/insight/SaveInsightModal";
@@ -72,6 +73,7 @@ import type {
   ExportedArtifact,
 } from "@/lib/types/interface/features/chat.interface";
 import type { Visualization } from "@/lib/types/interface/features/visualization.interface";
+import type { JoinPathEdge } from "@/lib/types/interface/features/knowledgeGraph.interface";
 import type { GlossaryTerm } from "@/lib/types/interface/features/glossary.interface";
 import type { ArtifactDownloadResult } from "@/lib/types/interface/features/artifact.interface";
 import type { CsvArtifactPayload } from "@/lib/types/interface/features/artifact.interface";
@@ -117,6 +119,11 @@ interface NLQueryResponse {
   exec_ms: number;
   narrative: string;
   tables_used: string[];
+  // KG join path Apache AGE actually resolved for this turn's SQL — see
+  // migration 019. Empty array = no join needed (single-table query) or
+  // the query predates this field. Powers the "View knowledge graph"
+  // affordance below (KnowledgeGraphModal).
+  join_paths: JoinPathEdge[];
   model_used: string | null;
   visualization?: Visualization | null;
   /** PDF/Excel files the report-export agent tool loop generated for this turn, if any. */
@@ -138,6 +145,7 @@ interface PendingTurn {
   intent?: string;
   tables?: string[];
   sql?: string;
+  join_paths?: JoinPathEdge[];
   result?: ResultEvent;
   visualization?: Visualization;
   narrative?: string;
@@ -171,6 +179,7 @@ function chatMessageToLocal(m: ChatMessageRecord): Message {
       exec_ms: m.exec_ms ?? 0,
       narrative: m.content,
       tables_used: m.tables_used ?? [],
+      join_paths: m.join_paths ?? [],
       model_used: null,
       visualization: m.visualization ?? null,
     },
@@ -412,6 +421,7 @@ function QueryResultCard({
   const [feedbackGiven, setFeedbackGiven] = useState<boolean | null>(null);
   const [showTablePopup, setShowTablePopup] = useState(false);
   const [showChartPopup, setShowChartPopup] = useState(false);
+  const [showKgModal, setShowKgModal] = useState(false);
   // No per-turn "Save as insight" state — versioning applies to REPORTS, not
   // to individual chat turns. The single save entry point is the composer's
   // SaveInsightModal (whole conversation → new report or new version).
@@ -688,7 +698,33 @@ function QueryResultCard({
       )}
 
       {/* SQL block — only when SQL was actually generated (e.g. a blocked/errored turn has none) */}
-      {result.sql && <SqlBlock sql={result.sql} />}
+      {result.sql && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <SqlBlock sql={result.sql} />
+          <button
+            className="btn btn-ghost btn-sm"
+            style={{ alignSelf: "flex-start" }}
+            onClick={() => setShowKgModal(true)}
+            title="See which part of the schema knowledge graph produced this SQL's joins"
+          >
+            <Icon name="flow" size={14} />
+            View knowledge graph
+            {result.join_paths.length > 0 && (
+              <span className="pill" style={{ marginLeft: 4 }}>
+                {result.join_paths.length}
+              </span>
+            )}
+          </button>
+        </div>
+      )}
+      {showKgModal && (
+        <KnowledgeGraphModal
+          datasourceId={datasourceId}
+          question={question}
+          highlightEdges={result.join_paths}
+          onClose={() => setShowKgModal(false)}
+        />
+      )}
 
       {/* Meta row */}
       <div className="insight-meta">
@@ -1082,7 +1118,10 @@ function InsightChat() {
         setPendingTurn((p) => (p ? { ...p, intent: e.intent } : p)),
       onTables: (e) =>
         setPendingTurn((p) => (p ? { ...p, tables: e.tables } : p)),
-      onSql: (e) => setPendingTurn((p) => (p ? { ...p, sql: e.sql } : p)),
+      onSql: (e) =>
+        setPendingTurn((p) =>
+          p ? { ...p, sql: e.sql, join_paths: e.join_paths } : p,
+        ),
       onResult: (e) => setPendingTurn((p) => (p ? { ...p, result: e } : p)),
       onVisualization: (e) =>
         setPendingTurn((p) => (p ? { ...p, visualization: e } : p)),
@@ -1155,6 +1194,7 @@ function InsightChat() {
               exec_ms: pendingTurn?.result?.exec_ms ?? 0,
               narrative: pendingTurn?.narrative ?? "",
               tables_used: pendingTurn?.tables ?? [],
+              join_paths: pendingTurn?.join_paths ?? [],
               model_used: null,
               visualization: pendingTurn?.visualization ?? null,
               exportArtifacts: pendingTurn?.exportArtifacts ?? [],

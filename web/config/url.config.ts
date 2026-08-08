@@ -503,6 +503,18 @@ export const postModelConfigTestOpenrouter = `${baseURL}/api/v1/model-config/tes
 export const getKGHealth = `${baseURL}/api/v1/knowledge-graph/health`;
 
 /**
+ * GET the entire current Apache AGE graph for a datasource — every table
+ * node and JOINS_ON edge, not scoped to any query. This is the LIVE
+ * join-path graph M3 SQL generation reads (api/app/modules/nl_query/
+ * schema_graph.py), distinct from the offline Neo4j discovery pipeline
+ * every other endpoint on this page belongs to. Powers the chat "View
+ * knowledge graph" affordance — rendered as the backdrop with a specific
+ * message's join_paths highlighted on top.
+ */
+export const getKGFullGraph = (datasourceId: string) =>
+  `${baseURL}/api/v1/knowledge-graph/${datasourceId}/graph`;
+
+/**
  * POST run the discovery pipeline for a schema. Body: { schema_name: string }.
  * Long-running (batch embedding + per-candidate live-data verification) —
  * expect several minutes on a large schema.

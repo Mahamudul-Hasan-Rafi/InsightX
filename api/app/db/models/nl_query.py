@@ -30,7 +30,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -108,6 +108,15 @@ class NLQueryHistory(Base):
 
     # Tables that the context builder chose to include in the prompt.
     tables_selected: Mapped[Optional[list]] = mapped_column(ARRAY(Text), nullable=True, default=list)
+
+    # KG join path actually used for this query -- array of {from_table,
+    # from_column, to_table, to_column, relationship_type}, exactly what
+    # schema_graph.find_join_paths_sync() resolved (via Apache AGE, or the
+    # flat table_relationships fallback if AGE had no path). NULL for
+    # single-table queries or rows predating migration 019. Previously
+    # computed by sql_generator_node and discarded once the SQL prompt was
+    # built -- see migration 019's header for why this column exists.
+    join_paths:      Mapped[Optional[list]] = mapped_column(JSONB, nullable=True)
 
     # Which Ollama model was called for SQL generation.
     model_used:     Mapped[Optional[str]] = mapped_column(String(100), nullable=True)

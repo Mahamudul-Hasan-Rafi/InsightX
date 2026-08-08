@@ -39,6 +39,12 @@ class MessageResponse(BaseModel):
     row_count:     Optional[int]          = None
     exec_ms:       Optional[int]          = None
     tables_used:   Optional[list[str]]    = None
+    # KG join path actually used for this turn's SQL -- array of
+    # {from_table, from_column, to_table, to_column, relationship_type}.
+    # Lets the frontend re-render the "View knowledge graph" highlight when
+    # scrolling back through history, not just for the live turn. None for
+    # single-table queries, conversational turns, or pre-migration-019 rows.
+    join_paths:    Optional[list[dict[str, Any]]] = None
     error_message: Optional[str]          = None
     visualization: Optional[dict[str, Any]] = None   # envelope per VISUALIZATION_SPEC.md
     created_at:    str
@@ -62,6 +68,7 @@ class MessageResponse(BaseModel):
             row_count=msg.row_count,
             exec_ms=msg.exec_ms,
             tables_used=msg.tables_used,
+            join_paths=msg.join_paths,
             error_message=msg.error_message,
             visualization=msg.visualization,
             created_at=msg.created_at.isoformat(),

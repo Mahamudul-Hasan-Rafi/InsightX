@@ -50,7 +50,7 @@ class SQLExecutor(ABC):
     @staticmethod
     def _serialize_row(row: Any) -> list[Any]:
         """Convert a DB driver row to a plain JSON-serialisable list."""
-        from datetime import date, datetime
+        from datetime import date, datetime, timedelta
         from decimal import Decimal
         import uuid as _uuid_mod
 
@@ -58,6 +58,8 @@ class SQLExecutor(ABC):
         for v in row:
             if isinstance(v, (datetime, date)):
                 result.append(v.isoformat())
+            elif isinstance(v, timedelta):
+                result.append(v.total_seconds())
             elif isinstance(v, Decimal):
                 result.append(float(v))
             elif isinstance(v, _uuid_mod.UUID):

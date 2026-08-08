@@ -91,3 +91,30 @@ export interface ReviewDecisionResult {
 export interface KGHealthResult {
   neo4j_reachable: boolean;
 }
+
+// ---------------------------------------------------------------------------
+// Full graph export + per-query traversed path — powers the "View knowledge
+// graph" chat affordance. This is the LIVE Apache AGE join-path graph (see
+// api/app/modules/nl_query/schema_graph.py), distinct from the offline
+// Neo4j discovery pipeline everything above this line belongs to.
+// ---------------------------------------------------------------------------
+
+/** One FK edge, either resolved by AGE for a specific query (join_paths on
+ *  a chat message / NLQueryHistory row) or a standing edge in the full
+ *  graph export below. Same shape in both contexts. */
+export interface JoinPathEdge {
+  from_table: string;
+  from_column: string;
+  to_table: string;
+  to_column: string;
+  relationship_type: string; // "one-to-one" | "many-to-one" | "many-to-many"
+}
+
+/** Response for GET /api/v1/knowledge-graph/{ds_id}/graph — the entire
+ *  current AGE graph, rendered as the backdrop a query's join_paths gets
+ *  highlighted against. */
+export interface FullGraphResult {
+  datasource_id: string;
+  nodes: string[];
+  edges: JoinPathEdge[];
+}

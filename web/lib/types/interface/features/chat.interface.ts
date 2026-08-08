@@ -7,6 +7,7 @@
 //   (sourced from api/app/modules/chat/service.py's run_message_pipeline()).
 
 import type { Visualization } from './visualization.interface';
+import type { JoinPathEdge } from './knowledgeGraph.interface';
 
 // ---------------------------------------------------------------------------
 // REST — conversation CRUD
@@ -37,6 +38,9 @@ export interface ChatMessageRecord {
   row_count?: number | null;
   exec_ms?: number | null;
   tables_used?: string[] | null;
+  // KG join path actually used for this turn's SQL -- see migration 019.
+  // null for single-table queries, conversational turns, or pre-migration rows.
+  join_paths?: JoinPathEdge[] | null;
   query_id?: string | null;
   error_message?: string | null;
   visualization?: Visualization | null;
@@ -72,6 +76,7 @@ export interface TablesEvent {
 
 export interface SqlEvent {
   sql: string;
+  join_paths: JoinPathEdge[];
 }
 
 export interface ResultEvent {

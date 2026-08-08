@@ -35,6 +35,7 @@ from app.modules.knowledge_graph.schemas import (
     CandidateListResponse,
     DiscoveryRequest,
     DiscoveryResponse,
+    FullGraphResponse,
     ReviewDecisionResponse,
 )
 
@@ -55,6 +56,34 @@ DB = Annotated[AsyncSession, Depends(get_db)]
 async def health():
     ok = await verify_connectivity()
     return {"neo4j_reachable": ok}
+
+
+@router.get(
+    "/{datasource_id}/graph",
+    response_model=FullGraphResponse,
+    summary="Export the entire current schema knowledge graph",
+    description=(
+        "Every table node and JOINS_ON edge Apache AGE currently holds for "
+        "this datasource, regardless of which query touched them. Powers "
+        "the frontend's 'View knowledge graph' visualizer — rendered as the "
+        "backdrop, with a specific query's persisted join_paths (see "
+        "NLQueryHistory.join_paths / ChatMessage.join_paths) highlighted "
+        "as the traversed subgraph on top."
+    ),
+)
+async def get_full_graph(
+    datasource_id: str,
+    current_user:  dict = Depends(require_role("api:datasource:read")),
+) -> FullGraphResponse:
+    try:
+        graph = await service.get_full_graph(datasource_id)
+        return FullGraphResponse(datasource_id=datasource_id, **graph)
+    except Exception as exc:
+        logger.exception("Full graph export failed for ds=%s", datasource_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Could not export knowledge graph: {exc.__class__.__name__}.",
+        )
 
 
 @router.post(

@@ -84,3 +84,28 @@ class ReviewDecisionResponse(BaseModel):
     candidate_id: str
     decision:     str   # "approved" | "rejected"
     detail:       str
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Full graph export — powers the frontend's "View knowledge graph" visualizer
+# ─────────────────────────────────────────────────────────────────────────────
+
+class GraphEdge(BaseModel):
+    from_table:        str
+    from_column:       str
+    to_table:          str
+    to_column:         str
+    relationship_type: str
+
+
+class FullGraphResponse(BaseModel):
+    """
+    The ENTIRE current Apache AGE graph for one datasource — every table
+    node and every JOINS_ON edge, not scoped to any single query. The
+    frontend renders this as the backdrop and highlights the subset in a
+    query's persisted `join_paths` (see NLQueryHistory.join_paths /
+    ChatMessage.join_paths, migration 019) on top of it.
+    """
+    datasource_id: str
+    nodes:         list[str]
+    edges:         list[GraphEdge]

@@ -340,7 +340,13 @@ async def run_message_pipeline(
                     elif node_name == "sql_generator":
                         sql = node_out.get("generated_sql", "")
                         if sql:
-                            yield ("sql", {"sql": sql})
+                            # join_paths is the KG subgraph actually resolved
+                            # for this turn (Apache AGE, or the flat-SQL
+                            # fallback if AGE had no path) -- forwarded live
+                            # so the frontend's "View knowledge graph"
+                            # affordance can highlight it immediately,
+                            # without waiting for the turn to finish.
+                            yield ("sql", {"sql": sql, "join_paths": node_out.get("join_paths") or []})
 
                     elif node_name == "sql_executor":
                         yield ("result", {
@@ -379,6 +385,7 @@ async def run_message_pipeline(
             history.generated_sql    = final.get("generated_sql")
             history.executed_sql     = final.get("generated_sql")
             history.tables_selected  = final.get("selected_tables") or []
+            history.join_paths       = final.get("join_paths") or []
             history.row_count        = final.get("row_count")
             history.exec_ms          = final.get("exec_ms")
             history.error_message    = final.get("error_message")
@@ -396,6 +403,7 @@ async def run_message_pipeline(
                 row_count=final.get("row_count"),
                 exec_ms=final.get("exec_ms"),
                 tables_used=final.get("selected_tables") or [],
+                join_paths=final.get("join_paths") or [],
                 query_id=uuid.UUID(query_id),
                 error_message=final.get("error_message"),
             )

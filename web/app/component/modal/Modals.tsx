@@ -1041,11 +1041,16 @@ function BudgetAndUsagePanel({
   pendingBudget,
   onBudgetChange,
 }: BudgetAndUsagePanelProps) {
-  // Register Chart.js on first render. `ensureChartsRegistered` is
-  // idempotent — the M3 visualization components call it the same way.
-  useEffect(() => {
-    ensureChartsRegistered();
-  }, []);
+  // Register Chart.js BEFORE <Bar> mounts. Must be a synchronous call in
+  // the render body, not inside a useEffect here: React fires a child's
+  // effects before its parent's in the same commit, so if this ran in a
+  // useEffect, <Bar>'s own internal Chart.js-construction effect could
+  // fire first on initial mount and throw "'linear' is not a registered
+  // scale" — reproduced live when Settings is the first chart-rendering
+  // surface opened in a session. `ensureChartsRegistered` is idempotent
+  // (matches the pattern every M3 visualization component already uses,
+  // e.g. BarChart.tsx calling it directly in its render body).
+  ensureChartsRegistered();
 
   // Local-only mirror of the input value so an empty string doesn't get
   // eagerly coerced to 0 (which would clear the budget on every keystroke).

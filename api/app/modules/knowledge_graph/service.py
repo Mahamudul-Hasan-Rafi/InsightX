@@ -7,17 +7,37 @@ discard). This is the only module in the package that touches
 table_relationships — every other module works exclusively in Neo4j.
 """
 
+import asyncio
 import logging
 import uuid
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.db.session import AsyncSessionLocal
 from app.modules.knowledge_graph import candidate_generator, column_embedder, containment_verifier
 from app.modules.knowledge_graph.neo4j_client import run_query, run_write
 
 logger = logging.getLogger(__name__)
+
+
+async def get_full_graph(datasource_id: str) -> dict:
+    """
+    Return the entire current Apache AGE graph for a datasource — see
+    schema_graph.export_full_graph_sync for what's actually returned.
+    Run off the event loop via run_in_executor, same pattern
+    context_builder._get_join_paths() uses for every other AGE call —
+    psycopg2 (which AGE queries go through) is synchronous.
+    """
+    from app.modules.nl_query.schema_graph import export_full_graph_sync
+
+    loop = asyncio.get_event_loop()
+    return await loop.run_in_executor(
+        None, export_full_graph_sync,
+        settings.database_url.replace("+asyncpg", ""),
+        datasource_id,
+    )
 
 
 async def run_discovery(

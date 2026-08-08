@@ -108,6 +108,14 @@ class ChatMessage(Base):
     query_id:     Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
     error_message: Mapped[Optional[str]] = mapped_column(Text,        nullable=True)
 
+    # KG join path actually used for this turn's SQL -- array of
+    # {from_table, from_column, to_table, to_column, relationship_type}.
+    # NULL for single-table queries, conversational turns, or rows written
+    # before migration 019. Populated verbatim from NLQueryState.join_paths
+    # (see sql_generator_node), which was previously computed and then
+    # discarded once the SQL prompt was built -- see migration 019's header.
+    join_paths: Mapped[Optional[list]] = mapped_column(JSONB, nullable=True)
+
     # One-sentence version of `content`, generated in the same LLM call as
     # the full narrative (see result_analyzer_node). Recalled in place of
     # `content` when a later turn rehydrates conversation history, so a long

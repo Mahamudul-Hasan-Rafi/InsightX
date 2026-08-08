@@ -258,9 +258,100 @@ def find_join_paths_sync(
                         conn.commit()
 
         conn.commit()
-        return paths
+        return _dedupe_edges(paths)
     finally:
         conn.close()
+
+
+def _dedupe_edges(edges: list[dict]) -> list[dict]:
+    """
+    Drop exact-duplicate edges while preserving first-seen order.
+
+    Each outer loop iteration in find_join_paths_sync resolves a path for
+    ONE pair of selected tables independently, appending every edge on
+    that path to the same flat list. When several pairs share a hop
+    through a hub table (e.g. table pairs (nominee, risk_grading) and
+    (nominee, sanction_screening) both route through nominee->applicant),
+    that shared edge gets appended once per pair that uses it — on a
+    6-8 table selection touching a hub like `applicant`, the same handful
+    of edges can appear 5-6x each. Harmless when this list only fed prompt
+    text (a repeated join condition line is redundant, not wrong) but
+    directly visible now that join_paths is persisted and rendered as a
+    highlighted subgraph (migration 019) — a caller shouldn't have to
+    dedupe the KG's own path-resolution output themselves.
+    """
+    seen: set[tuple] = set()
+    out: list[dict] = []
+    for e in edges:
+        key = (e.get("from_table"), e.get("from_column"), e.get("to_table"), e.get("to_column"))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(e)
+    return out
+
+
+def export_full_graph_sync(
+    database_url:  str,
+    datasource_id: str,
+) -> dict:
+    """
+    Return the ENTIRE current AGE graph for one datasource — every :Table
+    vertex and every :JOINS_ON edge, regardless of whether any specific
+    query has touched them.
+
+    Distinct from find_join_paths_sync() above, which resolves a path
+    between a specific pair of tables for one query. This is the "whole
+    map" a frontend graph visualizer renders as the backdrop, against
+    which a specific query's join_paths (persisted on NLQueryHistory /
+    ChatMessage — see migration 019) gets highlighted as the traversed
+    subgraph.
+
+    Returns {"nodes": [str, ...], "edges": [{"from_table", "from_column",
+    "to_table", "to_column", "relationship_type"}, ...]}. Cheap — schema
+    graphs are tens of tables, not millions; no pagination needed.
+    """
+    conn = _make_age_conn(database_url)
+    ds_id = str(datasource_id)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(_cypher(
+                f"MATCH (t:Table {{datasource_id: '{ds_id}'}}) RETURN t.name",
+                "name agtype",
+            ))
+            nodes = sorted({_strip_agtype_string(r["name"]) for r in cur.fetchall()})
+
+            cur.execute(_cypher(
+                f"""
+                MATCH (a:Table {{datasource_id: '{ds_id}'}})-[e:JOINS_ON]->(b:Table)
+                RETURN a.name, e.from_column, e.to_column, e.relationship_type, b.name
+                """,
+                "a_name agtype, from_col agtype, to_col agtype, rtype agtype, b_name agtype",
+            ))
+            edges = [
+                {
+                    "from_table":        _strip_agtype_string(r["a_name"]),
+                    "from_column":       _strip_agtype_string(r["from_col"]),
+                    "to_table":          _strip_agtype_string(r["b_name"]),
+                    "to_column":         _strip_agtype_string(r["to_col"]),
+                    "relationship_type": _strip_agtype_string(r["rtype"]) or "many-to-one",
+                }
+                for r in cur.fetchall()
+            ]
+        conn.commit()
+        return {"nodes": nodes, "edges": edges}
+    finally:
+        conn.close()
+
+
+def _strip_agtype_string(value) -> str:
+    """AGE returns scalar string properties as `'"value"'` (JSON-quoted text) — unwrap it."""
+    if value is None:
+        return ""
+    s = str(value)
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        return s[1:-1]
+    return s
 
 
 def _count_path_edges(rels_agtype: str) -> int:

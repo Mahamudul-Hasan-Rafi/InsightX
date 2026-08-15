@@ -94,6 +94,18 @@ class ColumnAnnotation(Base):
     column_name:   Mapped[str]            = mapped_column(String(255), nullable=False)
     annotation:    Mapped[Optional[str]]  = mapped_column(Text, nullable=True)
 
+    # ── B3 — physical column metadata, introspected from the source DB ───────
+    # NOT user-authored. Feeds build_schema_context() so the model sees real
+    # types and key roles instead of bare column names. `data_type` itself now
+    # lives with the deviation-tracking fields below — same column, kept
+    # current by the deviation detector and by scripts/backfill_column_types.py
+    # for pre-existing annotations, and it's what build_schema_context() reads
+    # for DDL rendering. is_nullable/is_primary_key/is_foreign_key are the
+    # remaining B3-only fields.
+    is_nullable:    Mapped[Optional[bool]] = mapped_column(nullable=True)
+    is_primary_key: Mapped[bool]           = mapped_column(nullable=False, default=False, server_default="false")
+    is_foreign_key: Mapped[bool]           = mapped_column(nullable=False, default=False, server_default="false")
+
     # ── PII / sensitivity governance ──────────────────────────────────────
     # pii_flag: fast boolean toggle — "does this column contain personally
     # identifiable information?". Defaults False; a human opts a column IN

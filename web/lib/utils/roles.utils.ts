@@ -61,3 +61,40 @@ export function getAllowedNames(
 export function isNameAllowed(allowed: Set<string> | "all", name: string): boolean {
   return allowed === "all" || allowed.has(name);
 }
+
+/**
+ * Table names WITHIN `datasourceName` this user may see, derived from
+ * `{datasourceName}:table:{tableName}:read` client roles — mirrors
+ * api/app/core/guards.py::get_allowed_tables() exactly.
+ *
+ * NOT the same shape as getAllowedNames(roles, "table", "read") above: that
+ * helper's parseRole() requires exactly 3 colon-separated segments
+ * ("prefix:name:permission"), but a datasource-scoped table role has FOUR
+ * ("{datasourceName}:table:{tableName}:read") — the datasource name is
+ * scoped FIRST, before "table". parseRole() rejects every one of those roles
+ * outright (wrong segment count), which silently produced an empty allowed
+ * set for every non-admin user regardless of what was actually granted —
+ * every table read as locked no matter how many table:read roles they held.
+ * Prefix/suffix stripping (not split(':')) is required here for the same
+ * reason the backend uses it: a datasource name is free-form and could
+ * itself contain a colon.
+ */
+export function getAllowedTableNames(
+  roles: string[] | undefined,
+  datasourceName: string | null | undefined,
+): Set<string> | "all" {
+  const list = roles ?? [];
+  if (list.includes(ADMIN_ROLE)) return "all";
+  if (!datasourceName) return new Set();
+
+  const prefix = `${datasourceName}:table:`;
+  const suffix = ":read";
+  const names = new Set<string>();
+  for (const role of list) {
+    if (role.startsWith(prefix) && role.endsWith(suffix)) {
+      const tableName = role.slice(prefix.length, role.length - suffix.length);
+      if (tableName) names.add(tableName);
+    }
+  }
+  return names;
+}

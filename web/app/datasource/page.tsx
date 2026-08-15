@@ -19,7 +19,7 @@ import SchemaDriftTab from "@/app/component/datasource/SchemaDriftTab";
 import ConnectionModal from "@/app/component/datasource/ConnectionModal";
 import { useAuth } from "@/app/component/auth/AuthProvider";
 import {
-  getAllowedNames,
+  getAllowedTableNames,
   hasRole,
   isNameAllowed,
 } from "@/lib/utils/roles.utils";
@@ -312,7 +312,7 @@ function TableBrowserView({
   const schema = source.default_schema;
 
   const { user } = useAuth();
-  const allowedTables = getAllowedNames(user.roles, "table", "read");
+  const allowedTables = getAllowedTableNames(user.roles, source.name);
 
   const [currentPage, setCurrentPage] = useState(1);
   const [allObjects, setAllObjects] = useState<SchemaObject[]>([]);
@@ -935,6 +935,13 @@ function TableAnnotationView({
   // (annotations/router.py::generate_table_annotations) regardless of this
   // client-side gate.
   const canGenerate = hasRole(user.roles, "feat:annotation:generate");
+  // Gates every WRITE action on this page (save annotations, relationships,
+  // stale-metadata delete) — separate from canGenerate above, and separate
+  // from the table-level read access that got the user into this view at
+  // all. Mirrors annotations/router.py's EditPerm dependency exactly; the
+  // backend re-checks this independently on every mutating request
+  // regardless of this client-side gate.
+  const canEdit = hasRole(user.roles, "feat:annotation:edit");
 
   // URL-owned (see the prop docs above) rather than local state.
   const setActiveTab = onTabChange;
@@ -1164,7 +1171,9 @@ function TableAnnotationView({
       setSavedOk(true);
       setTimeout(() => setSavedOk(false), 2500);
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : "Save failed");
+      const msg = err instanceof Error ? err.message : "Save failed";
+      setSaveError(msg);
+      toast.error(msg);
     }
   }
 
@@ -1271,9 +1280,10 @@ function TableAnnotationView({
         relationship_type: "many-to-one",
       });
     } catch (err) {
-      setSaveError(
-        err instanceof Error ? err.message : "Failed to add relationship",
-      );
+      const msg =
+        err instanceof Error ? err.message : "Failed to add relationship";
+      setSaveError(msg);
+      toast.error(msg);
     } finally {
       setRelSaving(false);
     }
@@ -1292,9 +1302,10 @@ function TableAnnotationView({
         { revalidate: false },
       );
     } catch (err) {
-      setSaveError(
-        err instanceof Error ? err.message : "Failed to delete relationship",
-      );
+      const msg =
+        err instanceof Error ? err.message : "Failed to delete relationship";
+      setSaveError(msg);
+      toast.error(msg);
     }
   }
 
@@ -1357,7 +1368,7 @@ function TableAnnotationView({
               <button
                 type="button"
                 className="btn btn-danger btn-sm"
-                disabled={deletingTable}
+                disabled={deletingTable || !canEdit}
                 onClick={() => setConfirmDeleteTable(true)}
                 title="Permanently delete this table's annotation metadata"
               >
@@ -1434,7 +1445,7 @@ function TableAnnotationView({
           <button
             className="btn btn-primary"
             onClick={handleSave}
-            disabled={saving || metaLoading}
+            disabled={saving || metaLoading || !canEdit}
           >
             <Icon name="check" size={14} />
             {saving ? "Saving…" : "Save annotations"}
@@ -1463,6 +1474,7 @@ function TableAnnotationView({
             placeholder="Describe this table in plain language. This helps the AI understand the table's purpose…"
             value={tableDesc}
             onChange={(e) => setTableDesc(e.target.value)}
+            disabled={!canEdit}
             style={{ width: "100%", resize: "vertical", fontSize: 13 }}
           />
         </div>
@@ -1640,6 +1652,7 @@ function TableAnnotationView({
                                   value={val}
                                   placeholder="Describe this column…"
                                   rows={1}
+                                  disabled={!canEdit}
                                   onChange={(e) => {
                                     setAnnotationDrafts((p) => ({
                                       ...p,
@@ -1699,11 +1712,12 @@ function TableAnnotationView({
                                     pii_flag: e.target.checked,
                                   })
                                 }
+                                disabled={!canEdit}
                                 title="Flag this column as containing PII"
                                 style={{
                                   width: 16,
                                   height: 16,
-                                  cursor: "pointer",
+                                  cursor: canEdit ? "pointer" : "not-allowed",
                                 }}
                               />
                             </td>
@@ -1718,6 +1732,7 @@ function TableAnnotationView({
                                       null) as SensitivityTag | null,
                                   })
                                 }
+                                disabled={!canEdit}
                               >
                                 <option value="">Unclassified</option>
                                 <option value="public">Public</option>
@@ -1851,7 +1866,7 @@ function TableAnnotationView({
                                 type="button"
                                 className="icon-btn"
                                 title="Permanently delete this column's annotation metadata"
-                                disabled={deletingColumn}
+                                disabled={deletingColumn || !canEdit}
                                 onClick={() =>
                                   setPendingDeleteColumn(a.column_name)
                                 }
@@ -1884,6 +1899,7 @@ function TableAnnotationView({
             <button
               className="btn btn-ghost btn-sm"
               onClick={() => setAddingRel(true)}
+              disabled={!canEdit}
             >
               + Add
             </button>
@@ -1934,13 +1950,14 @@ function TableAnnotationView({
                   className="icon-btn"
                   title="Delete relationship"
                   onClick={() => setPendingDeleteRel(r)}
+                  disabled={!canEdit}
                   style={{
                     color: "var(--text-faint)",
                     padding: "3px 6px",
                     borderRadius: 5,
                     border: "1px solid transparent",
                     background: "none",
-                    cursor: "pointer",
+                    cursor: canEdit ? "pointer" : "not-allowed",
                   }}
                   onMouseEnter={(e) => {
                     const b = e.currentTarget as HTMLButtonElement;

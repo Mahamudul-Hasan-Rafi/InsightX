@@ -24,6 +24,8 @@ from langchain_core.runnables import RunnableConfig
 from app.core.observability import get_tracer, record_exception, safe_set_attributes
 from app.modules.nl_query.agent.state import MAX_EXECUTION_RETRIES, NLQueryState
 from app.modules.nl_query.executors import get_executor
+from app.modules.nl_query.result_shape import check_result_shape
+from app.modules.nl_query.sql_validator import qualify_oracle_tables
 from app.modules.nl_query.column_governance import (
     load_governance,
     mask_rows,
@@ -149,6 +151,43 @@ async def sql_executor_node(
                 "insightx.row_count": result.row_count,
                 "insightx.exec_ms":   result.exec_ms,
             })
+
+        # ── Result-shape sanity check ────────────────────────────────────────
+        # The query ran and the database is happy, but the SHAPE can still
+        # contradict the question: two baseline failures asked for a per-group
+        # breakdown and got a single global aggregate back (P06 39 rows -> 1,
+        # P16 23 -> 1). Valid SQL, clean execution, confidently wrong answer.
+        #
+        # Routed through execution_error so it reuses the EXISTING retry cycle
+        # (bounded by MAX_EXECUTION_RETRIES) rather than adding a node and an
+        # edge — and so the model gets feedback grounded in a real row count
+        # from a real run, not a second opinion about its own SQL.
+        shape_issue = check_result_shape(
+            question=state.get("question", ""),
+            sql=sql,
+            row_count=result.row_count,
+        )
+        if shape_issue:
+            retries = state.get("exec_retry_count", 0)
+            if retries < MAX_EXECUTION_RETRIES:
+                logger.info(
+                    "Result-shape check failed (attempt %d/%d): 1 row returned "
+                    "for a per-group question with no GROUP BY.",
+                    retries + 1, MAX_EXECUTION_RETRIES,
+                )
+                return {
+                    "generated_sql":    sql,
+                    "execution_error":  shape_issue,
+                    "exec_retry_count": retries + 1,
+                    "columns": [], "rows": [], "row_count": 0, "exec_ms": 0,
+                }
+            # Budget spent — return the result rather than failing the turn. A
+            # possibly-wrong answer the user can see beats no answer at all, and
+            # the shape check is a heuristic, not a proof of incorrectness.
+            logger.warning(
+                "Result-shape check still failing after %d retries — returning "
+                "the result as-is.", MAX_EXECUTION_RETRIES,
+            )
 
         # Redact PII values, and catch anything a `SELECT *` expanded that the
         # AST check above could not see. Done HERE so masked values flow into

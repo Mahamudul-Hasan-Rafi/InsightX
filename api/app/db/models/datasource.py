@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import (
+    Integer,
     Boolean,
     CheckConstraint,
     Index,
@@ -142,3 +143,14 @@ class Datasource(Base):
     # Active flag — deactivated connections are preserved but blocked from schema access.
     # Re-test re-activates a deactivated connection if it succeeds.
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+    # ── C1 — result-cache context version ───────────────────────────────────
+    # Bumped whenever the schema description shown to the LLM changes (an
+    # annotation save, a re-index). The NL->SQL result cache includes this in
+    # its key, so a bump makes every previously-cached entry for this datasource
+    # unreachable in EVERY uvicorn worker at once — which clearing an in-process
+    # dict cannot do, since that only reaches the worker handling the request.
+    # Lives here rather than in memory precisely so it is shared.
+    context_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0",
+    )

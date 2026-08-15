@@ -1,0 +1,8 @@
+# Eval run artifacts — regenerated on every run, not source.
+#
+# baseline.json IS tracked: it is the reference scorecard every `--compare`
+# grades against, so it must travel with the code. Everything else here is a
+# transcript of one run and is large (~2.6 MB accumulated).
+*
+!.gitignore
+!baseline.json

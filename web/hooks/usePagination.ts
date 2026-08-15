@@ -5,12 +5,21 @@
  * The full dataset arrives in one payload, so paging just slices the array
  * (no network call). Shared by the DataTable and PivotTable visualizations.
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
-export function usePagination<T>(items: T[], pageSize = 10) {
+export function usePagination<T>(items: T[], pageSize = 10,
+  resetKey?: unknown,) {
   const size = Math.max(1, pageSize);
   const pageCount = Math.max(1, Math.ceil(items.length / size));
   const [page, setPage] = useState(0); // 0-indexed
+
+  // Jump back to the first page whenever `resetKey` changes. Callers pass a
+  // value describing the current sort/filter; without this, re-sorting a table
+  // leaves you on page 12 of a completely different ordering, which reads as
+  // the control having done nothing.
+  useEffect(() => {
+    setPage(0);
+  }, [resetKey]);
 
   // Guard: if the data shrinks below the current page, clamp.
   const safePage = Math.min(page, pageCount - 1);

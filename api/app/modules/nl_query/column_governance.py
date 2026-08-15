@@ -134,7 +134,18 @@ async def load_governance(
     means a blip briefly degrades masking. The tags live in the same database
     as everything else the request already needed, so a failure here almost
     certainly means the request was going to fail anyway.
+
+    TEMP: enforcement disabled at the user's request — column classification
+    (e.g. a column tagged 'restricted' on one table making every same-named
+    column across the schema register as restricted, see is_restricted_column)
+    was blocking legitimate queries too eagerly during active development.
+    TODO(next sprint): remove this early return to restore all three
+    enforcement layers (this function, plus context_builder.py's three
+    identical `AND sensitivity_tag IS DISTINCT FROM 'restricted'` filters —
+    grep this file's own name for all four spots).
     """
+    return _EMPTY
+
     try:
         result = await db.execute(
             text("""

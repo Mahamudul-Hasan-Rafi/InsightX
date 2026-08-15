@@ -162,16 +162,38 @@ async def sql_generator_node(
             "SQL exec-retry %d/%d for: %.80s | db error: %s",
             exec_retry_count, MAX_EXECUTION_RETRIES, question, prev_exec_error[:120],
         )
+    # V2 — semantic critic feedback. Appended LAST so it is the final thing the
+    # model reads before generating: these are concrete, named defects a
+    # reviewer found in the immediately-preceding attempt, which deserves more
+    # weight than the retrieved few-shot/known-mistakes blocks above.
+    #
+    # Note this is deliberately additive to the prompt and does NOT bypass or
+    # replace any part of generation — sql_generator remains the sole author of
+    # every statement this system executes.
+    critic_feedback = state.get("critic_feedback", "")
+    if critic_feedback:
+        prompt = prompt.rstrip() + "\n\n" + critic_feedback
+        logger.info("Regenerating SQL with semantic-critic feedback.")
+
     # M9 — LLM factory picks Ollama or OpenRouter (ChatOllama or ChatOpenAI)
     # based on this tenant's `provider_sql`. Streaming/tool-binding/cancel
     # semantics are identical to the pre-M9 inline ChatOllama construction.
+    # Anchored to a leading newline (not bare "###"/"---") — the prompt
+    # itself is built out of "### Task" / "### Database Schema" / etc.
+    # section headers ending in "### Answer\n", so a bare "###" stop token
+    # can fire on the VERY FIRST tokens the model emits if it continues that
+    # heading pattern instead of writing SQL, producing an empty completion
+    # before any real content is generated (observed as "No SQL was
+    # generated." downstream in safety_validator.py). Requiring a preceding
+    # newline still cuts off a runaway response that trails into a
+    # hallucinated new section, just not before it's written anything.
     llm = await get_chat(
         purpose="sql",
         tenant_id=tenant_id,
         db=db,
         temperature=0,
         num_predict=1024,
-        stop=["###", "---", "\n\n\n"],
+        stop=["\n###", "\n---", "\n\n\n"],
     )
 
     logger.info(
@@ -189,11 +211,87 @@ async def sql_generator_node(
     # but the best available mechanism. See socket_handlers.py's
     # cancel_message / chat/service.py's CancelledError handling.
     parts: list[str] = []
+    chunk_count = 0
+    reasoning_chars = 0
+    finish_reason = ""
+    usage: dict[str, Any] = {}
+
     async for chunk in llm.astream([HumanMessage(content=prompt)]):
+        chunk_count += 1
         text = chunk.content if hasattr(chunk, "content") else ""
         if text:
             parts.append(text)
+
+        # ── Empty-output diagnostics ────────────────────────────────────────
+        # Reasoning models split their output across two channels: the visible
+        # answer (`content`) and hidden chain-of-thought. LangChain surfaces the
+        # latter in additional_kwargs/response_metadata rather than `.content`,
+        # so a run that reasons but never commits to an answer looks identical
+        # to a dead stream from `.content` alone. Capturing both is what makes
+        # an empty completion diagnosable instead of a mystery — this class of
+        # bug cost several speculative fixes before it was instrumented.
+        meta = getattr(chunk, "response_metadata", None) or {}
+        if meta.get("finish_reason"):
+            finish_reason = meta["finish_reason"]
+        if meta.get("token_usage"):
+            usage = meta["token_usage"]
+        extra = getattr(chunk, "additional_kwargs", None) or {}
+        r = extra.get("reasoning") or extra.get("reasoning_content") or ""
+        if isinstance(r, str):
+            reasoning_chars += len(r)
+
     raw_output: str = "".join(parts).strip()
+
+    # ── Self-heal an empty stream, in place ─────────────────────────────────
+    # An empty completion used to cost a FULL graph retry: safety_validator
+    # fails, control returns to this node, and the entire prompt (~25k chars)
+    # is rebuilt and re-sent — tens of seconds of user-visible latency, twice,
+    # before the third attempt happens to succeed.
+    #
+    # Streaming is what this node uses so a cancelled client is noticed early
+    # (see the comment above), but it is also the fragile path: an upstream
+    # provider that ends the stream without ever emitting a content delta
+    # yields nothing, while the same request non-streamed returns fine.
+    #
+    # So before surrendering the turn to the retry machinery, re-issue ONCE
+    # non-streamed. It costs one extra call only on the failure path, is
+    # dramatically cheaper than a full node re-entry, and converts the most
+    # common user-visible failure into an invisible hiccup. If it also comes
+    # back empty, we fall through to the existing retry cycle unchanged — this
+    # adds a recovery path, it never removes one.
+    if not raw_output:
+        logger.warning(
+            "Empty streamed completion (prompt %d chars, %d chunks, finish=%r) "
+            "— retrying once non-streamed before falling back to a graph retry.",
+            len(prompt), chunk_count, finish_reason,
+        )
+        try:
+            resp = await llm.ainvoke([HumanMessage(content=prompt)])
+            raw_output = (getattr(resp, "content", "") or "").strip()
+            if raw_output:
+                logger.info(
+                    "Non-streamed retry recovered %d chars — turn saved without "
+                    "a graph retry.", len(raw_output),
+                )
+        except Exception as exc:
+            logger.warning("Non-streamed retry failed (%s).", exc)
+
+    if not raw_output:
+        # WARNING, not DEBUG: this is the failure the user actually experiences
+        # (a retry cycle, tens of seconds of extra latency, sometimes a dead
+        # turn). It must be visible in default production logs with enough
+        # context to attribute the cause without a reproduction.
+        logger.warning(
+            "EMPTY SQL COMPLETION — model=%s attempt=%d prompt_chars=%d "
+            "chunks=%d reasoning_chars=%d finish_reason=%r usage=%s tables=%d",
+            effective_sql_model, retry_count + 1, len(prompt), chunk_count,
+            reasoning_chars, finish_reason, usage, len(selected_tables),
+        )
+    else:
+        logger.info(
+            "SQL generated — %d chars in %d chunks (prompt %d chars, finish=%r).",
+            len(raw_output), chunk_count, len(prompt), finish_reason,
+        )
 
     logger.debug("Raw SQL output (first 300): %s", raw_output[:300])
     return {

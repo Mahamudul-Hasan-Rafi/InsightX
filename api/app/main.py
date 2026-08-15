@@ -92,9 +92,8 @@ async def _startup_keycloak_role_sync() -> None:
             logger.info("Keycloak role sync skipped: %s", result.skipped_reason)
         else:
             logger.info(
-                "Keycloak role sync: %d role(s) wanted, %d already existed, %d created%s%s",
-                result.wanted, result.already_existed, len(result.created),
-                f" — collisions: {list(result.collisions)}" if result.collisions else "",
+                "Keycloak role sync: %d wanted, %d already existed, %d created, %d legacy deleted%s",
+                result.wanted, result.already_existed, len(result.created), len(result.deleted_legacy),
                 f" — failed to introspect: {result.failures}" if result.failures else "",
             )
     except Exception:
@@ -148,94 +147,18 @@ async def lifespan(app: FastAPI):
         "EngineType enum and ENGINES config are out of sync"
     )
 
-    async with engine.begin() as conn:
-        # create_all inspects existing tables and only adds missing ones.
-        # It does NOT drop or modify existing columns — safe to run repeatedly.
-        await conn.run_sync(Base.metadata.create_all)
-
-    # Migration shims are run in isolated transactions. PostgreSQL aborts the
-    # whole transaction after any statement error, so each shim gets its own
-    # BEGIN/COMMIT block.
-    _new_columns = [
-        # M1 additions
-        "ALTER TABLE datasources ADD COLUMN default_schema VARCHAR(255)",
-        "ALTER TABLE datasources ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT TRUE",
-        # M2 additions
-        "ALTER TABLE table_relationships ADD COLUMN is_discovered BOOLEAN NOT NULL DEFAULT FALSE",
-        # M3 additions
-        "ALTER TABLE chat_messages ADD COLUMN narrative_summary TEXT",
-        "ALTER TABLE chat_messages ADD COLUMN visualization JSONB",
-        # M2 additions — PII flag / sensitivity tag governance columns (see
-        # database/migrations/005_add_column_pii_sensitivity.sql for the
-        # fully idempotent version, including the CHECK constraint and index
-        # this shim does not attempt to add).
-        "ALTER TABLE column_annotations ADD COLUMN pii_flag BOOLEAN NOT NULL DEFAULT FALSE",
-        "ALTER TABLE column_annotations ADD COLUMN sensitivity_tag VARCHAR(20)",
-        # M2 additions — Data Deviation Detection tracking columns (User
-        # Story 116892). See database/migrations/019_add_deviation_tracking.sql
-        # for the fully idempotent version, including the indexes this shim
-        # does not attempt to add.
-        "ALTER TABLE column_annotations ADD COLUMN data_type VARCHAR(255)",
-        "ALTER TABLE column_annotations ADD COLUMN last_verified_at TIMESTAMPTZ",
-        "ALTER TABLE column_annotations ADD COLUMN needs_review BOOLEAN NOT NULL DEFAULT FALSE",
-        "ALTER TABLE column_annotations ADD COLUMN is_stale BOOLEAN NOT NULL DEFAULT FALSE",
-        "ALTER TABLE table_annotations ADD COLUMN needs_review BOOLEAN NOT NULL DEFAULT FALSE",
-        "ALTER TABLE table_annotations ADD COLUMN is_stale BOOLEAN NOT NULL DEFAULT FALSE",
-        # M9 additions — token-usage cost accuracy. See
-        # database/migrations/024_token_usage_cost_accuracy.sql. Without
-        # these the ORM INSERT names columns the table doesn't have, and
-        # record_usage_safe swallows the error — so usage logging would stop
-        # silently and the dashboard would just quietly flatline.
-        "ALTER TABLE token_usage_log ADD COLUMN cached_tokens INTEGER",
-        "ALTER TABLE token_usage_log ADD COLUMN is_estimated BOOLEAN NOT NULL DEFAULT TRUE",
-    ]
-    for stmt in _new_columns:
-        try:
-            async with engine.begin() as conn:
-                await conn.execute(text(stmt))
-        except Exception:
-            pass  # Column already exists — expected on every run after the first
-
-    # Constraint shims. Separate from _new_columns because these are DROP+ADD
-    # pairs, not ADD COLUMN, and both statements must land in the SAME
-    # transaction or a failure between them leaves the table unconstrained.
+    # ── Schema management ────────────────────────────────────────────────────
+    # The PostgreSQL metadata schema is owned by Alembic (see api/alembic/).
+    # Migrations are applied by the container entrypoint (`alembic upgrade head`)
+    # BEFORE this process starts — never here — so the app always boots against
+    # an already-current schema. That is why the previous create_all() +
+    # ALTER-TABLE shims + CREATE EXTENSION block was removed from startup.
     #
-    # activity_log.chk_al_action gains 'datasource_updated' for the
-    # connection-update feature. This one matters more than a missing column
-    # would: log_activity() writes best-effort in its own session and swallows
-    # errors, so on an unmigrated database the audit row for every datasource
-    # update would be silently rejected rather than surfacing as an error.
-    # See database/migrations/023_add_datasource_updated_action.sql.
-    _constraint_shims = [
-        """
-        ALTER TABLE activity_log DROP CONSTRAINT IF EXISTS chk_al_action;
-        ALTER TABLE activity_log ADD CONSTRAINT chk_al_action CHECK (action IN (
-            'login', 'login_failed', 'logout',
-            'query_executed',
-            'datasource_created', 'datasource_updated', 'datasource_deleted',
-            'insight_created', 'insight_shared', 'export_downloaded'
-        ));
-        """,
-    ]
-    for stmt in _constraint_shims:
-        try:
-            async with engine.begin() as conn:
-                await conn.exec_driver_sql(stmt)
-        except Exception:
-            pass  # Table not created yet, or already in the desired shape
-
-    # M3: ensure pgvector and AGE extensions + M3 tables exist.
-    # The migration SQL handles this properly, but we add a safety net here
-    # in case 003_create_nl_query.sql was not run manually.
-    _m3_init = [
-        "CREATE EXTENSION IF NOT EXISTS vector",
-    ]
-    for stmt in _m3_init:
-        try:
-            async with engine.begin() as conn:
-                await conn.execute(text(stmt))
-        except Exception:
-            pass  # Extension already exists or insufficient privilege — non-fatal
+    # For local SQLite test runs (which do not use Alembic), fall back to
+    # create_all so the throwaway test DB stays bootstrappable.
+    if "sqlite" in settings.database_url.lower():
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
 
     # Fire-and-forget: ensures Keycloak has feat:/table: read roles for every
     # currently registered datasource. Runs concurrently with the rest of

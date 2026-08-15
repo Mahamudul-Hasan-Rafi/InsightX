@@ -49,7 +49,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.llm_factory import get_chat
 from app.db.models.datasource import Datasource
+from app.modules.nl_query.agent.nodes.export_detector import parse_export_formats
 from app.modules.nl_query.agent.state import NLQueryState
+from app.modules.nl_query.agent.tools.csv_tool import build_csv_export
 from app.modules.nl_query.agent.tools.excel_tool import build_excel_export
 from app.modules.nl_query.agent.tools.pdf_tool import build_pdf_report
 
@@ -57,11 +59,12 @@ logger = logging.getLogger(__name__)
 
 _SYSTEM_PROMPT = (
     "You generate report exports for a business-intelligence chat assistant. "
-    "You have two tools: generate_pdf_report (a narrative PDF with a chart, "
-    "for \"pdf\"/\"report\" requests) and generate_excel_export (a formatted "
+    "You have three tools: generate_pdf_report (a narrative PDF with a chart, "
+    "for \"pdf\"/\"report\" requests), generate_excel_export (a formatted "
     "spreadsheet of the raw rows, for \"excel\"/\"xlsx\"/\"spreadsheet\" "
-    "requests). Call every tool the user's message asks for — call BOTH if "
-    "they asked for both formats. Call each tool AT MOST ONCE. The result "
+    "requests), and generate_csv_export (a plain CSV of the raw rows, for "
+    "\"csv\" requests). Call every tool the user's message asks for — call "
+    "ALL of them if they asked for all formats. Call each tool AT MOST ONCE. The result "
     "data is already attached to each tool internally — do not invent or "
     "restate any data yourself, just decide which tool(s) to call."
 )
@@ -138,7 +141,22 @@ async def export_tool_node(
         })
         return f"Excel workbook generated ({len(data) / 1024:.0f} KB)."
 
-    tools = [generate_pdf_report, generate_excel_export]
+    @tool
+    def generate_csv_export(report_title: str = "") -> str:
+        """Generate a plain CSV (.csv) file of the current tabular result. Use for "csv" requests."""
+        title = (report_title or question).strip()[:150] or "Data Export"
+        data = build_csv_export(title=title, narrative=narrative, columns=columns, rows=rows)
+        generated.append({
+            "artifact_type": "csv",
+            "title":         title,
+            "filename":      f"{_slugify(title)}.csv",
+            "mime_type":     "text/csv",
+            "ext":           "csv",
+            "data":          data,
+        })
+        return f"CSV file generated ({len(data) / 1024:.0f} KB)."
+
+    tools = [generate_pdf_report, generate_excel_export, generate_csv_export]
 
     try:
         # M9 — factory-built chat model. Preserves the pre-M9 choice of
@@ -165,12 +183,18 @@ async def export_tool_node(
         # Deterministic fallback keyed off export_detector_node's own hint —
         # guarantees a requested export still happens even if Ollama
         # tool-calling itself is unavailable/misconfigured for this model.
-        fmt = state.get("export_format", "")
-        if fmt in ("pdf", "both"):
-            generate_pdf_report.invoke({})
-        if fmt in ("excel", "both"):
-            generate_excel_export.invoke({})
-        if not fmt:
+        # parse_export_formats() handles the comma-joined value AND the legacy
+        # "both" alias, so every requested format still fires here even when the
+        # model calls no tool at all.
+        wanted = parse_export_formats(state.get("export_format", ""))
+        for fmt, generator in (
+            ("pdf",   generate_pdf_report),
+            ("excel", generate_excel_export),
+            ("csv",   generate_csv_export),
+        ):
+            if fmt in wanted:
+                generator.invoke({})
+        if not wanted:
             generate_pdf_report.invoke({})
 
     logger.info("Export tool node produced %d file(s).", len(generated))

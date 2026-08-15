@@ -56,7 +56,7 @@ class Settings(BaseSettings):
 
     # --- Keycloak / token introspection ---
     keycloak_url: str = ""
-    keycloak_realm: str = "InsigthX"
+    keycloak_realm: str = "InsightX"
     keycloak_client_id: str = "InsightX"
     keycloak_client_secret: str = ""
     # --- Token Introspection Cache ---
@@ -73,6 +73,15 @@ class Settings(BaseSettings):
     keycloak_admin_client_id:  str = "admin-cli"
     keycloak_admin_username:   str = ""
     keycloak_admin_password:   str = ""
+
+    # When True (default), the startup role sync also DELETES any legacy flat
+    # `table:{table_name}:read` roles — superseded by the datasource-scoped
+    # `{datasource_name}:table:{table_name}:read` roles — so Keycloak converges
+    # to the new naming on every startup.
+    # ⚠ Deleting a role ALSO removes it from every user it was assigned to. If
+    # you need to carry existing user→table grants over to the new roles, run
+    # scripts/migrate_table_roles.py FIRST, or set this False until you have.
+    keycloak_prune_legacy_table_roles: bool = True
 
     # --- Keycloak role auto-sync (runs on every app startup) ---
     # Ensures feat:{datasource_name}:read and table:{table_name}:read exist

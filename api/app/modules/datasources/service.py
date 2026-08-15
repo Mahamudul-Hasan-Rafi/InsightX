@@ -84,6 +84,35 @@ async def test_datasource_connection(payload: DatasourcePayload) -> dict:
     return await test_connection(config)
 
 
+async def get_datasource_name(
+    datasource_id: str,
+    tenant_id:     str,
+    db:            AsyncSession,
+) -> str | None:
+    """
+    Resolve a datasource's human name from its id, scoped to the tenant.
+
+    Used by authorization: table access is granted via datasource-scoped client
+    roles named ``{datasource_name}:table:{table_name}:read`` (see
+    app/core/guards.py::get_allowed_tables), so the caller must translate the
+    datasource_id it holds into the name that forms the role prefix.
+
+    Returns None if no such datasource exists for this tenant — which makes
+    get_allowed_tables() deny all tables by default (safe for a bad/foreign id).
+    """
+    try:
+        ds_uuid = uuid.UUID(datasource_id)
+    except (ValueError, AttributeError):
+        return None
+    result = await db.execute(
+        select(Datasource.name).where(
+            Datasource.id == ds_uuid,
+            Datasource.tenant_id == tenant_id,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
 async def create_datasource(
     payload:   DatasourcePayload,
     tenant_id: str,

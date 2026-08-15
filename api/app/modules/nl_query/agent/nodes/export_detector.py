@@ -63,9 +63,45 @@ logger = logging.getLogger(__name__)
 
 _PDF_RE     = re.compile(r"\bpdf\b", re.IGNORECASE)
 _EXCEL_RE   = re.compile(r"\b(excel|xlsx?|spreadsheet)\b", re.IGNORECASE)
+# \b on both sides so "csv" matches "a csv", "as CSV," and "csv." but never
+# fires inside an unrelated word.
+_CSV_RE     = re.compile(r"\bcsv\b", re.IGNORECASE)
 _TRIGGER_RE = re.compile(r"\b(export|report|generate|download|save)\b", re.IGNORECASE)
 
-_FORMAT_LABELS = {"pdf": "PDF", "excel": "Excel", "both": "PDF and Excel"}
+# Canonical ordering for the comma-joined `export_format` value. Fixed (not
+# sorted alphabetically) so the label reads naturally — "PDF and Excel", not
+# "Excel and PDF" — and so the value is stable for a given set of formats.
+_FORMAT_ORDER = ("pdf", "excel", "csv")
+
+_FORMAT_LABELS = {"pdf": "PDF", "excel": "Excel", "csv": "CSV"}
+
+
+def parse_export_formats(export_format: str) -> list[str]:
+    """
+    Normalise the `export_format` state value into a canonically-ordered list.
+
+    `export_format` was a closed enum ("" | "pdf" | "excel" | "both") before CSV
+    existed. Three formats make combinations open-ended ("pdf and csv",
+    "all three"), so the value is now a comma-joined list. "both" is still
+    accepted and means pdf+excel — old conversations replayed from persisted
+    state, and any caller not yet updated, keep working unchanged.
+    """
+    if not export_format:
+        return []
+    if export_format == "both":          # legacy alias
+        return ["pdf", "excel"]
+    wanted = {f.strip() for f in export_format.split(",") if f.strip()}
+    return [f for f in _FORMAT_ORDER if f in wanted]
+
+
+def format_label(export_format: str) -> str:
+    """Human-readable label, e.g. 'PDF and Excel' or 'PDF, Excel and CSV'."""
+    names = [_FORMAT_LABELS[f] for f in parse_export_formats(export_format)]
+    if not names:
+        return "report"
+    if len(names) == 1:
+        return names[0]
+    return f"{', '.join(names[:-1])} and {names[-1]}"
 
 _EXPORT_ONLY_SYSTEM_PROMPT = (
     "You decide whether a chat message needs a NEW data query, or is just "
@@ -143,16 +179,28 @@ async def _classify_export_only(
 
 
 def detect_export_format(question: str) -> str:
-    """Returns "" | "pdf" | "excel" | "both" — the closed-vocabulary FORMAT judgment (regex is fine here)."""
-    wants_pdf   = bool(_PDF_RE.search(question))
-    wants_excel = bool(_EXCEL_RE.search(question))
+    """
+    The closed-vocabulary FORMAT judgment (regex is fine here — see the module
+    docstring on why this is not an LLM call).
 
-    if wants_pdf and wants_excel:
-        return "both"
-    if wants_pdf:
-        return "pdf"
-    if wants_excel:
-        return "excel"
+    Returns "" when no export is requested, otherwise a canonically-ordered
+    comma-joined list drawn from {pdf, excel, csv} — e.g. "pdf", "pdf,excel",
+    "pdf,excel,csv". Every combination is expressible, so "give me a pdf and a
+    csv" produces both files in one turn.
+
+    Note this never returns the legacy "both"; `parse_export_formats` still
+    accepts it when reading previously-persisted state.
+    """
+    wanted = []
+    if _PDF_RE.search(question):
+        wanted.append("pdf")
+    if _EXCEL_RE.search(question):
+        wanted.append("excel")
+    if _CSV_RE.search(question):
+        wanted.append("csv")
+
+    if wanted:
+        return ",".join(f for f in _FORMAT_ORDER if f in wanted)
     if _TRIGGER_RE.search(question):
         return "pdf"   # generic "generate a report" — PDF is the narrative-first default
     return ""
@@ -252,7 +300,7 @@ async def export_detector_node(
         )
         return {"export_format": "", "export_only": False}
 
-    label = _FORMAT_LABELS.get(export_format, "report")
+    label = format_label(export_format)
     return {
         "export_format":     export_format,
         "export_only":       True,

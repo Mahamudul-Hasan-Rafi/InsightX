@@ -18,6 +18,11 @@ from app.db.models.nl_query import NLQueryHistory
 from app.db.session import AsyncSessionLocal
 from app.modules.artifacts.service import save_report_artifact
 from app.modules.glossary.service import fetch_terms_for_prompt, format_glossary_context, mark_applied
+from app.modules.chat.reasoning_steps import ReasoningTrace
+from app.modules.nl_query.result_cache import (
+    get_cache as get_result_cache, get_context_version,
+    make_key as make_cache_key, should_cache,
+)
 from app.modules.nl_query.agent.graph import get_graph
 from app.modules.nl_query.service import _initial_state
 
@@ -357,6 +362,38 @@ async def delete_conversation(
 
 # ── Message pipeline ──────────────────────────────────────────────────────────
 
+def _replay_cached_events(payload: dict) -> list[tuple[str, dict]]:
+    """
+    Turn a cached turn back into the socket event sequence a live turn emits.
+
+    Kept as a plain function (not inline) so the contract is testable and so the
+    ordering stays identical to the live path in run_message_pipeline — a client
+    must not be able to tell the difference except by reading the `cached` flag.
+    Events with no cached content are skipped rather than emitted empty.
+    """
+    events: list[tuple[str, dict]] = []
+    if payload.get("sql"):
+        events.append(("sql", {"sql": payload["sql"]}))
+    events.append(("result", {
+        "columns":   payload.get("columns") or [],
+        "rows":      payload.get("rows") or [],
+        "row_count": payload.get("row_count", 0),
+        "exec_ms":   payload.get("exec_ms", 0),
+        "cached":    True,
+        "cache_age_seconds": payload.get("cache_age_seconds", 0),
+    }))
+    if payload.get("visualization"):
+        events.append(("visualization", payload["visualization"]))
+    if payload.get("narrative"):
+        events.append(("narrative", {"narrative": payload["narrative"]}))
+    events.append(("done", {
+        "message_id": payload.get("message_id", ""),
+        "query_id":   payload.get("query_id", ""),
+        "cached":     True,
+    }))
+    return events
+
+
 async def run_message_pipeline(
     conversation_id: str,
     question:        str,
@@ -465,8 +502,46 @@ async def run_message_pipeline(
             )
             glossary_context = format_glossary_context(glossary_terms)
 
+            # ── 1d. C1 — result cache lookup ───────────────────────────────
+            # Checked BEFORE the graph so a repeat question skips the entire
+            # pipeline: measured, generation is 20-40s while the cacheable
+            # sub-steps (embedding ~375ms, schema context ~150ms) are under 2%
+            # of that. Only skipping the whole thing is worth a cache.
+            #
+            # The key includes the caller's allowed_tables — two users with
+            # different RBAC scopes must never share an entry (a security
+            # property, not an optimisation). See result_cache.make_key().
+            cache     = get_result_cache()
+            # Captured ONCE, here, and reused for the eventual write. If a
+            # re-index bumps the version while this query runs, the result is
+            # stored under the OLD key — which no later reader computes — rather
+            # than resurrecting stale context past the invalidation.
+            ctx_version = await get_context_version(str(datasource_id), db)
+            cache_key = make_cache_key(
+                question=question,
+                datasource_id=str(datasource_id),
+                schema_name=schema_name,
+                allowed_tables=allowed_tables,
+                context_version=ctx_version,
+            )
+            cached = cache.get(cache_key)
+            if cached is not None:
+                # Replay the same event sequence a live turn emits, so the
+                # frontend needs no special case — plus `cached`/`cache_age_s`
+                # so the UI can SAY it is cached and offer a refresh. A user who
+                # cannot tell a cached number from a live one cannot audit it.
+                age = round(cached.age_seconds(), 1)
+                logger.info("Result cache HIT (age %.1fs) for: %.60s", age, question)
+                payload = dict(cached.payload)
+                payload["cached"] = True
+                payload["cache_age_seconds"] = age
+                for name, data in _replay_cached_events(payload):
+                    yield (name, data)
+                return
+
             # ── 2. Run the LangGraph pipeline with per-node streaming ──────────
             graph       = get_graph()
+            reasoning   = ReasoningTrace()   # U1 — per-turn step accumulator
             state       = _initial_state(
                 datasource_id, schema_name, question, tenant_id, user_id,
                 history=history_messages,
@@ -498,6 +573,16 @@ async def run_message_pipeline(
 
                 for node_name, node_out in chunk.items():
                     final.update(node_out)
+
+                    # U1 — reasoning trace. Emitted BEFORE the typed events
+                    # below so the UI can show a step the moment a node
+                    # finishes. Purely presentational: astream already yields
+                    # every node visit (including repeat visits from a retry
+                    # cycle), so this only formats what was already flowing and
+                    # cannot influence the pipeline.
+                    step = reasoning.observe(node_name, node_out)
+                    if step:
+                        yield ("step", step)
 
                     # Emit a typed event for each meaningful node output
                     if node_name == "intent_classifier":

@@ -58,9 +58,15 @@ def require_role(role: str) -> Callable:
 # of resource names a user may act on from their client_roles — used to
 # filter query results / candidate lists rather than reject a whole request.
 #
-# feat:{datasource_name}:read — which datasources a user may see/use at all.
-# table:{table_name}:read     — which tables within an allowed datasource a
-#                                user's queries may actually touch.
+# feat:{datasource_name}:read                 — which datasources a user may
+#                                               see/use at all.
+# {datasource_name}:table:{table_name}:read   — which tables WITHIN a specific
+#                                               datasource a user's queries may
+#                                               touch. Datasource-SCOPED: the
+#                                               same table name in two different
+#                                               datasources is two distinct
+#                                               grants, so a grant on one never
+#                                               leaks access to the other.
 #
 # Roles are provisioned automatically by app/core/keycloak_roles.py.
 
@@ -95,6 +101,38 @@ def get_allowed_datasources(current_user: dict) -> set[str] | None:
     return _allowed_names(current_user, "feat")
 
 
-def get_allowed_tables(current_user: dict) -> set[str] | None:
-    """Table names this user's queries may touch — None means unrestricted."""
-    return _allowed_names(current_user, "table")
+def get_allowed_tables(current_user: dict, datasource_name: str | None) -> set[str] | None:
+    """
+    Table names WITHIN ``datasource_name`` this user's queries may touch,
+    derived from ``{datasource_name}:table:{table_name}:read`` client roles.
+
+    The datasource is scoped FIRST — its name forms the role prefix — and only
+    then the table, so a grant on ``customers`` in datasource "ekyc" can never
+    authorise a ``customers`` table in a different datasource.
+
+    Returns:
+      None      — unrestricted (insightx-admin bypass).
+      set()     — restricted, but the user holds no table grant in THIS
+                  datasource → deny all its tables. A falsy ``datasource_name``
+                  (unknown/unresolved datasource) also yields set() for
+                  non-admins, i.e. deny-by-default.
+      {names…}  — exactly those tables are permitted.
+
+    Prefix matching (rather than ``split(':')``) is used deliberately so that
+    datasource names containing spaces or colons still scope correctly.
+    """
+    if "insightx-admin" in current_user.get("roles", []):
+        return None
+
+    if not datasource_name:
+        return set()
+
+    prefix = f"{datasource_name}:table:"
+    suffix = ":read"
+    names: set[str] = set()
+    for role in current_user.get("client_roles", []):
+        if role.startswith(prefix) and role.endswith(suffix):
+            table_name = role[len(prefix):-len(suffix)]
+            if table_name:
+                names.add(table_name)
+    return names

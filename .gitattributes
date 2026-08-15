@@ -1,0 +1,6 @@
+# Shell scripts run inside Linux containers (see api/Dockerfile,
+# api/entrypoint.sh) — a CRLF line ending breaks them outright at runtime
+# ("Illegal option -" on the first `set -eu` line, script exits before
+# alembic/uvicorn ever start). Force LF regardless of the checkout platform's
+# core.autocrlf so this can't silently reappear on a Windows checkout.
+*.sh text eol=lf

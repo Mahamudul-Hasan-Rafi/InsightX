@@ -29,10 +29,18 @@ stages:
               pwd
               whoami
 
+              # Build.SourceBranchName truncates to the last path segment
+              # (e.g. "release/v1.2.0" -> "v1.2.0"), which breaks any branch
+              # name containing a slash. Build.SourceBranch is the full ref
+              # (e.g. "refs/heads/release/v1.2.0"); strip the refs/heads/
+              # prefix ourselves instead.
+              BRANCH="$(Build.SourceBranch)"
+              BRANCH="${BRANCH#refs/heads/}"
+
               git remote show origin
               git fetch --all
-              git checkout $(Build.SourceBranchName)
-              git reset --hard origin/$(Build.SourceBranchName)
+              git checkout "$BRANCH"
+              git reset --hard "origin/$BRANCH"
               git clean -fd
 
               docker compose down --remove-orphans

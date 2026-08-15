@@ -22,6 +22,7 @@
  */
 
 import { useState, useEffect, useRef, useCallback, Suspense } from "react";
+import ReasoningTrace, { ReasoningStep } from "@/app/component/insight/ReasoningTrace";
 import { useSearchParams, useRouter } from "next/navigation";
 import { useDatasources } from "@/lib/hooks/useDatasources";
 import useSWR, { mutate } from "swr";
@@ -128,6 +129,9 @@ interface NLQueryResponse {
   exportArtifacts?: ExportedArtifact[];
 }
 
+/** U1 — one node visit in the pipeline's reasoning trace (backend `step` event). */
+type StepEvent = ReasoningStep;
+
 interface Message {
   role: "user" | "assistant";
   text: string;
@@ -135,6 +139,8 @@ interface Message {
   error?: string;
   /** Stopped by the user mid-generation — distinct from `error` (not a failure). */
   cancelled?: boolean;
+  /** U1 — the reasoning trace for this turn, kept so it stays inspectable after completion. */
+  steps?: ReasoningStep[];
 }
 
 /** In-flight assistant turn — progressively filled in as socket events arrive. */
@@ -148,6 +154,8 @@ interface PendingTurn {
   narrative?: string;
   narrativeComplete?: boolean;
   exportArtifacts?: ExportedArtifact[];
+  /** U1 — steps accumulated so far this turn, in arrival order. */
+  steps?: ReasoningStep[];
 }
 
 // Matches chat/service.py's run_message_pipeline() CancelledError handler,
@@ -880,6 +888,7 @@ interface ChatSocketHandlers {
   onStart: (e: StartEvent) => void;
   onIntent: (e: IntentEvent) => void;
   onTables: (e: TablesEvent) => void;
+  onStep: (e: StepEvent) => void;
   onSql: (e: SqlEvent) => void;
   onResult: (e: ResultEvent) => void;
   onVisualization: (e: VisualizationEvent) => void;
@@ -916,6 +925,7 @@ function useChatSocket(
     const onStart = (e: StartEvent) => handlersRef.current.onStart(e);
     const onIntent = (e: IntentEvent) => handlersRef.current.onIntent(e);
     const onTables = (e: TablesEvent) => handlersRef.current.onTables(e);
+    const onStep = (e: StepEvent) => handlersRef.current.onStep(e);
     const onSql = (e: SqlEvent) => handlersRef.current.onSql(e);
     const onResult = (e: ResultEvent) => handlersRef.current.onResult(e);
     const onVisualization = (e: VisualizationEvent) =>
@@ -948,6 +958,7 @@ function useChatSocket(
     socket.on("start", onStart);
     socket.on("intent", onIntent);
     socket.on("tables", onTables);
+    socket.on("step", onStep);
     socket.on("sql", onSql);
     socket.on("result", onResult);
     socket.on("visualization", onVisualization);
@@ -965,6 +976,7 @@ function useChatSocket(
       socket.off("start", onStart);
       socket.off("intent", onIntent);
       socket.off("tables", onTables);
+      socket.off("step", onStep);
       socket.off("sql", onSql);
       socket.off("result", onResult);
       socket.off("visualization", onVisualization);
@@ -1156,6 +1168,19 @@ function InsightChat() {
         setPendingTurn((p) => (p ? { ...p, intent: e.intent } : p)),
       onTables: (e) =>
         setPendingTurn((p) => (p ? { ...p, tables: e.tables } : p)),
+      // U1 — append the step, ignoring a replayed seq after a reconnect so the
+      // trace can't show the same node twice for one visit.
+      onStep: (e) =>
+        setPendingTurn((p) =>
+          p
+            ? {
+                ...p,
+                steps: (p.steps ?? []).some((s) => s.seq === e.seq)
+                  ? p.steps
+                  : [...(p.steps ?? []), e],
+              }
+            : p,
+        ),
       onSql: (e) => setPendingTurn((p) => (p ? { ...p, sql: e.sql } : p)),
       onResult: (e) => setPendingTurn((p) => (p ? { ...p, result: e } : p)),
       onVisualization: (e) =>
@@ -1219,6 +1244,9 @@ function InsightChat() {
           {
             role: "assistant",
             text: pendingTurn?.narrative ?? "",
+            // U1 — keep the trace with the message so it stays inspectable
+            // after the turn finishes (audit trail, not just a progress bar).
+            steps: pendingTurn?.steps,
             queryResult: {
               query_id: e.query_id,
               question: pendingTurn?.question ?? "",
@@ -1776,13 +1804,35 @@ function InsightChat() {
                           </div>
                         </div>
                       ) : (
-                        <div className="thinking">
-                          {pendingStageLabel(pendingTurn)}
-                          <span className="dots">
-                            <i />
-                            <i />
-                            <i />
-                          </span>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          {/* U1 — live reasoning trace. Rendered INSIDE this
+                              single block, not as another child of
+                              .msg-assistant: that flex row is avatar + body,
+                              and adding a third child collapsed the body into
+                              a narrow column. */}
+                          {pendingTurn.steps && pendingTurn.steps.length > 0 ? (
+                            <ReasoningTrace
+                              steps={pendingTurn.steps}
+                              /* Always `running` here: this block renders only
+                                 inside {pendingTurn && ...}, so its presence
+                                 already means the turn is in flight. Binding
+                                 this to `isStreaming` was wrong — that only
+                                 flips true once NARRATIVE tokens start
+                                 arriving, which is after SQL generation, so
+                                 the trace sat static with no dots during the
+                                 slowest part of the turn. */
+                              running
+                            />
+                          ) : (
+                            <div className="thinking">
+                              {pendingStageLabel(pendingTurn)}
+                              <span className="dots">
+                                <i />
+                                <i />
+                                <i />
+                              </span>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>

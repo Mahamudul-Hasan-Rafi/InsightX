@@ -7,8 +7,10 @@ non-blocking) on every app startup. Use this script to preview a sync (dry
 run) or force one manually, and to exclude specific datasources ad hoc
 without touching KEYCLOAK_ROLE_SYNC_EXCLUDE_DATASOURCES in .env.
 
-Role formats: table:{table_name}:read, feat:{datasource_name}:read — see
-app/core/keycloak_roles.py's docstring for the full explanation.
+Role formats: {datasource_name}:table:{table_name}:read (datasource-scoped),
+feat:{datasource_name}:read — see app/core/keycloak_roles.py's docstring for
+the full explanation. (Legacy flat table:{table_name}:read roles are also
+matched by --purge so a purge+resync migrates cleanly to the new naming.)
 
 Safety
 ──────
@@ -82,10 +84,21 @@ async def main(apply: bool, exclude_datasources: list[str]) -> None:
     for name in result.to_create:
         print(f"   {name}")
 
+    # Legacy prune (obsolete flat table:*:read roles). Computed even in dry run.
+    if result.legacy_to_delete:
+        verb = "Deleted" if apply else "Would delete"
+        print(f"\n{verb} {len(result.legacy_to_delete)} legacy 'table:*:read' role(s)"
+              " (superseded by datasource-scoped roles):\n")
+        for name in result.legacy_to_delete:
+            print(f"   {name}")
+        if not apply:
+            print("\n   ⚠ Deleting these also unassigns them from users. If you need to")
+            print("     carry grants over, run scripts/migrate_table_roles.py first.")
+
     if not apply:
-        print("\nDry run — no changes made. Re-run with --apply to create these roles.")
+        print("\nDry run — no changes made. Re-run with --apply to create/prune these roles.")
     else:
-        print(f"\nDone — created {len(result.created)} role(s).")
+        print(f"\nDone — created {len(result.created)} role(s), deleted {len(result.deleted_legacy)} legacy role(s).")
 
 
 if __name__ == "__main__":

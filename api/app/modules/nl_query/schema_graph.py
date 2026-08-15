@@ -311,9 +311,62 @@ def find_join_paths_sync(
                         conn.commit()
 
         conn.commit()
-        return paths
+        # B1 — collapse the all-pairs union's duplicates before returning.
+        # Done here (not at the caller) so EVERY consumer of this function gets
+        # a deduplicated edge list, including the /index path and any future
+        # caller, rather than each having to remember to dedup.
+        deduped = dedup_edges(paths)
+        if len(deduped) != len(paths):
+            logger.info(
+                "AGE join paths deduplicated: %d edge(s) -> %d unique for tables %s.",
+                len(paths), len(deduped), table_names,
+            )
+        return deduped
     finally:
         conn.close()
+
+
+def edge_key(edge: dict) -> tuple:
+    """
+    Canonical identity of a join edge, used to deduplicate (B1).
+
+    A join condition is SYMMETRIC: `a.x = b.y` and `b.y = a.x` are the same
+    edge. The two endpoints are therefore sorted, so a path that happens to
+    traverse an edge in the opposite direction cannot produce a second copy.
+
+    Keyed on (table, COLUMN) pairs rather than table names alone, so two
+    genuinely different foreign keys between the same pair of tables — e.g.
+    account.createdBy -> user.id AND account.approvedBy -> user.id — remain
+    two distinct edges. Collapsing those would silently delete a real join
+    path, which is the opposite of the bug being fixed.
+    """
+    a = (edge.get("from_table", ""), edge.get("from_column", ""))
+    b = (edge.get("to_table", ""),   edge.get("to_column", ""))
+    return tuple(sorted([a, b]))
+
+
+def dedup_edges(edges: list[dict]) -> list[dict]:
+    """
+    Remove duplicate join edges, preserving first-seen order.
+
+    WHY THIS IS NEEDED (B1)
+    ───────────────────────
+    find_join_paths_sync() walks every PAIR of selected tables and unions the
+    edges of each pair's shortest path. For tables A-B-C that means:
+        (A,B) -> A·B          (A,C) -> A·B, B·C          (B,C) -> B·C
+    i.e. A·B and B·C are each emitted twice. With 12 selected tables the
+    baseline logs show 36-54 edges where a spanning tree needs 11 — the same
+    join condition repeated up to 5x in the prompt, crowding out real context
+    and inviting the model to over-join.
+    """
+    seen: set[tuple] = set()
+    out: list[dict] = []
+    for e in edges:
+        k = edge_key(e)
+        if k not in seen:
+            seen.add(k)
+            out.append(e)
+    return out
 
 
 def _count_path_edges(rels_agtype: str) -> int:

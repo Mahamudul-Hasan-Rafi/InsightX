@@ -44,4 +44,7 @@ USER appuser
 
 EXPOSE 8091
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8091"]
+# The entrypoint runs `alembic upgrade head` (idempotent) to bring the metadata
+# DB schema to the latest revision, then execs uvicorn. Invoked via `sh` so no
+# executable bit is required on the copied script.
+CMD ["sh", "/app/entrypoint.sh"]

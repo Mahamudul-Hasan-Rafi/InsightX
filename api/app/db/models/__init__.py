@@ -1,6 +1,27 @@
 # api/app/db/models/__init__.py
-# Required to make this directory a Python package.
-# Import models here so that Base.metadata knows about them at startup.
-# This ensures create_all() in main.py creates all tables.
+#
+# Importing every model module here registers all ORM tables on
+# `Base.metadata`. This matters in two places:
+#   1. Alembic autogenerate (api/alembic/env.py) — it diffs Base.metadata
+#      against the live DB, so EVERY model must be imported or Alembic would
+#      think the un-imported tables should be dropped.
+#   2. Base.metadata.create_all() in the SQLite test fallback (main.py).
+#
+# Keep this list complete: add a line whenever a new model module is created.
+# Modules are imported for their side effect (defining the ORM classes), which
+# is why the names are marked unused.
 
-from app.db.models.datasource import Datasource  # noqa: F401 — imported for side effect
+from . import (  # noqa: F401
+    annotation,       # column/table annotations, table_relationships
+    artifact,         # chat_artifacts
+    chat,             # chat_conversations, chat_messages
+    datasource,       # datasources
+    glossary,         # glossary_terms
+    insight,          # insights
+    insight_audit,    # insight_audit_log
+    insight_share,    # insight_shares
+    insight_version,  # insight_versions
+    model_config,     # tenant_model_config
+    nl_query,         # nl_query_history, nl_query_examples, m3_table_embeddings
+    token_usage,      # token_usage_log
+)

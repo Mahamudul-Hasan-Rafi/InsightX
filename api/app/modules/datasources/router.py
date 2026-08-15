@@ -89,6 +89,39 @@ async def _sync_keycloak_roles_for_new_datasource(datasource_id: str) -> None:
     except Exception:
         logger.exception("Keycloak role sync errored for datasource %s", datasource_id)
 
+
+async def _purge_keycloak_roles_for_deleted_datasource(datasource_name: str) -> None:
+    """
+    Background task fired right after a datasource is deleted — the inverse of
+    _sync_keycloak_roles_for_new_datasource() above. Removes the client roles
+    that datasource owned (feat:{name}:read and every {name}:table:{table}:read)
+    so Keycloak doesn't accumulate orphan roles for datasources that no longer
+    exist.
+
+    Takes the datasource NAME (not id) because roles are keyed by name and the
+    id's row is already gone by the time this runs — the caller resolves the
+    name BEFORE issuing the delete.
+
+    Failure is non-fatal: the datasource is already deleted. delete_datasource_roles()
+    itself skips (rather than deletes) if another datasource still shares this
+    name, and treats "Keycloak not configured" as a normal skip. Any leftover
+    roles are cleaned up by the next startup sync's prune pass or a manual
+    scripts/publish_keycloak_roles.py --purge.
+    """
+    from app.core.keycloak_roles import delete_datasource_roles
+
+    try:
+        result = await delete_datasource_roles(datasource_name, apply=True)
+        if result.skipped_reason:
+            logger.info("Keycloak role purge skipped for datasource '%s': %s", datasource_name, result.skipped_reason)
+        else:
+            logger.info(
+                "Keycloak role purge OK for datasource '%s': %d role(s) deleted.",
+                datasource_name, len(result.deleted),
+            )
+    except Exception:
+        logger.exception("Keycloak role purge errored for datasource '%s'", datasource_name)
+
 # ---------------------------------------------------------------------------
 # Allowed file types for secure uploads
 # ---------------------------------------------------------------------------
@@ -483,7 +516,8 @@ async def get_table_columns(
     schema_name:   str = Query(..., min_length=1, description="Schema/owner name"),
     table_name:    str = Query(..., min_length=1, description="Table or view name"),
 ) -> ColumnMetaListResponse:
-    allowed = get_allowed_tables(current_user)
+    ds_name = await service.get_datasource_name(datasource_id, current_user["tenant_id"], db)
+    allowed = get_allowed_tables(current_user, ds_name)
     if allowed is not None and table_name not in allowed:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -798,12 +832,36 @@ async def delete_datasource(
     Deletes a saved datasource. Returns 204 No Content on success.
     """
     try:
+        # Resolve the name BEFORE deleting — the Keycloak roles this datasource
+        # owns are keyed by name, and after the delete the row (and its name) is
+        # gone. Returns None if the id doesn't belong to this tenant; the delete
+        # below then raises the ValueError that 404s the request.
+        ds_name = await service.get_datasource_name(
+            datasource_id, current_user["tenant_id"], db,
+        )
+
         deleted_name = await service.delete_datasource(
             datasource_id = datasource_id,
             tenant_id     = current_user["tenant_id"],
             db            = db,
         )
 
+        # ── C1 — invalidate the result cache ────────────────────────────────
+        # The datasource is gone; any cached answer derived from it is now
+        # unreachable data. Cheap insurance against a deleted-then-recreated
+        # datasource reusing an id and serving the old tenant's rows.
+        from app.modules.nl_query.result_cache import get_cache as get_result_cache
+        get_result_cache().invalidate_datasource(datasource_id)
+
+        # ── Auto-role purge hook ────────────────────────────────────────────
+        # Inverse of the create hook: fires AFTER the 204, removing
+        # feat:{name}:read and every {name}:table:{table}:read this datasource
+        # owned. Best-effort — see _purge_keycloak_roles_for_deleted_datasource.
+        if ds_name:
+            background_tasks.add_task(
+                _purge_keycloak_roles_for_deleted_datasource,
+                datasource_name=ds_name,
+            )
         # M7 Story 116900 — activity trail. The name is carried in details
         # because the id points at a row that no longer exists.
         record_request_activity(

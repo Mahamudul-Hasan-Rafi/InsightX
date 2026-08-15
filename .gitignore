@@ -80,4 +80,3 @@ venv/
 package-lock.json
 .env
 docs/
-eval/

@@ -97,6 +97,17 @@ logger = logging.getLogger(__name__)
 
 Purpose = Literal["sql", "narrative", "annotation"]
 
+# Extra max_tokens granted to OpenRouter calls so a reasoning model's hidden
+# chain-of-thought cannot consume the caller's content budget and return an
+# empty `content` field. See the block comment in _build_openrouter_chat().
+#
+# Sized from measurement, not guesswork: with effort="low", gpt-oss-120b spent
+# 7 reasoning tokens on a SQL prompt and ~233 at the default effort. 512 leaves
+# roughly 2x the observed worst case, and costs nothing when unused — max_tokens
+# is a ceiling, not an allocation, so a model that stops early is never billed
+# for the headroom.
+_REASONING_HEADROOM_TOKENS = 2048
+
 
 # ─────────────────────────────────────────────────────────────────────────
 # Public API
@@ -112,6 +123,35 @@ async def get_chat(
     num_predict: Optional[int] = None,
     stop: Optional[list[str]] = None,
     format: Optional[str] = None,
+    # OpenRouter reasoning-model effort. "low" (default) keeps hidden
+    # chain-of-thought from eating the content budget — correct for generation,
+    # which is grounded by explicit context. REVIEW/judgement tasks (the V2
+    # semantic critic) need real deliberation and must raise this, otherwise a
+    # careful step-by-step review prompt has no tokens to actually think with.
+    # Ignored by Ollama and by non-reasoning models.
+    reasoning_effort: str = "low",
+    # Two-tier model routing. When True, this call uses the tenant's LOCAL
+    # Ollama model even if their configured provider for `purpose` is cloud.
+    #
+    # For cheap, high-frequency, non-user-facing sub-tasks (R1's keyword
+    # expansion) a cloud round-trip is the wrong trade: it costs money per
+    # query and, measured here, exceeded a 6s timeout for what is a one-line
+    # keyword list — so the feature silently degraded to a no-op on every
+    # request. A local 8B model answers in a fraction of that, and the output
+    # never reaches the user or the SQL prompt, so quality demands are low.
+    #
+    # Falls back to the tenant's configured provider if no local base URL is
+    # available, so a cloud-only deployment still works.
+    prefer_local: bool = False,
+    # Pin a specific LOCAL model name, ignoring the tenant's configured pick for
+    # `purpose`. Only meaningful together with prefer_local.
+    #
+    # Exists because "the tenant's narrative model" is the wrong axis for a
+    # cheap sub-task: that model is chosen for answer QUALITY (here it is an 8B
+    # granite), while R1's keyword expansion needs SPEED and is never shown to
+    # anyone. Measured warm on this deployment: granite/llama3.1:8b ~2000ms vs
+    # llama3.2:3b ~460ms for identical output quality at this task.
+    model_override: Optional[str] = None,
     # Escape hatch for the rare "additional model kwargs" call site — e.g.
     # a per-purpose sampling knob a specific node wants to pass through.
     # Merged into the OpenAI / Ollama constructor kwargs at build time.
@@ -148,7 +188,7 @@ async def get_chat(
     # Resolve the model name the same way _build_* would, so the tap logs
     # the exact model string — matches what the frontend's per-model
     # breakdown would want to group by.
-    use_openrouter = (provider == "openrouter" and cfg.use_cloud)
+    use_openrouter = (provider == "openrouter" and cfg.use_cloud and not prefer_local)
     if use_openrouter:
         logged_model = getattr(cfg, f"openrouter_{purpose}_model") or ""
         logged_provider = "openrouter"
@@ -182,6 +222,7 @@ async def get_chat(
 
     if use_openrouter:
         return _build_openrouter_chat(
+            reasoning_effort=reasoning_effort,
             cfg=cfg,
             purpose=purpose,
             temperature=temperature,
@@ -205,6 +246,7 @@ async def get_chat(
         num_predict=num_predict,
         stop=stop,
         format=format,
+        model_override=model_override,
         extra_kwargs=kwargs,
     )
 
@@ -261,6 +303,7 @@ async def get_embeddings(*, tenant_id: str, db: AsyncSession) -> Embeddings:
 
 def _build_ollama_chat(
     *,
+    model_override: Optional[str] = None,
     cfg,
     purpose: Purpose,
     temperature: float,
@@ -269,7 +312,7 @@ def _build_ollama_chat(
     format: Optional[str],
     extra_kwargs: dict[str, Any],
 ) -> ChatOllama:
-    model_name = getattr(cfg, f"ollama_{purpose}_model")
+    model_name = model_override or getattr(cfg, f"ollama_{purpose}_model")
     # Only pass optional kwargs when set — ChatOllama defaults them to
     # None or its own internal fallback, but forwarding an explicit
     # `stop=None` triggers "None is not iterable" in some LangChain versions.
@@ -288,8 +331,10 @@ def _build_ollama_chat(
     return ChatOllama(**kwargs)
 
 
-def _build_openrouter_chat(
+def _build_openrouter_chat(  # noqa: PLR0913
     *,
+    # See get_chat(): "low" suits generation, higher suits review/judgement.
+    reasoning_effort: str = "low",
     cfg,
     purpose: Purpose,
     temperature: float,
@@ -372,11 +417,72 @@ def _build_openrouter_chat(
         },
     }
     if num_predict is not None:
-        kwargs["max_tokens"] = num_predict
-    if stop:
-        # ChatOpenAI accepts `stop` at call time via .bind() rather than
-        # constructor. Pass through model_kwargs so both routes converge.
-        kwargs.setdefault("model_kwargs", {})["stop"] = stop
+        # ── Reasoning-model token accounting ────────────────────────────────
+        # `num_predict` values across this codebase (50, 64, 256, 512, 1024)
+        # were tuned against Ollama NON-reasoning models, where the budget is
+        # spent entirely on the visible answer.
+        #
+        # Reasoning models (gpt-oss-120b, o-series, DeepSeek-R1, Qwen-thinking…)
+        # bill their hidden chain-of-thought to the SAME max_tokens budget and
+        # emit it in a separate `reasoning` field. If reasoning exhausts the
+        # budget, generation stops with finish_reason="length" and `content`
+        # comes back COMPLETELY EMPTY — which this pipeline surfaces as
+        # "No SQL was generated." / "Could not parse response content as the
+        # length limit was reached".
+        #
+        # Measured against openai/gpt-oss-120b:
+        #     max_tokens=100 -> reasoning 499 chars, content 0 chars  (EMPTY)
+        #     max_tokens=400 -> reasoning 850 chars, content 545 chars (ok)
+        # and the observed `completion_tokens=64` narrative failure matches
+        # result_analyzer.py's num_predict=64 exactly.
+        #
+        # Two independent mitigations, because either alone can still fail:
+        #   1. effort="low" — collapses reasoning spend (measured 233 -> 7
+        #      tokens on an identical prompt). None of this pipeline's calls
+        #      need deep deliberation: SQL generation is grounded by an
+        #      explicit DDL context, and the narrative/summary calls are
+        #      short-form writing.
+        #   2. headroom — max_tokens is raised so that even when the model
+        #      does reason, the CONTENT budget the call site asked for still
+        #      survives. num_predict keeps its original meaning ("tokens of
+        #      answer I need") instead of silently becoming "tokens of
+        #      reasoning + answer".
+        #
+        # Providers/models that do not reason ignore both fields, so this is
+        # safe for every OpenRouter model, not just reasoning ones.
+        kwargs["max_tokens"] = num_predict + _REASONING_HEADROOM_TOKENS
+        # `extra_body` is a first-class ChatOpenAI constructor parameter, NOT a
+        # model_kwargs entry: routing it through model_kwargs still works but
+        # emits "Parameters {'extra_body'} should be specified explicitly"
+        # on every single call (the same warning the pre-existing `stop`
+        # handling below produces).
+        kwargs["extra_body"] = {
+            "reasoning": {"effort": reasoning_effort},
+            # NOTE: `provider: {require_parameters: true}` was tried here to
+            # stop OpenRouter routing to an upstream that silently ignores
+            # `reasoning` (a suspected cause of empty completions). It must NOT
+            # be re-added: combined with the full parameter set LangChain sends,
+            # NO provider qualifies and every request 404s with
+            # "No endpoints found that can handle the requested parameters",
+            # taking the whole pipeline down. Availability beats a speculative
+            # routing preference — the empty-completion case is handled
+            # defensively in sql_generator instead (non-streamed retry).
+        }
+    # ── stop sequences: deliberately NOT forwarded to OpenRouter ────────
+    # The pipeline's stop words (["###", "---", "\n\n\n"]) were tuned for the
+    # Ollama SQL models, which ramble past the statement. They are actively
+    # harmful on a cloud reasoning model:
+    #   * a blank-line stop can fire before any SQL is written;
+    #   * "---" is ordinary markdown a reasoning model emits while framing its
+    #     answer, and "###" is a markdown heading — either truncates the
+    #     completion to empty or mid-identifier.
+    # Both were observed in production as "SQL generator returned empty output"
+    # followed by SQL cut off mid-token (`FROM EKYC."`).
+    #
+    # Nothing depends on them: extract_sql_from_llm_output() already strips
+    # markdown fences and preamble, and max_tokens bounds the response. The
+    # Ollama path (_build_ollama_chat) still passes stop through unchanged.
+    _ = stop  # intentionally unused on the cloud path
     if format == "json":
         # Translate Ollama's `format="json"` to OpenAI's response_format.
         # Underlying-model support varies; JSON mode is best-effort — the

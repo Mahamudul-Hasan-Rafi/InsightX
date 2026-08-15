@@ -1,0 +1,1355 @@
+{
+  "generated_at": "2026-08-14T15:25:28.441459+00:00",
+  "datasource": "EKYC",
+  "sql_model": "z-ai/glm-5.2",
+  "totals": {
+    "cases_run": 30,
+    "scored": 29,
+    "passed": 20,
+    "accuracy": 68.97
+  },
+  "by_category": {
+    "analytical": {
+      "total": 6,
+      "passed": 4,
+      "accuracy": 66.67
+    },
+    "simple": {
+      "total": 6,
+      "passed": 5,
+      "accuracy": 83.33
+    },
+    "nested": {
+      "total": 7,
+      "passed": 6,
+      "accuracy": 85.71
+    },
+    "join": {
+      "total": 10,
+      "passed": 5,
+      "accuracy": 50.0
+    }
+  },
+  "outcomes": {
+    "PASS": 21,
+    "FAIL_COLUMNS": 1,
+    "FAIL_ROWS": 8
+  },
+  "latency_s": {
+    "p50": 35.72,
+    "p95": 68.14,
+    "max": 83.47
+  },
+  "divergence_from_human_baseline": [
+    {
+      "case_id": "P02",
+      "human": "FAIL",
+      "harness": "PASS",
+      "detail": ""
+    },
+    {
+      "case_id": "P05",
+      "human": "PASS",
+      "harness": "FAIL_COLUMNS",
+      "detail": "actual has fewer columns (2) than golden (4)"
+    },
+    {
+      "case_id": "P06",
+      "human": "PASS",
+      "harness": "FAIL_ROWS",
+      "detail": "row count differs: golden=39 actual=1"
+    },
+    {
+      "case_id": "P16",
+      "human": "PASS",
+      "harness": "FAIL_ROWS",
+      "detail": "row count differs: golden=23 actual=1"
+    },
+    {
+      "case_id": "P28",
+      "human": "PASS",
+      "harness": "FAIL_ROWS",
+      "detail": "1 golden column(s) (indices [1]) have no matching value-vector in the generated result \u2014 values differ"
+    },
+    {
+      "case_id": "P30",
+      "human": "PASS",
+      "harness": "FAIL_ROWS",
+      "detail": "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ"
+    }
+  ],
+  "records": [
+    {
+      "case_id": "P01",
+      "category": "analytical",
+      "baseline_grade": "PASS",
+      "tags": [
+        "window",
+        "join"
+      ],
+      "outcome": "PASS",
+      "match_unordered": true,
+      "match_ordered": false,
+      "golden_rows": 42,
+      "actual_rows": 42,
+      "golden_cols": 3,
+      "actual_cols": 3,
+      "detail": "row values match; row ORDER differs from golden",
+      "pipeline_error": "",
+      "elapsed_s": 53.588,
+      "generated_sql": "SELECT\n  d.\"districtName\" AS \"district_name\",\n  cnt.\"applicant_count\",\n  RANK() OVER (ORDER BY cnt.\"applicant_count\" DESC) AS \"rank\"\nFROM (\n  SELECT\n    d.\"districtName\",\n    COUNT(a.\"id\") AS \"applicant_count\"\n  FROM EKYC.\"applicant\" a\n  JOIN EKYC.\"applicant_address\" addr\n    ON a.\"presentAddressId\" = addr.\"id\"\n  JOIN EKYC.\"district\" d\n    ON addr.\"districtCode\" = d.\"districtCode\"\n  GROUP BY\n    d.\"districtName\"\n) cnt\nJOIN EKYC.\"district\" d\n  ON d.\"districtName\" = cnt.\"districtName\"\nORDER BY\n  \"rank\" ASC",
+      "selected_tables": [
+        "district",
+        "applicant_address",
+        "upazila",
+        "division",
+        "union",
+        "profession",
+        "risk_score",
+        "risk_grading",
+        "depository_address",
+        "sanction_screening",
+        "loan_branch",
+        "loans"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ]
+    },
+    {
+      "case_id": "P02",
+      "category": "analytical",
+      "baseline_grade": "FAIL",
+      "tags": [
+        "window",
+        "known-failure",
+        "spurious-status-filter",
+        "unneeded-join"
+      ],
+      "outcome": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 39,
+      "actual_rows": 39,
+      "golden_cols": 3,
+      "actual_cols": 3,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 24.769,
+      "generated_sql": "SELECT\n  a.\"branchOrAgentPointCode\" AS \"branch_code\",\n  COUNT(*) AS \"account_count\",\n  SUM(COUNT(*)) OVER (\n    ORDER BY a.\"branchOrAgentPointCode\"\n    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW\n  ) AS \"running_total_accounts\"\nFROM EKYC.\"account\" a\nGROUP BY\n  a.\"branchOrAgentPointCode\"\nORDER BY\n  a.\"branchOrAgentPointCode\"",
+      "selected_tables": [
+        "loan_branch",
+        "loans",
+        "channel",
+        "division",
+        "district",
+        "union",
+        "account",
+        "product",
+        "upazila",
+        "applicant_address",
+        "user",
+        "country"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ]
+    },
+    {
+      "case_id": "P03",
+      "category": "simple",
+      "baseline_grade": "PASS",
+      "tags": [
+        "date-filter",
+        "near-dup-fewshot"
+      ],
+      "outcome": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 1,
+      "actual_rows": 1,
+      "golden_cols": 1,
+      "actual_cols": 1,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 24.321,
+      "generated_sql": "SELECT\n  COUNT(*) AS \"accounts_last_90_days\"\nFROM EKYC.\"account\"\nWHERE\n  \"createDate\" >= SYSDATE - 90 AND \"createDate\" <= SYSDATE",
+      "selected_tables": [
+        "account",
+        "tp",
+        "product",
+        "country",
+        "user",
+        "loans",
+        "applicant",
+        "channel",
+        "otp",
+        "nid_verification",
+        "temp",
+        "activity_log"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ]
+    },
+    {
+      "case_id": "P04",
+      "category": "nested",
+      "baseline_grade": "PASS",
+      "tags": [
+        "subquery",
+        "join",
+        "extra-columns-tolerated"
+      ],
+      "outcome": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 29,
+      "actual_rows": 29,
+      "golden_cols": 2,
+      "actual_cols": 3,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 36.444,
+      "generated_sql": "SELECT\n  a.\"id\" AS \"applicant_id\",\n  a.\"name\" AS \"applicant_name\",\n  rg.\"score\" AS \"risk_score\"\nFROM EKYC.\"applicant\" a\nJOIN EKYC.\"risk_grading\" rg\n  ON a.\"riskGradingId\" = rg.\"id\"\nWHERE\n  rg.\"score\" >= (\n    SELECT\n      PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY\n        \"score\")\n    FROM EKYC.\"risk_grading\"\n  )\nORDER BY\n  rg.\"score\" DESC",
+      "selected_tables": [
+        "risk_score",
+        "risk_grading",
+        "profession",
+        "applicant",
+        "sanction_screening",
+        "nominee",
+        "loan_applicant_roles",
+        "loan_applicants",
+        "nid_verification",
+        "app_setting",
+        "account",
+        "fatca"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ]
+    },
+    {
+      "case_id": "P05",
+      "category": "analytical",
+      "baseline_grade": "PASS",
+      "tags": [
+        "golden-constraint-amended",
+        "window",
+        "partition",
+        "grade-divergence-expected"
+      ],
+      "outcome": "FAIL_COLUMNS",
+      "match_unordered": false,
+      "match_ordered": false,
+      "golden_rows": 115,
+      "actual_rows": 115,
+      "golden_cols": 4,
+      "actual_cols": 2,
+      "detail": "actual has fewer columns (2) than golden (4)",
+      "pipeline_error": "",
+      "elapsed_s": 37.981,
+      "generated_sql": "SELECT\n  a.\"name\" AS \"applicant_name\",\n  DENSE_RANK() OVER (PARTITION BY a.\"profession\" ORDER BY a.\"monthlyIncome\" DESC) AS \"income_rank\"\nFROM EKYC.\"applicant\" a\nWHERE\n  NOT a.\"monthlyIncome\" IS NULL\nORDER BY\n  a.\"profession\",\n  \"income_rank\"",
+      "selected_tables": [
+        "profession",
+        "applicant",
+        "fatca",
+        "account",
+        "risk_grading",
+        "risk_score",
+        "country",
+        "loan_applicant_roles",
+        "nominee",
+        "additional_file",
+        "applicant_address",
+        "nominee_guardian"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "FAIL_COLUMNS",
+        "FAIL_COLUMNS",
+        "FAIL_COLUMNS"
+      ]
+    },
+    {
+      "case_id": "P06",
+      "category": "join",
+      "baseline_grade": "PASS",
+      "tags": [
+        "having",
+        "case-agg"
+      ],
+      "outcome": "FAIL_ROWS",
+      "match_unordered": false,
+      "match_ordered": false,
+      "golden_rows": 39,
+      "actual_rows": 1,
+      "golden_cols": 1,
+      "actual_cols": 2,
+      "detail": "row count differs: golden=39 actual=1",
+      "pipeline_error": "",
+      "elapsed_s": 68.137,
+      "generated_sql": "SELECT\n  lb.\"name\" AS branch_name,\n  lb.\"code\" AS branch_code\nFROM EKYC.\"loan_branch\" lb\nWHERE\n  UPPER(lb.\"status\") = UPPER('A')\n  AND NOT EXISTS(\n    SELECT\n      1\n    FROM EKYC.\"account\" acc\n    JOIN EKYC.\"applicant\" a\n      ON a.\"accountId\" = acc.\"id\"\n    WHERE\n      acc.\"branchOrAgentPointCode\" = lb.\"code\"\n      AND UPPER(a.\"verificationStatus\") = UPPER('P')\n  )\nORDER BY\n  lb.\"name\"",
+      "selected_tables": [
+        "loan_branch",
+        "loans",
+        "applicant_address",
+        "district",
+        "depository_address",
+        "division",
+        "union",
+        "profession",
+        "sanction_screening",
+        "applicant",
+        "upazila",
+        "user"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "FAIL_ROWS",
+        "FAIL_ROWS",
+        "FAIL_ROWS"
+      ]
+    },
+    {
+      "case_id": "P07",
+      "category": "join",
+      "baseline_grade": "PASS",
+      "tags": [
+        "multi-join",
+        "aggregate"
+      ],
+      "outcome": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 2,
+      "actual_rows": 2,
+      "golden_cols": 2,
+      "actual_cols": 2,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 26.13,
+      "generated_sql": "SELECT\n  a.\"productType\" AS \"product_type\",\n  (\n    MAX(rg.\"score\") - MIN(rg.\"score\")\n  ) AS \"score_range\"\nFROM EKYC.\"account\" a\nJOIN EKYC.\"applicant\" ap\n  ON ap.\"accountId\" = a.\"id\"\nJOIN EKYC.\"risk_grading\" rg\n  ON ap.\"riskGradingId\" = rg.\"id\"\nGROUP BY\n  a.\"productType\"\nORDER BY\n  a.\"productType\"",
+      "selected_tables": [
+        "risk_score",
+        "risk_grading",
+        "product",
+        "tp",
+        "profession",
+        "account",
+        "channel",
+        "role",
+        "user_roles_role",
+        "applicant",
+        "activity_log",
+        "loan_applicant_roles"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ]
+    },
+    {
+      "case_id": "P08",
+      "category": "join",
+      "baseline_grade": "PASS",
+      "tags": [
+        "count-distinct"
+      ],
+      "outcome": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 1,
+      "actual_rows": 1,
+      "golden_cols": 1,
+      "actual_cols": 1,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 41.832,
+      "generated_sql": "SELECT\n  COUNT(DISTINCT a.\"id\") AS \"applicant_count\"\nFROM EKYC.\"applicant\" a\nJOIN EKYC.\"nominee\" n\n  ON n.\"applicantId\" = a.\"id\"\nWHERE\n  n.\"percentage\" = 100",
+      "selected_tables": [
+        "nominee",
+        "nominee_guardian",
+        "applicant",
+        "risk_score",
+        "risk_grading",
+        "sanction_screening",
+        "nid_verification",
+        "loan_applicants",
+        "applicant_file",
+        "account",
+        "applicant_address",
+        "profession"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ]
+    },
+    {
+      "case_id": "P09",
+      "category": "join",
+      "baseline_grade": "PASS",
+      "tags": [
+        "multi-join",
+        "dates",
+        "order-differs"
+      ],
+      "outcome": "PASS",
+      "match_unordered": true,
+      "match_ordered": false,
+      "golden_rows": 42,
+      "actual_rows": 42,
+      "golden_cols": 3,
+      "actual_cols": 3,
+      "detail": "row values match; row ORDER differs from golden",
+      "pipeline_error": "",
+      "elapsed_s": 83.474,
+      "generated_sql": "SELECT\n  d.\"districtName\" AS \"district_name\",\n  MIN(a.\"createDate\") AS \"earliest_account_date\",\n  MAX(a.\"createDate\") AS \"latest_account_date\"\nFROM EKYC.\"district\" d\nJOIN EKYC.\"applicant_address\" addr\n  ON addr.\"districtCode\" = d.\"districtCode\"\nJOIN EKYC.\"applicant\" ap\n  ON ap.\"presentAddressId\" = addr.\"id\"\nJOIN EKYC.\"account\" a\n  ON a.\"id\" = ap.\"accountId\"\nGROUP BY\n  d.\"districtName\"\nORDER BY\n  d.\"districtName\"",
+      "selected_tables": [
+        "district",
+        "division",
+        "upazila",
+        "union",
+        "applicant_address",
+        "depository_address",
+        "applicant",
+        "country",
+        "account",
+        "loans",
+        "verification_depository",
+        "nominee"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ]
+    },
+    {
+      "case_id": "P10",
+      "category": "join",
+      "baseline_grade": "FAIL",
+      "tags": [
+        "known-failure",
+        "retrieval-miss",
+        "cross-join",
+        "spurious-status-filter"
+      ],
+      "outcome": "FAIL_ROWS",
+      "match_unordered": false,
+      "match_ordered": false,
+      "golden_rows": 8,
+      "actual_rows": 8,
+      "golden_cols": 2,
+      "actual_cols": 2,
+      "detail": "1 golden column(s) (indices [1]) have no matching value-vector in the generated result \u2014 values differ",
+      "pipeline_error": "",
+      "elapsed_s": 43.612,
+      "generated_sql": "SELECT\n  dv.\"divisionName\" AS division_name,\n  0 AS distinct_professions\nFROM EKYC.\"division\" dv\nWHERE\n  UPPER(dv.\"status\") = UPPER('A')\nORDER BY\n  dv.\"divisionName\"",
+      "selected_tables": [
+        "profession",
+        "division",
+        "union",
+        "applicant_address",
+        "upazila",
+        "district",
+        "risk_score",
+        "depository_address",
+        "loan_branch",
+        "product",
+        "channel",
+        "user_roles_role"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 0.67,
+      "trial_outcomes": [
+        "FAIL_ROWS",
+        "FAIL_ROWS",
+        "PASS"
+      ]
+    },
+    {
+      "case_id": "P11",
+      "category": "nested",
+      "baseline_grade": "PASS",
+      "tags": [
+        "not-exists",
+        "zero-rows"
+      ],
+      "outcome": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 0,
+      "actual_rows": 0,
+      "golden_cols": 1,
+      "actual_cols": 0,
+      "detail": "both result sets empty",
+      "pipeline_error": "",
+      "elapsed_s": 35.169,
+      "generated_sql": "SELECT\n  p.\"name\" AS product_name,\n  p.\"code\" AS product_code\nFROM EKYC.\"product\" p\nWHERE\n  NOT EXISTS(\n    SELECT\n      1\n    FROM EKYC.\"account\" a\n    WHERE\n      a.\"productCode\" = p.\"code\"\n  )",
+      "selected_tables": [
+        "product",
+        "account",
+        "tp",
+        "channel",
+        "applicant",
+        "sanction_screening",
+        "depository_address",
+        "user",
+        "app_setting",
+        "additional_file",
+        "loans",
+        "loan_branch"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ]
+    },
+    {
+      "case_id": "P12",
+      "category": "nested",
+      "baseline_grade": "PASS",
+      "tags": [
+        "scalar-subquery",
+        "float-tolerance"
+      ],
+      "outcome": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 2,
+      "actual_rows": 2,
+      "golden_cols": 3,
+      "actual_cols": 3,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 55.658,
+      "generated_sql": "SELECT\n  \"productType\",\n  SUM(\"transactionOrMaturityAmount\") AS \"total_maturity_amount\",\n  ROUND(\n    SUM(\"transactionOrMaturityAmount\") * 100 / SUM(SUM(\"transactionOrMaturityAmount\")) OVER (),\n    2\n  ) AS \"percentage_of_overall_total\"\nFROM EKYC.\"account\"\nGROUP BY\n  \"productType\"\nORDER BY\n  \"productType\"",
+      "selected_tables": [
+        "product",
+        "account",
+        "tp",
+        "risk_grading",
+        "risk_score",
+        "nominee",
+        "contact_validation",
+        "loans",
+        "channel",
+        "otp",
+        "profession",
+        "activity_log"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ]
+    },
+    {
+      "case_id": "P13",
+      "category": "simple",
+      "baseline_grade": "FAIL",
+      "tags": [
+        "known-failure",
+        "unit-semantics",
+        "not-fixed-by-B3"
+      ],
+      "outcome": "FAIL_ROWS",
+      "match_unordered": false,
+      "match_ordered": false,
+      "golden_rows": 3,
+      "actual_rows": 3,
+      "golden_cols": 3,
+      "actual_cols": 3,
+      "detail": "1 golden column(s) (indices [2]) have no matching value-vector in the generated result \u2014 values differ",
+      "pipeline_error": "",
+      "elapsed_s": 37.585,
+      "generated_sql": "SELECT\n  \"status\",\n  ROUND(AVG(\"executionTime\"), 3) AS avg_execution_time,\n  COUNT(CASE WHEN \"executionTime\" > 1000 THEN 1 END) AS logs_over_1_second\nFROM EKYC.\"verification_log\"\nGROUP BY\n  \"status\"\nORDER BY\n  \"status\"",
+      "selected_tables": [
+        "verification_log",
+        "activity_log",
+        "sanction_screening",
+        "nid_verification",
+        "access_log",
+        "contact_validation",
+        "temp",
+        "app_setting",
+        "loans",
+        "tp",
+        "otp",
+        "user"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "FAIL_ROWS",
+        "FAIL_ROWS",
+        "FAIL_ROWS"
+      ]
+    },
+    {
+      "case_id": "P14",
+      "category": "analytical",
+      "baseline_grade": "PASS",
+      "tags": [
+        "window",
+        "partition",
+        "join"
+      ],
+      "outcome": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 266,
+      "actual_rows": 266,
+      "golden_cols": 4,
+      "actual_cols": 5,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 35.65,
+      "generated_sql": "SELECT\n  a.\"id\" AS \"applicant_id\",\n  a.\"name\" AS \"applicant_name\",\n  a.\"createDate\" AS \"applicant_create_date\",\n  acc.\"branchOrAgentPointCode\" AS \"branch_code\",\n  COUNT(*) OVER (\n    PARTITION BY acc.\"branchOrAgentPointCode\"\n    ORDER BY a.\"createDate\"\n    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW\n  ) AS \"running_applicant_count\"\nFROM EKYC.\"applicant\" a\nJOIN EKYC.\"account\" acc\n  ON a.\"accountId\" = acc.\"id\"\nORDER BY\n  acc.\"branchOrAgentPointCode\",\n  a.\"createDate\"",
+      "selected_tables": [
+        "loan_branch",
+        "loans",
+        "district",
+        "country",
+        "applicant",
+        "division",
+        "account",
+        "sanction_screening",
+        "loan_applicant_roles",
+        "union",
+        "profession",
+        "upazila"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ]
+    },
+    {
+      "case_id": "P15",
+      "category": "simple",
+      "baseline_grade": "PASS",
+      "tags": [
+        "range-filter"
+      ],
+      "outcome": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 1,
+      "actual_rows": 1,
+      "golden_cols": 1,
+      "actual_cols": 1,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 28.026,
+      "generated_sql": "SELECT\n  COUNT(*) AS \"applicant_count\"\nFROM EKYC.\"applicant\"\nWHERE\n  \"monthlyIncome\" BETWEEN 20000 AND 50000",
+      "selected_tables": [
+        "account",
+        "applicant",
+        "tp",
+        "risk_grading",
+        "nid_verification",
+        "risk_score",
+        "country",
+        "sanction_screening",
+        "profession",
+        "fatca",
+        "nominee",
+        "additional_file"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ]
+    },
+    {
+      "case_id": "P16",
+      "category": "join",
+      "baseline_grade": "PASS",
+      "tags": [
+        "multi-join",
+        "having"
+      ],
+      "outcome": "FAIL_ROWS",
+      "match_unordered": false,
+      "match_ordered": false,
+      "golden_rows": 23,
+      "actual_rows": 1,
+      "golden_cols": 3,
+      "actual_cols": 4,
+      "detail": "row count differs: golden=23 actual=1",
+      "pipeline_error": "",
+      "elapsed_s": 48.807,
+      "generated_sql": "SELECT\n  a.\"id\" AS applicant_id,\n  a.\"name\" AS applicant_name,\n  d.\"districtName\" AS district_name,\n  COUNT(n.\"id\") AS nominee_count\nFROM EKYC.\"applicant\" a\nJOIN EKYC.\"applicant_address\" addr\n  ON a.\"presentAddressId\" = addr.\"id\"\nJOIN EKYC.\"district\" d\n  ON addr.\"districtCode\" = d.\"districtCode\"\nJOIN EKYC.\"nominee\" n\n  ON n.\"applicantId\" = a.\"id\"\nGROUP BY\n  a.\"id\",\n  a.\"name\",\n  d.\"districtName\"\nHAVING\n  COUNT(n.\"id\") > 2\nORDER BY\n  nominee_count DESC",
+      "selected_tables": [
+        "nominee",
+        "nominee_guardian",
+        "district",
+        "applicant_address",
+        "upazila",
+        "risk_score",
+        "depository_address",
+        "applicant",
+        "country",
+        "nid_verification",
+        "union",
+        "profession"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 0.67,
+      "trial_outcomes": [
+        "FAIL_ROWS",
+        "PASS",
+        "FAIL_ROWS"
+      ]
+    },
+    {
+      "case_id": "P17",
+      "category": "nested",
+      "baseline_grade": "PASS",
+      "tags": [
+        "scalar-subquery",
+        "needed-exec-retry"
+      ],
+      "outcome": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 24,
+      "actual_rows": 24,
+      "golden_cols": 3,
+      "actual_cols": 4,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 43.191,
+      "generated_sql": "SELECT\n  acc.\"branchOrAgentPointCode\" AS \"branch_code\",\n  ROUND(AVG(rg.\"score\"), 2) AS \"branch_avg_score\",\n  (\n    SELECT\n      ROUND(AVG(\"score\"), 2)\n    FROM EKYC.\"risk_grading\"\n  ) AS \"overall_avg_score\",\n  ROUND(AVG(rg.\"score\") - (\n    SELECT\n      AVG(\"score\")\n    FROM EKYC.\"risk_grading\"\n  ), 2) AS \"difference\"\nFROM EKYC.\"account\" acc\nJOIN EKYC.\"applicant\" a\n  ON a.\"accountId\" = acc.\"id\"\nJOIN EKYC.\"risk_grading\" rg\n  ON a.\"riskGradingId\" = rg.\"id\"\nGROUP BY\n  acc.\"branchOrAgentPointCode\"\nORDER BY\n  \"branch_avg_score\" DESC",
+      "selected_tables": [
+        "risk_score",
+        "risk_grading",
+        "loan_branch",
+        "profession",
+        "channel",
+        "loans",
+        "union",
+        "sanction_screening",
+        "applicant",
+        "district",
+        "account",
+        "division"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ]
+    },
+    {
+      "case_id": "P18",
+      "category": "simple",
+      "baseline_grade": "PASS",
+      "tags": [
+        "multi-group-by"
+      ],
+      "outcome": "PASS",
+      "match_unordered": true,
+      "match_ordered": false,
+      "golden_rows": 6,
+      "actual_rows": 6,
+      "golden_cols": 3,
+      "actual_cols": 3,
+      "detail": "row values match; row ORDER differs from golden",
+      "pipeline_error": "",
+      "elapsed_s": 22.785,
+      "generated_sql": "SELECT\n  \"gender\",\n  \"maritalStatus\",\n  COUNT(*) AS \"applicant_count\"\nFROM EKYC.\"applicant\"\nGROUP BY\n  \"gender\",\n  \"maritalStatus\"\nORDER BY\n  \"gender\",\n  \"maritalStatus\"",
+      "selected_tables": [
+        "applicant",
+        "nominee",
+        "risk_score",
+        "applicant_address",
+        "country",
+        "profession",
+        "union",
+        "account",
+        "risk_grading",
+        "fatca",
+        "loan_applicant_roles",
+        "sanction_screening"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ]
+    },
+    {
+      "case_id": "P19",
+      "category": "analytical",
+      "baseline_grade": "PASS",
+      "tags": [
+        "window",
+        "date-bucket"
+      ],
+      "outcome": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 16,
+      "actual_rows": 16,
+      "golden_cols": 3,
+      "actual_cols": 3,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 25.946,
+      "generated_sql": "SELECT\n  month,\n  month_count,\n  SUM(month_count) OVER (ORDER BY month) AS cumulative_total\nFROM (\n  SELECT\n    TO_CHAR(\"createDate\", 'YYYY-MM') AS month,\n    COUNT(*) AS month_count\n  FROM EKYC.\"account\"\n  GROUP BY\n    TO_CHAR(\"createDate\", 'YYYY-MM')\n)\nORDER BY\n  month",
+      "selected_tables": [
+        "account",
+        "product",
+        "loan_branch",
+        "channel",
+        "loans",
+        "additional_file",
+        "country",
+        "activity_log",
+        "tp",
+        "user",
+        "applicant",
+        "loan_applicant_roles"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ]
+    },
+    {
+      "case_id": "P20",
+      "category": "join",
+      "baseline_grade": "PASS",
+      "tags": [
+        "limit",
+        "join"
+      ],
+      "outcome": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 10,
+      "actual_rows": 10,
+      "golden_cols": 3,
+      "actual_cols": 4,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 18.795,
+      "generated_sql": "SELECT\n  a.\"id\" AS \"applicant_id\",\n  a.\"name\" AS \"applicant_name\",\n  a.\"createDate\" AS \"applicant_created\",\n  acc.\"status\" AS \"account_status\"\nFROM EKYC.\"applicant\" a\nJOIN EKYC.\"account\" acc\n  ON a.\"accountId\" = acc.\"id\"\nORDER BY\n  a.\"createDate\" DESC\nFETCH FIRST 10 ROWS ONLY",
+      "selected_tables": [
+        "applicant",
+        "user",
+        "account",
+        "loans",
+        "sanction_screening",
+        "loan_applicant_roles",
+        "district",
+        "nominee",
+        "temp",
+        "additional_file",
+        "country",
+        "tp"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ]
+    },
+    {
+      "case_id": "P21",
+      "category": "nested",
+      "baseline_grade": "NA",
+      "tags": [
+        "not-exists",
+        "zero-rows",
+        "excluded-from-denominator"
+      ],
+      "outcome": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 0,
+      "actual_rows": 0,
+      "golden_cols": 1,
+      "actual_cols": 0,
+      "detail": "both result sets empty",
+      "pipeline_error": "",
+      "elapsed_s": 13.982,
+      "generated_sql": "SELECT\n  a.\"id\" AS \"applicant_id\",\n  a.\"name\" AS \"applicant_name\"\nFROM EKYC.\"applicant\" a\nLEFT JOIN EKYC.\"nominee\" n\n  ON n.\"applicantId\" = a.\"id\"\nWHERE\n  n.\"id\" IS NULL",
+      "selected_tables": [
+        "nominee",
+        "nominee_guardian",
+        "applicant",
+        "sanction_screening",
+        "applicant_address",
+        "applicant_file",
+        "loan_applicants",
+        "depository_address",
+        "loan_applicant_roles",
+        "district",
+        "app_setting",
+        "nid_verification"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ]
+    },
+    {
+      "case_id": "P22",
+      "category": "join",
+      "baseline_grade": "PASS",
+      "tags": [
+        "having",
+        "spurious-status-filter-benign"
+      ],
+      "outcome": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 7,
+      "actual_rows": 7,
+      "golden_cols": 2,
+      "actual_cols": 2,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 35.72,
+      "generated_sql": "SELECT\n  d.\"districtName\" AS \"district_name\",\n  COUNT(a.\"id\") AS \"applicant_count\"\nFROM EKYC.\"applicant\" a\nJOIN EKYC.\"applicant_address\" addr\n  ON a.\"presentAddressId\" = addr.\"id\"\nJOIN EKYC.\"district\" d\n  ON addr.\"districtCode\" = d.\"districtCode\"\nGROUP BY\n  d.\"districtName\"\nHAVING\n  COUNT(a.\"id\") > 5\nORDER BY\n  \"applicant_count\" DESC",
+      "selected_tables": [
+        "district",
+        "applicant_address",
+        "union",
+        "upazila",
+        "division",
+        "depository_address",
+        "nominee",
+        "country",
+        "profession",
+        "fatca",
+        "applicant",
+        "nominee_guardian"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ]
+    },
+    {
+      "case_id": "P23",
+      "category": "nested",
+      "baseline_grade": "PASS",
+      "tags": [
+        "scalar-subquery",
+        "dual"
+      ],
+      "outcome": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 1,
+      "actual_rows": 1,
+      "golden_cols": 2,
+      "actual_cols": 2,
+      "detail": "",
+      "pipeline_error": "I wasn't able to get a working query for that after a few tries \u2014 the fields involved may not all live on the same table, or may be named differently than expected. Try rephrasing your question, or ask about one part of it at a time.",
+      "elapsed_s": 28.57,
+      "generated_sql": "SELECT\n  COUNT(f.\"id\") AS total_fatca_records,\n  ROUND(COUNT(f.\"id\") * 100.0 / NULLIF(COUNT(a.\"id\"), 0), 2) AS percentage_of_applicants\nFROM EKYC.\"applicant\" a\nLEFT JOIN EKYC.\"fatca\" f\n  ON a.\"fatcaId\" = f.\"id\"",
+      "selected_tables": [
+        "fatca",
+        "country",
+        "additional_file",
+        "applicant",
+        "account",
+        "applicant_file",
+        "nominee",
+        "risk_grading",
+        "nid_verification",
+        "sanction_screening",
+        "loans",
+        "profession"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 0.67,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "FAIL_EXEC"
+      ]
+    },
+    {
+      "case_id": "P24",
+      "category": "analytical",
+      "baseline_grade": "FAIL",
+      "tags": [
+        "golden-constraint-amended",
+        "known-failure",
+        "window",
+        "spurious-status-filter",
+        "wrong-grain",
+        "unneeded-join"
+      ],
+      "outcome": "FAIL_ROWS",
+      "match_unordered": false,
+      "match_ordered": false,
+      "golden_rows": 30,
+      "actual_rows": 30,
+      "golden_cols": 4,
+      "actual_cols": 4,
+      "detail": "4 golden column(s) (indices [0, 1, 2, 3]) have no matching value-vector in the generated result \u2014 values differ",
+      "pipeline_error": "",
+      "elapsed_s": 52.412,
+      "generated_sql": "WITH prof_counts AS (\n  SELECT\n    dv.\"divisionName\" AS division_name,\n    pr.\"displayName\" AS profession_name,\n    COUNT(a.\"id\") AS applicant_count\n  FROM EKYC.\"applicant\" a\n  JOIN EKYC.\"applicant_address\" addr\n    ON a.\"presentAddressId\" = addr.\"id\"\n  JOIN EKYC.\"division\" dv\n    ON addr.\"divisionCode\" = dv.\"divisionCode\"\n  JOIN EKYC.\"profession\" pr\n    ON a.\"profession\" = pr.\"code\"\n  GROUP BY\n    dv.\"divisionName\",\n    pr.\"displayName\"\n)\nSELECT\n  division_name,\n  profession_name,\n  applicant_count,\n  DENSE_RANK() OVER (PARTITION BY division_name ORDER BY applicant_count DESC) AS profession_rank\nFROM prof_counts\nORDER BY\n  division_name,\n  profession_rank\nFETCH FIRST 30 ROWS ONLY",
+      "selected_tables": [
+        "profession",
+        "division",
+        "applicant_address",
+        "risk_score",
+        "union",
+        "risk_grading",
+        "country",
+        "district",
+        "depository_address",
+        "upazila",
+        "applicant",
+        "product"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "FAIL_ROWS",
+        "FAIL_ROWS",
+        "FAIL_ROWS"
+      ]
+    },
+    {
+      "case_id": "P25",
+      "category": "nested",
+      "baseline_grade": "PASS",
+      "tags": [
+        "scalar-subquery"
+      ],
+      "outcome": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 12,
+      "actual_rows": 12,
+      "golden_cols": 2,
+      "actual_cols": 3,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 36.921,
+      "generated_sql": "SELECT\n  a.\"id\" AS \"account_id\",\n  a.\"branchOrAgentPointCode\" AS \"branch_code\",\n  a.\"transactionOrMaturityAmount\" AS \"maturity_amount\"\nFROM EKYC.\"account\" a\nWHERE\n  a.\"transactionOrMaturityAmount\" > 2 * (\n    SELECT\n      AVG(\"transactionOrMaturityAmount\")\n    FROM EKYC.\"account\"\n  )\nORDER BY\n  a.\"transactionOrMaturityAmount\" DESC",
+      "selected_tables": [
+        "tp",
+        "account",
+        "product",
+        "nominee",
+        "risk_grading",
+        "user",
+        "additional_file",
+        "applicant",
+        "loans",
+        "fatca",
+        "channel",
+        "sanction_screening"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ]
+    },
+    {
+      "case_id": "P26",
+      "category": "simple",
+      "baseline_grade": "PASS",
+      "tags": [
+        "multi-group-by"
+      ],
+      "outcome": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 2,
+      "actual_rows": 2,
+      "golden_cols": 3,
+      "actual_cols": 3,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 26.714,
+      "generated_sql": "SELECT\n  \"verificationStatus\",\n  \"verificationType\",\n  COUNT(*) AS \"applicant_count\"\nFROM EKYC.\"applicant\"\nGROUP BY\n  \"verificationStatus\",\n  \"verificationType\"\nORDER BY\n  \"applicant_count\" DESC",
+      "selected_tables": [
+        "nid_verification",
+        "sanction_screening",
+        "verification_log",
+        "applicant",
+        "account",
+        "loans",
+        "app_setting",
+        "contact_validation",
+        "user",
+        "temp",
+        "country",
+        "verification_depository"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ]
+    },
+    {
+      "case_id": "P27",
+      "category": "join",
+      "baseline_grade": "FAIL",
+      "tags": [
+        "known-failure",
+        "having",
+        "spurious-status-filter",
+        "wrong-grain"
+      ],
+      "outcome": "FAIL_ROWS",
+      "match_unordered": false,
+      "match_ordered": false,
+      "golden_rows": 95,
+      "actual_rows": 95,
+      "golden_cols": 2,
+      "actual_cols": 2,
+      "detail": "1 golden column(s) (indices [1]) have no matching value-vector in the generated result \u2014 values differ",
+      "pipeline_error": "",
+      "elapsed_s": 26.133,
+      "generated_sql": "SELECT\n  \"upazilaCode\",\n  COUNT(*) AS union_count\nFROM EKYC.\"union\"\nGROUP BY\n  \"upazilaCode\"\nHAVING\n  COUNT(*) > 3\nORDER BY\n  union_count DESC",
+      "selected_tables": [
+        "upazila",
+        "union",
+        "division",
+        "applicant_address",
+        "district",
+        "depository_address",
+        "user_roles_role",
+        "country",
+        "profession",
+        "verification_depository",
+        "risk_score",
+        "loan_branch"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "FAIL_ROWS",
+        "FAIL_ROWS",
+        "FAIL_ROWS"
+      ]
+    },
+    {
+      "case_id": "P28",
+      "category": "join",
+      "baseline_grade": "PASS",
+      "tags": [
+        "date-arithmetic",
+        "needed-exec-retry"
+      ],
+      "outcome": "FAIL_ROWS",
+      "match_unordered": false,
+      "match_ordered": false,
+      "golden_rows": 39,
+      "actual_rows": 39,
+      "golden_cols": 2,
+      "actual_cols": 2,
+      "detail": "1 golden column(s) (indices [1]) have no matching value-vector in the generated result \u2014 values differ",
+      "pipeline_error": "",
+      "elapsed_s": 43.695,
+      "generated_sql": "SELECT\n  a.\"branchOrAgentPointCode\" AS \"branch_code\",\n  AVG(CAST(a.\"createDate\" AS DATE) - CAST(ap.\"createDate\" AS DATE)) AS \"avg_days_between_creation\"\nFROM EKYC.\"account\" a\nJOIN EKYC.\"applicant\" ap\n  ON ap.\"accountId\" = a.\"id\"\nGROUP BY\n  a.\"branchOrAgentPointCode\"\nORDER BY\n  a.\"branchOrAgentPointCode\" ASC",
+      "selected_tables": [
+        "loan_branch",
+        "account",
+        "loans",
+        "product",
+        "user",
+        "channel",
+        "district",
+        "applicant",
+        "tp",
+        "nid_verification",
+        "country",
+        "division"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "FAIL_ROWS",
+        "FAIL_ROWS",
+        "FAIL_ROWS"
+      ]
+    },
+    {
+      "case_id": "P29",
+      "category": "simple",
+      "baseline_grade": "PASS",
+      "tags": [
+        "having"
+      ],
+      "outcome": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 6,
+      "actual_rows": 6,
+      "golden_cols": 2,
+      "actual_cols": 2,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 33.314,
+      "generated_sql": "SELECT\n  \"relation\",\n  COUNT(*) AS \"nominee_count\"\nFROM EKYC.\"nominee\"\nGROUP BY\n  \"relation\"\nHAVING\n  COUNT(*) > 10\nORDER BY\n  \"nominee_count\" DESC",
+      "selected_tables": [
+        "nominee",
+        "nominee_guardian",
+        "user_roles_role",
+        "risk_score",
+        "applicant",
+        "depository_address",
+        "union",
+        "profession",
+        "verification_depository",
+        "sanction_screening",
+        "upazila",
+        "country"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ]
+    },
+    {
+      "case_id": "P30",
+      "category": "nested",
+      "baseline_grade": "PASS",
+      "tags": [
+        "golden-constraint-amended",
+        "scalar-subquery",
+        "limit"
+      ],
+      "outcome": "FAIL_ROWS",
+      "match_unordered": false,
+      "match_ordered": false,
+      "golden_rows": 15,
+      "actual_rows": 15,
+      "golden_cols": 3,
+      "actual_cols": 3,
+      "detail": "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ",
+      "pipeline_error": "",
+      "elapsed_s": 31.843,
+      "generated_sql": "SELECT\n  a.\"id\" AS \"account_id\",\n  cnt.\"applicant_count\",\n  AVG(cnt.\"applicant_count\") OVER () AS \"average_applicants_per_account\"\nFROM (\n  SELECT\n    \"accountId\" AS \"account_id\",\n    COUNT(*) AS \"applicant_count\"\n  FROM EKYC.\"applicant\"\n  GROUP BY\n    \"accountId\"\n) cnt\nJOIN EKYC.\"account\" a\n  ON a.\"id\" = cnt.\"account_id\"\nORDER BY\n  cnt.\"applicant_count\" DESC\nFETCH FIRST 15 ROWS ONLY",
+      "selected_tables": [
+        "account",
+        "applicant",
+        "sanction_screening",
+        "tp",
+        "nominee",
+        "risk_grading",
+        "user",
+        "product",
+        "fatca",
+        "profession",
+        "risk_score",
+        "loans"
+      ],
+      "n_selected_tables": 12,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "FAIL_ROWS",
+        "FAIL_ROWS",
+        "FAIL_ROWS"
+      ]
+    }
+  ]
+}

@@ -27,6 +27,7 @@ from typing import Annotated, Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 
 from app.core.guards import get_allowed_tables, require_role
+from app.modules.datasources.service import get_datasource_name
 from app.db.session import get_db
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -120,6 +121,9 @@ async def run_nl_query(
 ) -> NLQueryResponse:
     """Full NL-to-SQL pipeline in a single request."""
     try:
+        # Datasource-scoped table access: resolve the datasource name first,
+        # then derive the tables this user may touch WITHIN it.
+        ds_name = await get_datasource_name(datasource_id, current_user["tenant_id"], db)
         result = await service.run_query(
             datasource_id=datasource_id,
             schema_name=payload.schema_name,
@@ -127,7 +131,7 @@ async def run_nl_query(
             tenant_id=current_user["tenant_id"],
             user_id=current_user["id"],
             db=db,
-            allowed_tables=get_allowed_tables(current_user),
+            allowed_tables=get_allowed_tables(current_user, ds_name),
         )
 
         # M7 Story 116900 — activity trail. NOTE: this covers the REST surface
@@ -190,6 +194,7 @@ async def generate_sql_preview(
 ) -> GenerateSQLResponse:
     """Generate SQL without executing it — for the review step."""
     try:
+        ds_name = await get_datasource_name(datasource_id, current_user["tenant_id"], db)
         result = await service.generate_sql_preview(
             datasource_id=datasource_id,
             schema_name=payload.schema_name,
@@ -197,7 +202,7 @@ async def generate_sql_preview(
             tenant_id=current_user["tenant_id"],
             user_id=current_user["id"],
             db=db,
-            allowed_tables=get_allowed_tables(current_user),
+            allowed_tables=get_allowed_tables(current_user, ds_name),
         )
         return GenerateSQLResponse(**result)
     except PermissionError as exc:
@@ -227,6 +232,7 @@ async def execute_sql(
 ) -> ExecuteSQLResponse:
     """Execute a previously-generated (and optionally user-edited) SQL statement."""
     try:
+        ds_name = await get_datasource_name(datasource_id, current_user["tenant_id"], db)
         result = await service.execute_confirmed_sql(
             query_id=payload.query_id,
             sql=payload.sql,
@@ -235,7 +241,7 @@ async def execute_sql(
             tenant_id=current_user["tenant_id"],
             user_id=current_user["id"],
             db=db,
-            allowed_tables=get_allowed_tables(current_user),
+            allowed_tables=get_allowed_tables(current_user, ds_name),
         )
         return ExecuteSQLResponse(**result)
     except PermissionError as exc:
@@ -280,6 +286,18 @@ async def index_schema(
     enterprise schemas (100-500 tables) synchronous is fine and gives
     immediate feedback.
     """
+
+    # ── C1 — invalidate the result cache ────────────────────────────────────
+    # A full re-index rebuilds the embeddings AND the AGE join graph, so both
+    # the tables retrieved for a question and the join paths shown to the model
+    # can change. Every cached answer predates that and was generated from a
+    # schema description this datasource no longer has.
+    from app.modules.nl_query.result_cache import (
+        bump_context_version, get_cache as get_result_cache,
+    )
+    get_result_cache().invalidate_datasource(datasource_id, payload.schema_name)
+    await bump_context_version(datasource_id, db)
+
     try:
         result = await service.index_schema(
             datasource_id=datasource_id,

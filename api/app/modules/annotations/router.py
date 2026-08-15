@@ -29,6 +29,8 @@ from app.core.guards import get_allowed_tables, require_role
 # AsyncSessionLocal is defined in session.py as:
 #   AsyncSessionLocal = async_sessionmaker(bind=engine, class_=AsyncSession, ...)
 from app.db.session import AsyncSessionLocal, get_db
+from app.modules.annotations import service
+from app.modules.datasources.service import get_datasource_name
 from app.modules.annotations import deviation_detector, service
 from app.modules.annotations.schemas import (
     DeviationReport,
@@ -47,12 +49,42 @@ logger = logging.getLogger(__name__)
 CurrentUser = Annotated[dict, Depends(require_role("api:datasource:read"))]
 DB          = Annotated[AsyncSession, Depends(get_db)]
 
+# Gates every WRITE endpoint below (save annotations, relationships, delete
+# stale metadata, reconcile) on top of CurrentUser's coarse read check and
+# _require_table_access's per-table visibility check. NOT auto-provisioned by
+# keycloak_roles.py — same as feat:annotation:generate below, it must be
+# created and assigned manually in Keycloak. insightx-admin bypasses it
+# automatically (require_role()'s own admin bypass). Until this role exists
+# for a given tenant/user, only insightx-admin can write annotations —
+# assign feat:annotation:edit to whichever non-admin users should keep
+# editing after this gate went in.
+EditPerm = Annotated[dict, Depends(require_role("feat:annotation:edit"))]
+
 router = APIRouter()
 
 
-def _require_table_access(current_user: dict, table_name: str) -> None:
-    """Raise 403 unless the caller holds table:{table_name}:read (or is unrestricted)."""
-    allowed = get_allowed_tables(current_user)
+async def _require_table_access(current_user: dict, datasource_id: str, table_name: str) -> None:
+    """
+    Raise 403 unless the caller may read ``table_name`` WITHIN ``datasource_id``
+    — i.e. holds ``{datasource_name}:table:{table_name}:read`` (or is
+    unrestricted / insightx-admin).
+
+    Resolves the datasource name in a short-lived session so access is scoped to
+    the correct datasource; the same table name in another datasource does not
+    grant access here.
+
+    THIS GATES VISIBILITY ONLY — which tables a caller may see/target. It says
+    nothing about whether they may MODIFY what they see. Every mutating
+    endpoint below additionally requires ``feat:annotation:edit`` (see
+    _EditPerm) — the same "two separate authorization checks, both required"
+    split /generate already established: a table:read-only caller (e.g. a
+    reviewer holding only the roles from the Keycloak screenshot this was
+    written against) can browse every permitted table's annotations but 403s
+    on every write, since they hold table:read grants but not the edit role.
+    """
+    async with AsyncSessionLocal() as _db:
+        ds_name = await get_datasource_name(datasource_id, current_user["tenant_id"], _db)
+    allowed = get_allowed_tables(current_user, ds_name)
     if allowed is not None and table_name not in allowed:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -89,9 +121,34 @@ async def _reindex_table_after_annotation_save(
       and move on.  The analyst can force a full re-index via the /index API.
     """
     from app.modules.nl_query.context_builder import index_single_table
+    from app.modules.nl_query.result_cache import (
+        bump_context_version, get_cache as get_result_cache,
+    )
+
+    # ── C1 — invalidate the result cache ────────────────────────────────────
+    # An annotation change alters the DDL the model is shown: column
+    # descriptions, and via B3 the types and key flags, all feed
+    # build_schema_context(). Every cached answer was produced from the OLD
+    # context, so serving one now would return a number generated from a schema
+    # description that no longer exists.
+    #
+    # Scoped to THIS datasource+schema, not global. Two different questions:
+    # which TABLES a change affects is unknowable from the key (a cached answer
+    # may join several, and the key records only question + scope), but which
+    # DATASOURCE it affects is precisely known. Editing an HR annotation must
+    # not discard EKYC's cached answers — nothing about HR changes EKYC's DDL.
+    #
+    # Done FIRST, before the re-embed: the invalidation must happen even if the
+    # Ollama embedding call below fails, since the annotation itself is already
+    # committed regardless.
+    get_result_cache().invalidate_datasource(datasource_id, schema_name)
 
     # AsyncSessionLocal() creates a new async session with autoclose context manager.
     async with AsyncSessionLocal() as db:
+        # Version bump carries the invalidation to the OTHER uvicorn workers,
+        # whose in-process caches this request never touched, and stops an
+        # in-flight query from writing its (now stale) result back afterwards.
+        await bump_context_version(datasource_id, db)
         try:
             success = await index_single_table(
                 datasource_id=datasource_id,
@@ -198,6 +255,7 @@ async def create_relationship(
     payload:       RelationshipCreatePayload,
     current_user:  CurrentUser,
     db:            DB,
+    _edit_perm:    EditPerm,
 ) -> RelationshipResponse:
     try:
         result = await service.create_relationship(
@@ -226,6 +284,7 @@ async def delete_relationship(
     relationship_id: str,
     current_user:    CurrentUser,
     db:              DB,
+    _edit_perm:      EditPerm,
 ) -> None:
     try:
         await service.delete_relationship(
@@ -303,6 +362,7 @@ async def reconcile_deviations(
     background_tasks: BackgroundTasks,
     current_user:     CurrentUser,
     db:               DB,
+    _edit_perm:       EditPerm,
 ) -> ReconcileResponse:
     try:
         result = await deviation_detector.reconcile_deviations(
@@ -377,7 +437,7 @@ async def get_table_annotations(
     current_user:  CurrentUser,
     db:            DB,
 ) -> TableAnnotationResponse:
-    _require_table_access(current_user, table_name)
+    await _require_table_access(current_user, datasource_id, table_name)
     try:
         result = await service.get_table_annotations(
             datasource_id=datasource_id,
@@ -412,8 +472,9 @@ async def put_table_annotations(
     background_tasks: BackgroundTasks,   # FastAPI injects the BG runner
     current_user:     CurrentUser,
     db:               DB,
+    _edit_perm:       EditPerm,
 ) -> TableAnnotationResponse:
-    _require_table_access(current_user, table_name)
+    await _require_table_access(current_user, datasource_id, table_name)
     try:
         result = await service.put_table_annotations(
             datasource_id=datasource_id,
@@ -462,8 +523,13 @@ async def delete_table_annotation(
     table_name:    str,
     current_user:  CurrentUser,
     db:            DB,
+    _edit_perm:    EditPerm,
 ) -> None:
-    _require_table_access(current_user, table_name)
+    # FIX: was missing `await` and the required `datasource_id` argument —
+    # both a TypeError (wrong arg count) and a no-op access check (fire-and-
+    # forget coroutine) had it ever gotten that far. Neither bug is
+    # hypothetical: this endpoint raised on every call before this fix.
+    await _require_table_access(current_user, datasource_id, table_name)
     try:
         await service.delete_stale_table_annotation(
             datasource_id=datasource_id,
@@ -493,8 +559,10 @@ async def delete_column_annotation(
     column_name:   str,
     current_user:  CurrentUser,
     db:            DB,
+    _edit_perm:    EditPerm,
 ) -> None:
-    _require_table_access(current_user, table_name)
+    # FIX: same missing-await/missing-arg bug as delete_table_annotation above.
+    await _require_table_access(current_user, datasource_id, table_name)
     try:
         await service.delete_stale_column_annotation(
             datasource_id=datasource_id,
@@ -557,7 +625,7 @@ async def generate_table_annotations(
         generate permission, a user still can't generate (or view) annotations
         for a specific table they don't otherwise have read access to.
     """
-    _require_table_access(current_user, payload.table_name)
+    await _require_table_access(current_user, payload.datasource_id, payload.table_name)
 
     async def event_stream():
         async for event_name, data in service.generate_annotations(

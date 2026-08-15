@@ -55,6 +55,17 @@ MAX_SYNTAX_RETRIES: int = 3
 # smaller than the syntax one.
 MAX_EXECUTION_RETRIES: int = 2
 
+# V2 — how many times the semantic critic may send SQL back for revision.
+#
+# ONE, deliberately. Each critic round costs a full generate+review cycle, and
+# measured p95 for a hard query is already ~60s+ on the cloud provider. A
+# single revision captures the bulk of the benefit (the critic's issues are
+# concrete and usually fixed in one pass) while bounding the worst case. This
+# budget is INDEPENDENT of MAX_SYNTAX_RETRIES / MAX_EXECUTION_RETRIES so a
+# semantic revision can never consume the budget those cycles rely on to
+# recover from a genuinely broken query.
+MAX_CRITIC_RETRIES: int = 1
+
 
 # ── Agent state ───────────────────────────────────────────────────────────────
 
@@ -122,6 +133,18 @@ class NLQueryState(TypedDict):
     exec_ms:   int
     execution_error:  str   # last real-DB execution error; cleared ("") on success
     exec_retry_count: int   # incremented by sql_executor on failure
+
+    # ── V2 — semantic critic (agent/nodes/semantic_critic.py) ────────────────
+    # Reviews the generated SQL against the QUESTION (grain, unrequested
+    # filters/joins, units, row limits) — the one check no other gate performs.
+    # verdict: "pass" | "fail" | "skipped_simple" | "skipped_budget" | "skipped_error"
+    # The skipped_* values are distinct on purpose: they let a scorecard tell
+    # "the critic reviewed this and approved it" apart from "the critic never
+    # ran", which are very different statements about a result's trustworthiness.
+    critic_verdict:     str
+    critic_feedback:    str        # prose fed into the next sql_generator prompt
+    critic_issues:      list[str]  # structured issues, for logging/telemetry
+    critic_retry_count: int        # incremented by semantic_critic on failure
 
     # Visualization envelope matching VISUALIZATION_SPEC.md (vizType/title/data),
     # or None when there's nothing to visualize (empty result). Built by

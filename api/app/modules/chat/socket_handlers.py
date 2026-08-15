@@ -8,6 +8,7 @@ from http.cookies import SimpleCookie
 import socketio
 
 from app.core.guards import get_allowed_tables
+from app.modules.datasources.service import get_datasource_name
 from app.core.security import resolve_user
 from app.db.models.chat import Conversation
 from app.db.session import AsyncSessionLocal
@@ -113,6 +114,13 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
         async with AsyncSessionLocal() as db:
             conv = await db.get(Conversation, conv_uuid)
+            # Resolve the datasource name in the same session (before it closes)
+            # so table access can be scoped to it: {ds_name}:table:{table}:read.
+            ds_name = (
+                await get_datasource_name(str(conv.datasource_id), user["tenant_id"], db)
+                if conv is not None
+                else None
+            )
 
         # tenant AND user — a conversation is personal. See
         # chat/service.py::_owns for why tenant alone was a cross-user hole.
@@ -154,9 +162,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     schema_name=conv.schema_name,
                     tenant_id=user["tenant_id"],
                     user_id=user["id"],
+                    allowed_tables=get_allowed_tables(user, ds_name),
                     user_name=actor_name(user),
                     ip_address=ip_address,
-                    allowed_tables=get_allowed_tables(user),
                     glossary_term_ids=glossary_term_ids,
                 ):
                     await sio.emit(event_name, event_data, room=sid)

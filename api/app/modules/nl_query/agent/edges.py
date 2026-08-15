@@ -15,7 +15,9 @@ Graph routing summary
 
   safety_validator
     → "safe"            — no DML detected
-    → "unsafe"          — write operation found → END
+    → "retry"           — empty/unparseable output, retry_count < MAX → sql_generator
+    → "unsafe"          — write operation found, OR retry limit exhausted
+                           on empty/unparseable output → END
 
   syntax_validator
     → "valid"           — SQL parsed AND columns/tables resolve AND caller is authorized → sql_executor
@@ -105,11 +107,22 @@ def route_table_selection(
 
 def route_safety(
     state: NLQueryState,
-) -> Literal["safe", "unsafe"]:
-    """Route after safety_validator."""
+) -> Literal["safe", "unsafe", "retry"]:
+    """
+    Route after safety_validator.
+
+    error_message checked before the retry path — same pattern as
+    route_syntax()/route_execution(): a genuine DML block sets error_message
+    immediately (terminal, not retry-eligible), while an empty/unparseable
+    completion leaves it unset until safety_validator_node's own
+    MAX_SYNTAX_RETRIES budget (shared with syntax_validator's retry cycle)
+    is exhausted.
+    """
     if state.get("safety_passed"):
         return "safe"
-    return "unsafe"
+    if state.get("error_message"):
+        return "unsafe"
+    return "retry"
 
 
 def route_syntax(
@@ -160,3 +173,24 @@ def route_execution(
     if retry_count < MAX_EXECUTION_RETRIES:
         return "retry"
     return "failed"
+
+
+def route_critic(
+    state: NLQueryState,
+) -> Literal["execute", "revise"]:
+    """
+    Route after semantic_critic_node (V2).
+
+    → "revise"  — the critic found a concrete, named defect and budget remains
+                  → back to sql_generator with its feedback injected.
+    → "execute" — everything else → sql_executor.
+
+    "Everything else" deliberately includes all three skip states
+    (skipped_simple / skipped_budget / skipped_error) as well as an explicit
+    pass. The critic is an ADVISORY gate: it may improve a query, but it must
+    never be able to prevent one from running. Any other default would let a
+    critic outage become a query outage.
+    """
+    if state.get("critic_verdict") == "fail" and state.get("critic_feedback"):
+        return "revise"
+    return "execute"

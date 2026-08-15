@@ -91,7 +91,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.llm_factory import get_embeddings
-from app.modules.nl_query.schema_graph import build_schema_graph_sync, find_join_paths_sync
+from app.modules.nl_query.schema_graph import (
+    build_schema_graph_sync, dedup_edges, find_join_paths_sync,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -352,7 +354,8 @@ async def index_schema(
     # ── 2. Fetch ALL column annotations for the schema in one query ───────────
     col_result = await db.execute(
         text("""
-            SELECT table_name, column_name, annotation
+            SELECT table_name, column_name, annotation,
+                   data_type, is_nullable, is_primary_key, is_foreign_key
             FROM column_annotations
             WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
               AND (is_stale = false OR is_stale IS NULL)
@@ -361,8 +364,12 @@ async def index_schema(
               -- schema context, so indexing it here is equivalent to showing
               -- it to the model. See column_governance.py for the policy and
               -- why this is only one of three layers.
-              -- IS DISTINCT FROM (not <>) so NULL — unclassified — is kept.
-              AND sensitivity_tag IS DISTINCT FROM 'restricted'
+              -- TEMP: enforcement disabled at the user's request (column
+              -- classification was blocking legitimate queries too eagerly).
+              -- TODO(next sprint): re-enable — restore this line:
+              --   AND sensitivity_tag IS DISTINCT FROM 'restricted'
+              -- and see column_governance.py::load_governance() and this
+              -- file's other two occurrences of the same clause.
             ORDER BY table_name, column_name
         """),
         params,
@@ -544,7 +551,8 @@ async def index_single_table(
               AND schema_name = :schema AND table_name = :tname
               AND (is_stale = false OR is_stale IS NULL)
               -- Governance — see index_schema's equivalent filter.
-              AND sensitivity_tag IS DISTINCT FROM 'restricted'
+              -- TEMP: enforcement disabled, see that filter's comment.
+              -- TODO(next sprint): restore AND sensitivity_tag IS DISTINCT FROM 'restricted'
             ORDER BY column_name
         """),
         params,
@@ -869,6 +877,92 @@ async def get_known_columns(
 # 3.  Live: assemble DDL-style schema context
 # ─────────────────────────────────────────────────────────────────────────────
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Annotation compaction for the generation prompt
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# MEASURED, not assumed. For a 12-table selection the DDL runs ~36,650 chars, of
+# which **79.5% is annotation prose** and only 20.5% is structure (names, types,
+# key flags). 189 columns over 12 tables is ~16 per table — so the prompt is not
+# large because there are many columns, it is large because each description is
+# a paragraph (mean 162 chars per column line, max 462).
+#
+# That rules out column-level PRUNING as the latency lever: dropping half the
+# columns would save ~10% of the prompt while risking removal of the exact
+# column a query needs. Three separate attempts in this project to shrink the
+# prompt by removing information (table ceiling 12->8, R1 enrichment, R2
+# adaptive-k) all regressed accuracy on the full gate. Every change that ADDED
+# information held.
+#
+# Compaction removes no information about what EXISTS — every column keeps its
+# name, type and PK/FK/NOT NULL flags. Only the prose elaboration is shortened,
+# and it is cut at a sentence boundary so the defining first sentence survives
+# intact. In these annotations the first sentence carries the definition and the
+# remainder is elaboration:
+#
+#   "Internal numeric code for the division (e.g. "10" = Barishal, ...).
+#    Nullable. Acts as the top-level parent key for the geo hierarchy - all
+#    District, Upazila and Union lookups are filtered by divisionCode."
+#    ^^^^^^^^^^^^^^^^ definition ^^^^^^^^^^^^^^  ^^^^^^ elaboration ^^^^^^
+#
+# Generous by design (240 chars, well above the 162 mean) so the majority of
+# annotations pass through untouched and only the outliers are trimmed.
+#
+# ⚠ RETRACTED CLAIM — read this before trusting any number about this constant.
+#
+# An earlier version of this comment asserted 240 was "near-optimal, measured",
+# citing cap 240 -> 75.86% vs cap 160 -> 68.97% on full repeat-3 gates. That
+# conclusion does not survive replication:
+#
+#     cap 240, gate run        75.86%
+#     cap 160, gate run        68.97%
+#     cap 240, re-baseline     68.97%   <- IDENTICAL CODE to the 75.86% run
+#
+# The same configuration measured 75.86% and 68.97% ninety minutes apart. The
+# apparent 6.9-point advantage of 240 over 160 was run-to-run variance, not an
+# effect of the cap. The tidy mechanism story that went with it — "trimming
+# verbosity helps, trimming meaning hurts, and the boundary is here" — was a
+# narrative fitted to a single pair of runs. It may still be true; it is not
+# measured, and it must not be cited as though it were.
+#
+# WHAT IS ACTUALLY KNOWN ABOUT THIS VALUE
+#   * 240 leaves the large majority of annotations untouched (mean ~120 chars),
+#     trimming only outliers — the worst observed was 462 chars.
+#   * It has never caused a regression on any gate.
+#   * Nothing distinguishes it from 160 at the resolution this harness can
+#     currently measure.
+#
+# So it is retained as a conservative default, NOT as a tuned optimum. Before
+# changing it, read eval/VARIANCE.md: the harness cannot presently resolve an
+# effect of this size, so another A/B of two cap values would produce another
+# confident-looking number that means nothing.
+_MAX_ANNOTATION_CHARS = 240
+
+
+def _compact_annotation(text_: str) -> str:
+    """
+    Shorten a column annotation for the prompt, preserving its defining sentence.
+
+    Cuts at the last sentence boundary within the budget so the model never sees
+    a description severed mid-clause. Falls back to a hard character cut only
+    when a single sentence already exceeds the budget.
+    """
+    if not text_:
+        return ""
+    t = " ".join(text_.split())          # normalise embedded newlines/runs
+    if len(t) <= _MAX_ANNOTATION_CHARS:
+        return t
+
+    window = t[:_MAX_ANNOTATION_CHARS]
+    # Prefer the last complete sentence in the window. Require a reasonable
+    # amount of content so a stray early period ("e.g.") cannot truncate the
+    # description down to almost nothing.
+    cut = max(window.rfind(". "), window.rfind("! "), window.rfind("? "))
+    if cut >= _MAX_ANNOTATION_CHARS // 3:
+        return window[: cut + 1]
+    return window.rstrip() + "..."
+
+
 async def build_schema_context(
     datasource_id: str,
     schema_name:   str,
@@ -920,7 +1014,8 @@ async def build_schema_context(
     # Fetch column annotations.
     ca_result = await db.execute(
         text("""
-            SELECT table_name, column_name, annotation
+            SELECT table_name, column_name, annotation,
+                   data_type, is_nullable, is_primary_key, is_foreign_key
             FROM column_annotations
             WHERE datasource_id = :ds_id AND tenant_id = :tid
               AND schema_name = :schema AND table_name = ANY(:tables)
@@ -929,7 +1024,9 @@ async def build_schema_context(
               -- twin of the index-time filter above — both are needed,
               -- because an index built before a column was classified would
               -- otherwise keep leaking it until someone reindexed.
-              AND sensitivity_tag IS DISTINCT FROM 'restricted'
+              -- TEMP: enforcement disabled, see the other two occurrences'
+              -- comments in this file. TODO(next sprint): restore
+              --   AND sensitivity_tag IS DISTINCT FROM 'restricted'
             ORDER BY table_name, column_name
         """),
         {"ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name, "tables": table_names},
@@ -995,9 +1092,34 @@ async def build_schema_context(
             col_lines = []
             for col in cols:
                 col_name = q(col["column_name"])  # "customerId" for Oracle
-                annot    = col.get("annotation", "")
+
+                # ── B3 — real column types and key roles ────────────────────
+                # Previously every column was rendered as a bare name, so the
+                # model had to GUESS whether a column was a DATE, a number or a
+                # string. That guess drove real failures: date arithmetic
+                # without a cast (ORA-00932), comparisons against wrong-typed
+                # literals, and joins on the wrong column.
+                #
+                # A missing type is rendered as an explicit marker rather than
+                # omitted, so "not yet introspected" can never be mistaken for
+                # "this column has no type".
+                dtype = (col.get("data_type") or "").strip()
+                type_str = dtype if dtype else "/* type unknown */"
+
+                # PK/FK markers tell the model which columns are join keys —
+                # the single most useful hint for getting a JOIN right.
+                flags = []
+                if col.get("is_primary_key"):
+                    flags.append("PRIMARY KEY")
+                if col.get("is_foreign_key"):
+                    flags.append("FOREIGN KEY")
+                if col.get("is_nullable") is False:
+                    flags.append("NOT NULL")
+                flag_str = (" " + " ".join(flags)) if flags else ""
+
+                annot    = _compact_annotation(col.get("annotation", ""))
                 comment  = f"  -- {annot}" if annot else ""
-                col_lines.append(f"    {col_name}{comment}")
+                col_lines.append(f"    {col_name} {type_str}{flag_str}{comment}")
             lines.append(",\n".join(col_lines))
         else:
             lines.append("    -- (no column annotations — add via M2 Data Dictionary)")
@@ -1038,11 +1160,48 @@ async def _get_join_paths(
             datasource_id, table_names,
         )
         if paths:
-            logger.warning(
-                "Join paths resolved via Apache AGE: %d edge(s) for tables %s.",
-                len(paths), table_names,
-            )
-            return paths
+            # B2 — never emit a join to a table the model cannot see.
+            #
+            # A multi-hop AGE path (max_hops=3) can route through an
+            # intermediate table that was NOT in the selected top-k. Its edges
+            # come back looking valid, but build_schema_context() only writes
+            # CREATE TABLE DDL for the SELECTED tables — so the prompt would
+            # contain a join condition referencing a table with no definition.
+            # The model then either invents that table's columns or drops the
+            # join entirely.
+            #
+            # DECISION: drop, not in-line (spec §5 left this open). Dropping is
+            # strictly leak-proof — an unselected table can never reach the
+            # generated SQL. In-lining the bridge table would be more capable
+            # but would silently widen the context beyond what retrieval chose
+            # and re-introduce the same fan-out risk J1 exists to remove.
+            # Logged at WARNING so it is measurable: frequent drops are a
+            # RETRIEVAL signal to feed into R1/R2, not a reason to weaken B2.
+            selected  = set(table_names)
+            in_scope  = [
+                e for e in paths
+                if e.get("from_table") in selected and e.get("to_table") in selected
+            ]
+            dropped = len(paths) - len(in_scope)
+            if dropped:
+                out_of_scope = sorted({
+                    t for e in paths
+                    for t in (e.get("from_table"), e.get("to_table"))
+                    if t and t not in selected
+                })
+                logger.warning(
+                    "Dropped %d AGE join edge(s) referencing unselected table(s) %s "
+                    "— they have no DDL in this prompt (B2).",
+                    dropped, out_of_scope,
+                )
+            if in_scope:
+                logger.warning(
+                    "Join paths resolved via Apache AGE: %d edge(s) for tables %s.",
+                    len(in_scope), table_names,
+                )
+                return in_scope
+            # Everything was out of scope — fall through to the SQL fallback,
+            # which applies the same selected-tables filter.
  
         # AGE ran without raising, but shortestPath found no edges at all —
         # this happens when the graph is empty, or none of the selected
@@ -1105,8 +1264,12 @@ def build_sql_prompt(
     is_oracle = (engine == "oracle")
 
     # Build join context with appropriate quoting.
+    # B1 (render side) — dedup again here, not only in schema_graph. The SQL
+    # fallback path and any caller that assembles join_paths by other means
+    # never passes through dedup_edges(), so this is the last gate before the
+    # same join condition can appear twice in the prompt.
     join_lines: list[str] = []
-    for path in join_paths:
+    for path in dedup_edges(join_paths):
         from_col = path.get("from_column", "")
         to_col   = path.get("to_column",   "")
         from_tbl = path.get("from_table",  "")

@@ -26,9 +26,9 @@ Graph topology
                      sql_generator ◄───┐     END           │
                           │            │ retry              │
                           ▼            │                    │
-                     safety_validator  │                    │
-                          │ route_safety()                  │
-                          │ safe   unsafe │                  │
+                     safety_validator──┤ (retry: empty/     │
+                          │ route_safety()  unparseable      │
+                          │ safe   unsafe │  output)         │
                           ▼      END     │                  │
                      syntax_validator────┘                  │
                           │ route_syntax()                   │
@@ -71,6 +71,7 @@ from app.modules.nl_query.agent.edges import (
     route_after_export_detection,
     route_execution,
     route_export,
+    route_critic,
     route_safety,
     route_syntax,
     route_table_selection,
@@ -82,6 +83,7 @@ from app.modules.nl_query.agent.nodes.export_tool_node import export_tool_node
 from app.modules.nl_query.agent.nodes.intent_classifier import intent_classifier_node
 from app.modules.nl_query.agent.nodes.result_analyzer import result_analyzer_node
 from app.modules.nl_query.agent.nodes.safety_validator import safety_validator_node
+from app.modules.nl_query.agent.nodes.semantic_critic import semantic_critic_node
 from app.modules.nl_query.agent.nodes.sql_executor import sql_executor_node
 from app.modules.nl_query.agent.nodes.sql_generator import sql_generator_node
 from app.modules.nl_query.agent.nodes.syntax_validator import syntax_validator_node
@@ -223,6 +225,7 @@ def _build_graph():
     builder.add_node("sql_generator",     _traced("sql_generator",     sql_generator_node))
     builder.add_node("safety_validator",  _traced("safety_validator",  safety_validator_node))
     builder.add_node("syntax_validator",  _traced("syntax_validator",  syntax_validator_node))
+    builder.add_node("semantic_critic",   _traced("semantic_critic",   semantic_critic_node))
     builder.add_node("sql_executor",      _traced("sql_executor",      sql_executor_node))
     builder.add_node("visualization",     _traced("visualization",     visualization_node))
     builder.add_node("result_analyzer",   _traced("result_analyzer",   result_analyzer_node))
@@ -263,6 +266,7 @@ def _build_graph():
         route_safety,
         {
             "safe":   "syntax_validator",
+            "retry":  "sql_generator",   # empty/unparseable output → give the model another try
             "unsafe": END,
         },
     )
@@ -271,9 +275,25 @@ def _build_graph():
         "syntax_validator",
         route_syntax,
         {
-            "valid":  "sql_executor",
+            # V2 — valid SQL now goes to the semantic critic BEFORE execution,
+            # not straight to it. The critic is the only gate that compares the
+            # SQL back against the QUESTION; every gate before it checks the
+            # SQL in isolation (writes / parses / columns exist).
+            "valid":  "semantic_critic",
             "retry":  "sql_generator",   # cycle — LangGraph supports this
             "failed": END,
+        },
+    )
+
+    # Critic outcome: revise once, or proceed. See route_critic()'s docstring
+    # for why every non-"fail" state (including all three skip reasons) routes
+    # to execution — the critic must never be able to block a query.
+    builder.add_conditional_edges(
+        "semantic_critic",
+        route_critic,
+        {
+            "execute": "sql_executor",
+            "revise":  "sql_generator",   # bounded by MAX_CRITIC_RETRIES=1
         },
     )
 

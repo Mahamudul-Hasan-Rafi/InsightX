@@ -17,8 +17,14 @@ actually has."
 
 Role formats
 ────────────
-  table:{table_name}:read       — one per distinct table name found in an
-                                   included datasource's default_schema
+  {datasource_name}:table:{table_name}:read
+                                — one per (datasource, table) pair found in an
+                                   included datasource's default_schema. The
+                                   role is DATASOURCE-SCOPED: the same table
+                                   name in two datasources yields two distinct
+                                   roles, so a grant never leaks across
+                                   datasources (see app/core/guards.py
+                                   ::get_allowed_tables).
   feat:{datasource_name}:read   — one per successfully-introspected
                                    datasource (matches this app's existing
                                    feat:<resource>:<action> convention — see
@@ -63,9 +69,22 @@ class RoleSyncResult:
     already_existed: int = 0
     to_create:       list[str] = field(default_factory=list)  # missing roles (populated even in dry runs)
     created:         list[str] = field(default_factory=list)  # subset actually created this call
+    legacy_to_delete: list[str] = field(default_factory=list) # obsolete table:*:read roles found (dry-run visible)
+    deleted_legacy:  list[str] = field(default_factory=list)  # subset actually deleted this call (apply only)
     collisions:      dict[str, list[str]] = field(default_factory=dict)
     failures:        list[tuple[str, str]] = field(default_factory=list)  # (datasource_name, error)
     skipped_reason:  str | None = None  # set when the sync didn't run at all (e.g. not configured)
+
+
+def _is_legacy_flat_table_role(name: str) -> bool:
+    """
+    True for the OLD flat ``table:{table_name}:read`` roles (exactly 3
+    colon-parts), superseded by the datasource-scoped
+    ``{datasource_name}:table:{table_name}:read`` roles. The 3-part check
+    ensures a new 4-part role is never misclassified as legacy.
+    """
+    parts = name.split(":")
+    return len(parts) == 3 and parts[0] == "table" and parts[2] == "read"
 
 
 def _parse_exclude_list(raw: str) -> set[str]:
@@ -225,12 +244,22 @@ class PurgeResult:
 
 async def purge_generated_roles(*, apply: bool = False) -> PurgeResult:
     """
-    Deletes every role this module could have created: table:*:read
-    (exclusively ours — no other code in this app uses that prefix), plus
-    feat:*:read specifically (NOT feat:*:view, which is where this app's own
-    pre-existing, unrelated feature-gating roles live — e.g. feat:datasource:view,
-    feat:dashboard:view. Only feat:{datasource_name}:read roles were ever
-    created by sync_keycloak_roles(); nothing else uses that :read suffix).
+    Deletes every role this module could have created:
+      - {datasource_name}:table:{table_name}:read  — the current, datasource-
+                                                      scoped table roles.
+      - table:*:read                               — the LEGACY flat table
+                                                      roles (pre-datasource-
+                                                      scoping); matching them
+                                                      here lets a purge+resync
+                                                      migrate cleanly to the new
+                                                      naming.
+      - feat:*:read                                — datasource roles. NOT
+                                                      feat:*:view, which is
+                                                      where this app's own
+                                                      pre-existing, unrelated
+                                                      feature-gating roles live
+                                                      (e.g. feat:datasource:view,
+                                                      feat:dashboard:view).
 
     Existed for the one-off cleanup after a since-fixed bug in
     _fetch_role_sources() (an earlier version called the unscoped
@@ -250,7 +279,84 @@ async def purge_generated_roles(*, apply: bool = False) -> PurgeResult:
 
         matched = sorted(
             name for name in existing
-            if name.startswith("table:") or (name.startswith("feat:") and name.endswith(":read"))
+            if name.startswith("table:")                              # legacy flat  table:{t}:read
+            or (":table:" in name and name.endswith(":read"))         # current       {ds}:table:{t}:read
+            or (name.startswith("feat:") and name.endswith(":read"))  # datasource    feat:{ds}:read
+        )
+        result = PurgeResult(matched=matched)
+
+        if not apply:
+            return result
+
+        for name in matched:
+            await _delete_role(client, token, client_uuid, name)
+            result.deleted.append(name)
+
+    return result
+
+
+async def delete_datasource_roles(datasource_name: str, *, apply: bool = True) -> PurgeResult:
+    """
+    Purge the Keycloak client roles OWNED BY a single datasource, called right
+    after that datasource is deleted from the app so its roles don't linger:
+
+      - {datasource_name}:table:{table_name}:read  — every per-table role for
+                                                      this datasource's schema.
+      - feat:{datasource_name}:read                — the datasource-access role.
+
+    This is the inverse of the `sync_keycloak_roles(only_datasource_id=...)`
+    hook that create_datasource() fires — together they keep Keycloak's role
+    set in lockstep with the datasource lifecycle.
+
+    Deliberately scoped to ONE datasource's name (unlike purge_generated_roles,
+    which nukes every generated role globally) so deleting one datasource can
+    never strip another's roles.
+
+    Safety — same-name guard:
+      Roles are keyed by datasource NAME, not id. If a DIFFERENT datasource row
+      still carries this exact name (e.g. another tenant registered a datasource
+      with the same name, or the caller re-created it), those identical roles are
+      shared and MUST NOT be deleted. We re-check the metadata DB and skip the
+      purge entirely if any such row remains. (This runs after the DB delete, so
+      the just-deleted row is already gone and won't self-match.)
+
+    Non-fatal by design — the datasource is already deleted; a Keycloak failure
+    here just leaves orphan roles that the next full startup sync's legacy/prune
+    pass or a manual scripts/publish_keycloak_roles.py --purge can mop up.
+
+    dry run (apply=False) only lists what WOULD be deleted.
+    """
+    if not settings.keycloak_url or not settings.keycloak_admin_username or not settings.keycloak_admin_password:
+        return PurgeResult(skipped_reason="Keycloak admin API not configured")
+
+    if not datasource_name:
+        return PurgeResult(skipped_reason="no datasource name given")
+
+    # Same-name guard — don't delete roles another datasource still relies on.
+    async with AsyncSessionLocal() as db:
+        still_used = await db.execute(
+            select(Datasource.id).where(Datasource.name == datasource_name).limit(1)
+        )
+        if still_used.first() is not None:
+            return PurgeResult(
+                skipped_reason=(
+                    f"another datasource named '{datasource_name}' still exists — "
+                    "its shared roles were left intact"
+                )
+            )
+
+    feat_role    = f"feat:{datasource_name}:read"
+    table_prefix = f"{datasource_name}:table:"
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        token = await _get_admin_token(client)
+        client_uuid = await _get_client_uuid(client, token)
+        existing = await _get_existing_role_names(client, token, client_uuid)
+
+        matched = sorted(
+            name for name in existing
+            if name == feat_role                                           # feat:{ds}:read
+            or (name.startswith(table_prefix) and name.endswith(":read"))  # {ds}:table:{t}:read
         )
         result = PurgeResult(matched=matched)
 
@@ -296,12 +402,37 @@ async def sync_keycloak_roles(
         return RoleSyncResult(skipped_reason="KEYCLOAK_ADMIN_USERNAME/PASSWORD not set")
 
     tables, ds_names, failures = await _fetch_role_sources(exclude, only_datasource_id)
-    table_roles = {f"table:{name}:read": name for name in tables}
-    datasource_roles = {f"feat:{name}:read": name for name in ds_names}
-    wanted = {**table_roles, **datasource_roles}
-    collisions = {name: sorted(set(srcs)) for name, srcs in tables.items() if len(set(srcs)) > 1}
 
-    result = RoleSyncResult(wanted=len(wanted), collisions=collisions, failures=failures)
+    # Datasource-SCOPED table roles: {datasource_name}:table:{table_name}:read.
+    # `tables` maps table_name -> [datasource names it was found in]; one role
+    # is wanted per (datasource, table) pair, so the same table name appearing
+    # in two datasources yields two DISTINCT roles (no cross-datasource
+    # ambiguity). `wanted` maps role name -> its human description.
+    wanted: dict[str, str] = {}
+    for table_name, srcs in tables.items():
+        for ds_name in set(srcs):
+            wanted[f"{ds_name}:table:{table_name}:read"] = (
+                f"Read access to table '{table_name}' in datasource '{ds_name}'"
+            )
+    for ds_name in ds_names:
+        wanted[f"feat:{ds_name}:read"] = f"Read access to datasource '{ds_name}'"
+
+    # Cross-datasource table-name "collisions" are no longer meaningful now that
+    # table roles are datasource-scoped — kept as an (always-empty) field purely
+    # for backwards compatibility with callers that still read it.
+    result = RoleSyncResult(wanted=len(wanted), collisions={}, failures=failures)
+
+    # Legacy pruning runs only on a FULL sync (not a single-datasource sync
+    # fired when one datasource is added), only when enabled, and only when we
+    # actually built a wanted set — i.e. at least one datasource was
+    # introspected successfully. If EVERY datasource failed this run, `wanted`
+    # is empty; pruning then would delete the old roles while creating no
+    # replacements, so we skip and try again next run.
+    prune_legacy = (
+        only_datasource_id is None
+        and settings.keycloak_prune_legacy_table_roles
+        and bool(wanted)
+    )
 
     if not wanted:
         return result
@@ -311,19 +442,24 @@ async def sync_keycloak_roles(
         client_uuid = await _get_client_uuid(client, token)
         existing = await _get_existing_role_names(client, token, client_uuid)
 
+        # ── Create any wanted roles that don't exist yet (idempotent) ──
         to_create = {name: wanted[name] for name in wanted if name not in existing}
         result.already_existed = len(wanted) - len(to_create)
         result.to_create = sorted(to_create)
+        if apply:
+            for name, description in to_create.items():
+                await _create_role(client, token, client_uuid, name, description)
+                result.created.append(name)
 
-        if not apply or not to_create:
-            return result
-
-        for name, key in to_create.items():
-            description = (
-                f"Read access to table '{key}'" if name.startswith("table:")
-                else f"Read access to datasource '{key}'"
-            )
-            await _create_role(client, token, client_uuid, name, description)
-            result.created.append(name)
+        # ── Delete obsolete legacy flat table:{table}:read roles ──
+        # Computed even in a dry run (so the destructive effect is previewable);
+        # only actually deleted when apply=True. Deleting a role also unassigns
+        # it from every user — see keycloak_prune_legacy_table_roles in config.
+        if prune_legacy:
+            result.legacy_to_delete = sorted(n for n in existing if _is_legacy_flat_table_role(n))
+            if apply:
+                for name in result.legacy_to_delete:
+                    await _delete_role(client, token, client_uuid, name)
+                    result.deleted_legacy.append(name)
 
     return result

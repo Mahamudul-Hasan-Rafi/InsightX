@@ -241,6 +241,10 @@ def _build_graph():
         "export_detector",
         route_after_export_detection,
         {
+            # Straight to END: export_detector_node has already re-rendered the
+            # previous turn's rows with the requested chart type, so there is
+            # no SQL to generate, nothing to execute, and no narrative to write.
+            "viz_only":     END,
             "export_only":  "export_tool",
             "sql_pipeline": "context_loader",
             "conversation": "chat_node",

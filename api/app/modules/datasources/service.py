@@ -19,19 +19,22 @@
 #   This is also the function called after an app restart — the saved credentials
 #   survive restarts because they are stored encrypted in the metadata DB.
 
+import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import select, update as sql_update
+from sqlalchemy import func, select, update as sql_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.datasource import Datasource
 from app.core.datasource_pool import pool_manager
 from app.modules.datasources.credential_encryptor import encrypt, decrypt
-from app.modules.datasources.connection_tester import test_connection
+from app.modules.datasources.connection_tester import test_connection, classify_error
 from app.modules.datasources.schema_inspector import discover_schema, browse_schema_tables as _browse_tables, search_schema_tables as _search_tables, inspect_table_columns as _inspect_columns
 from app.modules.datasources.schemas import DatasourcePayload
+
+logger = logging.getLogger(__name__)
 
 
 # =============================================================================
@@ -44,6 +47,45 @@ class DatasourceInactiveError(ValueError):
     The single raise site is _datasource_runtime_config — every caller inherits
     this check automatically without needing explicit guards.
     """
+
+
+class DatasourceConnectionError(RuntimeError):
+    """
+    Raised when a LIVE operation against the target datasource (schema
+    discovery, table browse/search, column introspection) fails at the
+    driver/network level — e.g. the target DB is down, the listener has no
+    matching service registered, credentials were rotated, etc.
+
+    str(exc) is already a clean, classified, user-safe message (see
+    connection_tester.classify_error) — the same category/message shape the
+    /test endpoint returns. Routers should surface str(exc) directly rather
+    than the raw underlying driver exception, which routinely contains
+    vendor error codes, connection IDs and multi-line driver internals that
+    have no business reaching an end user (see _run_live_schema_op below).
+    """
+
+
+async def _run_live_schema_op(engine: str, coro):
+    """
+    Await a coroutine that talks to a LIVE target datasource, translating
+    any raised exception into a DatasourceConnectionError with a clean,
+    classified message instead of letting the raw driver exception propagate
+    (previously surfaced verbatim in HTTP error bodies — e.g. Oracle's
+    "DPY-6005: cannot connect to database (CONNECTION_ID=...)\n DPY-6001:
+    Service 'x' is not registered with the listener..." shown straight to
+    the end user). The raw exception is still logged server-side — that
+    detail is exactly what someone debugging the actual outage needs, it
+    just doesn't belong in a user-facing error message.
+    """
+    try:
+        return await coro
+    except Exception as exc:
+        classified = classify_error(engine, exc)
+        logger.exception(
+            "Live schema operation failed (engine=%s, category=%s)",
+            engine, classified["category"],
+        )
+        raise DatasourceConnectionError(classified["message"]) from exc
 
 
 class MissingCredentialFileError(ValueError):
@@ -306,7 +348,7 @@ async def get_datasource_schema(
     ds = await _get_datasource(datasource_id, tenant_id, db)
     config = _datasource_runtime_config(ds)
 
-    schema_data = await discover_schema(config)
+    schema_data = await _run_live_schema_op(ds.engine, discover_schema(config))
 
     return {
         "datasource_id":   datasource_id,
@@ -348,7 +390,9 @@ async def browse_datasource_tables(
     ds = await _get_datasource(datasource_id, tenant_id, db)
     config = _datasource_runtime_config(ds)
 
-    browse_data = await _browse_tables(config, schema_name.strip(), offset, limit)
+    browse_data = await _run_live_schema_op(
+        ds.engine, _browse_tables(config, schema_name.strip(), offset, limit),
+    )
 
     return {
         "datasource_id":   datasource_id,
@@ -374,7 +418,9 @@ async def get_table_columns(
     ds = await _get_datasource(datasource_id, tenant_id, db)
     config = _datasource_runtime_config(ds)
 
-    columns = await _inspect_columns(config, schema_name.strip(), table_name.strip())
+    columns = await _run_live_schema_op(
+        ds.engine, _inspect_columns(config, schema_name.strip(), table_name.strip()),
+    )
 
     return {
         "datasource_id":   datasource_id,
@@ -417,7 +463,9 @@ async def search_datasource_tables(
     ds = await _get_datasource(datasource_id, tenant_id, db)
     config = _datasource_runtime_config(ds)
 
-    search_data = await _search_tables(config, schema_name.strip(), search_query.strip())
+    search_data = await _run_live_schema_op(
+        ds.engine, _search_tables(config, schema_name.strip(), search_query.strip()),
+    )
 
     return {
         "datasource_id":   datasource_id,
@@ -462,6 +510,47 @@ async def get_datasource_runtime_config(
     """
     ds = await _get_datasource(datasource_id, tenant_id, db)
     return _datasource_runtime_config(ds)
+
+
+async def get_annotation_summary(
+    datasource_id: str,
+    tenant_id:     str,
+    db:            AsyncSession,
+) -> dict:
+    """
+    How much annotation work exists on this datasource right now — table and
+    column counts, across every schema it's ever had.
+
+    Purely a metadata-DB count (no live target-DB connection involved), so
+    it works even when the datasource is unreachable/failed — the exact
+    state a user is most likely to be in right when they're tempted to
+    delete-and-recreate instead of using Edit/connection-preview. Powers the
+    delete confirmation dialog: showing "12 tables, 84 columns will be
+    permanently deleted" is what a generic "this cannot be undone" caption
+    can't convey, and is why this exists — see the incident where a user
+    deleted and re-created a datasource by hand instead of repointing its
+    connection, silently losing every annotation with no warning of scale.
+    """
+    from app.db.models.annotation import ColumnAnnotation, TableAnnotation
+
+    # Existence + tenant-ownership check only; the datasource row itself
+    # carries nothing this needs.
+    await _get_datasource(datasource_id, tenant_id, db)
+    ds_uuid = uuid.UUID(datasource_id)
+
+    table_count = await db.scalar(
+        select(func.count()).select_from(TableAnnotation).where(
+            TableAnnotation.datasource_id == ds_uuid,
+            TableAnnotation.tenant_id     == tenant_id,
+        )
+    )
+    column_count = await db.scalar(
+        select(func.count()).select_from(ColumnAnnotation).where(
+            ColumnAnnotation.datasource_id == ds_uuid,
+            ColumnAnnotation.tenant_id     == tenant_id,
+        )
+    )
+    return {"table_count": table_count or 0, "column_count": column_count or 0}
 
 
 async def delete_datasource(
@@ -919,7 +1008,7 @@ async def preview_connection_update(
     if not connection.get("success"):
         return _result(
             "blocked",
-            connection.get("message") or "Could not connect with these details.",
+            connection.get("message") or "Unable to connect with the provided details. Please verify your connection settings.",
             connection,
         )
 
@@ -932,15 +1021,21 @@ async def preview_connection_update(
             None,
         )
     except Exception as exc:
-        return _result("blocked", f"Could not read the schema list: {exc}", connection)
+        # Same principle as DatasourceConnectionError elsewhere in this module:
+        # the raw exception (driver internals, connection IDs) has no business
+        # reaching an end user, so it's classified into a clean message here
+        # too rather than interpolated directly (as this line previously did).
+        classified = classify_error(ds.engine, exc)
+        logger.exception("Preview schema read failed (engine=%s)", ds.engine)
+        return _result("blocked", classified["message"], connection)
     finally:
         await pool_manager.invalidate(pool_key)
 
     if namespace is None:
         return _result(
             "blocked",
-            f"Schema '{new_schema}' does not exist on the new database. Check "
-            f"the schema name — on Oracle it is usually the owner/username.",
+            f"The schema '{new_schema}' was not found on the new database. "
+            f"Please verify the schema name in your connection settings.",
             connection,
         )
 
@@ -957,10 +1052,10 @@ async def preview_connection_update(
     if annotated and matched_count == 0:
         return _result(
             "blocked",
-            f"None of the {len(annotated)} annotated tables exist in "
-            f"'{new_schema}'. Every annotation would be orphaned — this looks "
-            f"like a different database rather than a newer version of the "
-            f"same one. Onboard it as a new data source instead.",
+            f"None of the {len(annotated)} documented tables were found in "
+            f"'{new_schema}'. This looks like a different database rather than "
+            f"a newer version of the same one — please add it as a new "
+            f"connection instead.",
             connection, live_tables,
         )
 
@@ -977,10 +1072,10 @@ async def preview_connection_update(
     if engine_changed:
         return _result(
             "warn",
-            f"The database engine changes from {ds.engine} to "
-            f"{payload.engine.value}. Column types are recorded as "
-            f"engine-specific text, so every annotated column will be flagged "
-            f"as a type change on the next drift scan.",
+            f"The database engine will change from {ds.engine} to "
+            f"{payload.engine.value}. Every annotated column will be flagged "
+            f"for review on the next schema drift scan, since data types are "
+            f"stored differently across engines.",
             connection, live_tables,
         )
 
@@ -988,8 +1083,9 @@ async def preview_connection_update(
         return _result(
             "warn",
             f"Only {matched_count} of {len(annotated)} annotated tables "
-            f"({matched_pct:.0%}) exist in the new database. The rest will be "
-            f"marked stale and their annotations kept for audit, but not used.",
+            f"({matched_pct:.0%}) were found in the new database. The remaining "
+            f"tables will be marked as stale — their annotations are kept for "
+            f"reference but no longer used.",
             connection, live_tables,
         )
 

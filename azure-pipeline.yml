@@ -43,9 +43,17 @@ stages:
               git reset --hard "origin/$BRANCH"
               git clean -fd
 
-              docker compose down --remove-orphans
+              # --profile observability on down AND up (not build — none of
+              # tempo/prometheus/loki/grafana/otel-collector have a build:
+              # block, they're pulled images, so build has nothing to do for
+              # them regardless). Without it on `down`, the profiled
+              # observability containers from the previous deploy are left
+              # running, and the next `up` then collides with them on the
+              # same ports (otel-collector:4318, grafana:3001, etc.) instead
+              # of cleanly recreating.
+              docker compose --profile observability down --remove-orphans
               docker compose build --pull
-              docker compose up -d
+              docker compose --profile observability up -d
               docker image prune -af
               EOF
 

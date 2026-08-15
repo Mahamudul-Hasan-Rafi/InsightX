@@ -524,3 +524,13 @@ class ColumnMetaListResponse(BaseModel):
     schema_name:     str
     table_name:      str
     columns:         list[ColumnMetaResponse]
+
+
+class AnnotationSummaryResponse(BaseModel):
+    """
+    Response from GET /datasources/{id}/annotation-summary. Powers the
+    delete-confirmation dialog with real counts instead of a generic
+    "this cannot be undone" — see service.get_annotation_summary.
+    """
+    table_count:  int
+    column_count: int

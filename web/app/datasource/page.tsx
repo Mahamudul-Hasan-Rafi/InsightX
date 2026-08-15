@@ -42,6 +42,7 @@ import {
   getDriftSummary,
   deleteTableAnnotation,
   deleteColumnAnnotation,
+  getDatasourceAnnotationSummary,
 } from "@/config/url.config";
 
 import { toast } from "@/lib/utils/toast.utils";
@@ -67,6 +68,7 @@ import type {
   SchemaObject,
   TableBrowseResult,
   SearchTableResult,
+  AnnotationSummaryResult,
 } from "@/lib/types/interface/features/datasource.interface";
 import { ENGINE_DISPLAY } from "@/config/engines";
 import ConfirmModal from "@/app/component/modal/ConfirmModal";
@@ -292,6 +294,8 @@ function TableBrowserView({
   onTableSelected,
   tab,
   onTabChange,
+  page,
+  onPageChange,
 }: {
   source: DatasourceRecord;
   onBack: () => void;
@@ -302,6 +306,13 @@ function TableBrowserView({
    *  schema_drift notification deep link targets. */
   tab: "tables" | "discovery" | "drift";
   onTabChange: (next: "tables" | "discovery" | "drift") => void;
+  /** Controlled by the page via the `page` query param — same reasoning as
+   *  `tab` above: this component unmounts whenever a table is opened (the
+   *  parent swaps in TableAnnotationView) and remounts fresh on Back, so a
+   *  plain `useState` here forgot which page you were on and always bounced
+   *  you back to page 1. */
+  page: number;
+  onPageChange: (next: number) => void;
 }) {
   const meta = ENGINE_DISPLAY[source.engine] ?? {
     slug: "oracle",
@@ -314,7 +325,6 @@ function TableBrowserView({
   const { user } = useAuth();
   const allowedTables = getAllowedTableNames(user.roles, source.name);
 
-  const [currentPage, setCurrentPage] = useState(1);
   const [allObjects, setAllObjects] = useState<SchemaObject[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -395,15 +405,23 @@ function TableBrowserView({
 
   const displayObjects = searchResults ?? [...allObjects, ...staleOnlyObjects];
   const totalPages = Math.ceil(displayObjects.length / PAGE_SIZE);
-  const startIdx = (currentPage - 1) * PAGE_SIZE;
+  const startIdx = (page - 1) * PAGE_SIZE;
   const endIdx = startIdx + PAGE_SIZE;
   const pageObjects = displayObjects.slice(startIdx, endIdx);
+
+  // Clamp only — never force back to page 1 on a fresh load (that's what
+  // broke Back navigation: this component remounts every time you return
+  // from a table's detail view, and unconditionally resetting here fought
+  // the page restored from the URL). This only fires when the current page
+  // has become genuinely invalid, e.g. the table count shrank underneath it.
+  useEffect(() => {
+    if (totalPages > 0 && page > totalPages) onPageChange(totalPages);
+  }, [totalPages, page, onPageChange]);
 
   async function loadAllTables() {
     setLoading(true);
     setError(null);
     setSearchResults(null);
-    setCurrentPage(1);
 
     try {
       let allData: SchemaObject[] = [];
@@ -420,8 +438,12 @@ function TableBrowserView({
 
       setAllObjects(allData);
     } catch (err) {
+      // No toast here: this runs on mount/Retry, not a one-off user action, and
+      // the inline error card below already surfaces this same message
+      // persistently with its own Retry button — a toast on top would just
+      // duplicate it (see the "Failed" datasource card, which showed the exact
+      // same connection error as both a toast and an inline card at once).
       const msg = err instanceof Error ? err.message : "Failed to load tables";
-      toast.error(msg);
       setError(msg);
     } finally {
       setLoading(false);
@@ -432,7 +454,7 @@ function TableBrowserView({
     setSearchQuery(query);
     if (!query.trim()) {
       setSearchResults(null);
-      setCurrentPage(1);
+      onPageChange(1);
       return;
     }
 
@@ -440,9 +462,9 @@ function TableBrowserView({
     try {
       const result = await triggerSearch(query.trim());
       setSearchResults(result?.objects ?? []);
-      setCurrentPage(1);
+      onPageChange(1);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Search failed");
+      toast.error(err instanceof Error ? err.message : "Unable to complete the search. Please try again.");
     } finally {
       setIsSearching(false);
     }
@@ -484,10 +506,10 @@ function TableBrowserView({
         // Reload what the user actually came here for. Previously a
         // successful reconnect left the stale error card on screen and the
         // user had to navigate away and back to see any tables.
-        toast.success("Reconnected.");
+        toast.success("Connection restored successfully.");
         await loadAllTables();
       } else {
-        toast.error(result?.message || "Could not connect to the data source.");
+        toast.error(result?.message || "Unable to connect to the data source.");
       }
     } catch (err) {
       onRetested({
@@ -495,7 +517,7 @@ function TableBrowserView({
         last_tested_at: new Date().toISOString(),
         last_test_status: "failed",
       });
-      toast.error(err instanceof Error ? err.message : "Reconnect failed");
+      toast.error(err instanceof Error ? err.message : "Unable to reconnect to the data source. Please try again.");
     } finally {
       setRetesting(false);
     }
@@ -833,15 +855,15 @@ function TableBrowserView({
                 >
                   <button
                     className="btn btn-ghost btn-sm"
-                    onClick={() => setCurrentPage(1)}
-                    disabled={currentPage === 1}
+                    onClick={() => onPageChange(1)}
+                    disabled={page === 1}
                   >
                     ⟨⟨
                   </button>
                   <button
                     className="btn btn-ghost btn-sm"
-                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                    disabled={currentPage === 1}
+                    onClick={() => onPageChange(Math.max(1, page - 1))}
+                    disabled={page === 1}
                   >
                     ⟨
                   </button>
@@ -861,22 +883,22 @@ function TableBrowserView({
                       (_, i) => {
                         const startPage = Math.max(
                           1,
-                          currentPage - Math.floor(5 / 2),
+                          page - Math.floor(5 / 2),
                         );
-                        const page = startPage + i;
-                        if (page > totalPages) return null;
+                        const pageNum = startPage + i;
+                        if (pageNum > totalPages) return null;
                         return (
                           <button
-                            key={page}
+                            key={pageNum}
                             className={`btn btn-sm ${
-                              currentPage === page ? "btn-primary" : "btn-ghost"
+                              page === pageNum ? "btn-primary" : "btn-ghost"
                             }`}
-                            onClick={() => setCurrentPage(page)}
+                            onClick={() => onPageChange(pageNum)}
                             style={{
                               minWidth: "32px",
                             }}
                           >
-                            {page}
+                            {pageNum}
                           </button>
                         );
                       },
@@ -886,16 +908,16 @@ function TableBrowserView({
                   <button
                     className="btn btn-ghost btn-sm"
                     onClick={() =>
-                      setCurrentPage((p) => Math.min(totalPages, p + 1))
+                      onPageChange(Math.min(totalPages, page + 1))
                     }
-                    disabled={currentPage === totalPages}
+                    disabled={page === totalPages}
                   >
                     ⟩
                   </button>
                   <button
                     className="btn btn-ghost btn-sm"
-                    onClick={() => setCurrentPage(totalPages)}
-                    disabled={currentPage === totalPages}
+                    onClick={() => onPageChange(totalPages)}
+                    disabled={page === totalPages}
                   >
                     ⟩⟩
                   </button>
@@ -2182,6 +2204,7 @@ function TableAnnotationView({
 // bottom of this file provides it, matching web/app/insight/page.tsx's
 // existing InsightPage/InsightChat split for the same reason.
 function DataSourcePageInner() {
+  const { user } = useAuth();
   const [credDb, setCredDb] = useState<DbType | null>(null);
   // The data source whose connection is being repointed (edit mode).
   const [editConn, setEditConn] = useState<DatasourceRecord | null>(null);
@@ -2206,6 +2229,17 @@ function DataSourcePageInner() {
   // The connection awaiting delete confirmation.
   const [confirmDelete, setConfirmDelete] = useState<DatasourceRecord | null>(
     null,
+  );
+  // Real annotation counts for the confirm-delete dialog, fetched only while
+  // that dialog is open (conditional SWR key: null when confirmDelete is
+  // null, so nothing is fetched otherwise). Metadata-DB only, so it still
+  // resolves even for a datasource whose live connection is currently
+  // failing — see get_annotation_summary's docstring for why that matters.
+  const { data: deleteImpact, isLoading: loadingDeleteImpact } = useSWR<
+    AnnotationSummaryResult
+  >(
+    confirmDelete ? getDatasourceAnnotationSummary(confirmDelete.id) : null,
+    get,
   );
   const [deactivatingId, setDeactivatingId] = useState<string | null>(null);
   const [retestingId, setRetestingId] = useState<string | null>(null);
@@ -2239,6 +2273,7 @@ function DataSourcePageInner() {
   //   ?ds=<id>       which connection is open
   //   ?table=<name>  which table's annotations are open
   //   ?tab=<name>    which sub-view inside the browser
+  //   ?page=<n>      which page of the table grid (Tables sub-view only)
   // A schema_drift notification (US 116898) links straight to
   // /datasource?ds=<id>&tab=drift, which is just a special case of the same
   // scheme rather than a separate mechanism.
@@ -2256,6 +2291,12 @@ function DataSourcePageInner() {
   const subParam = searchParams.get("sub");
   const activeSubTab: "columns" | "relationships" =
     subParam === "relationships" ? subParam : "columns";
+  // Parsed defensively — a hand-edited or stale URL ("?page=abc" or "?page=0")
+  // must fall back to page 1 rather than rendering an empty/NaN slice.
+  const pageParam = searchParams.get("page");
+  const parsedPage = pageParam ? parseInt(pageParam, 10) : 1;
+  const activeTablesPage =
+    Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
 
   /**
    * Write the drill-down into the URL.
@@ -2272,6 +2313,7 @@ function DataSourcePageInner() {
         table?: string | null;
         tab?: string | null;
         sub?: string | null;
+        page?: string | null;
       },
       opts?: { replace?: boolean },
     ) => {
@@ -2308,7 +2350,7 @@ function DataSourcePageInner() {
 
   useEffect(() => {
     if (listFetchError) {
-      toast.error("Could not load data sources. Is the backend running?", {
+      toast.error("Unable to load data sources. Please try again or contact your administrator.", {
         toastId: "datasource-list-error",
       });
     }
@@ -2376,7 +2418,7 @@ function DataSourcePageInner() {
   const { trigger: triggerRetestList } = useSWRMutation(
     "datasource-retest-list",
     (_key: string, { arg }: { arg: string }) =>
-      post<{ success: boolean }>(postDatasourceRetest(arg)),
+      post<TestConnectionResult>(postDatasourceRetest(arg)),
   );
 
   function handleRetested(updated: DatasourceRecord) {
@@ -2415,7 +2457,9 @@ function DataSourcePageInner() {
       // after the ConfirmModal migration, and every other error path in this
       // file already reports through the toast layer.
       toast.error(
-        err instanceof Error ? err.message : "Failed to deactivate connection",
+        err instanceof Error
+          ? err.message
+          : "Unable to deactivate the connection. Please try again.",
       );
     } finally {
       setDeactivatingId(null);
@@ -2429,22 +2473,36 @@ function DataSourcePageInner() {
     e.stopPropagation();
     setRetestingId(source.id);
     try {
-      await triggerRetestList(source.id);
+      // POST /{id}/test ALWAYS returns HTTP 200 — success or failure is in
+      // the response body, so `await` succeeding proves nothing on its own.
+      // This mirrors handleReconnect's own fix for the exact same bug: this
+      // code path was previously marking every non-throwing response
+      // "Connected" regardless of whether the connection test actually
+      // passed, which is a dangerous lie for the "Connected sources" list to
+      // tell — see TestConnectionResult.success.
+      const result = await triggerRetestList(source.id);
+      const ok = result?.success === true;
       mutateDatasources(
         (prev) =>
           (prev ?? []).map((s) =>
             s.id === source.id
               ? {
                   ...s,
-                  is_active: true,
-                  last_test_status: "success",
+                  ...(ok ? { is_active: true } : {}),
+                  last_test_status: ok ? "success" : "failed",
                   last_tested_at: new Date().toISOString(),
                 }
               : s,
           ),
         { revalidate: false },
       );
-    } catch {
+      if (ok) {
+        toast.success("Connection restored successfully.");
+      } else {
+        toast.error(result?.message || "Unable to connect to the data source.");
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Unable to reconnect to the data source. Please try again.");
       mutateDatasources(
         (prev) =>
           (prev ?? []).map((s) =>
@@ -2488,7 +2546,9 @@ function DataSourcePageInner() {
       }
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : "Failed to delete connection",
+        err instanceof Error
+          ? err.message
+          : "Unable to delete the connection. Please try again.",
       );
     } finally {
       setDeletingId(null);
@@ -2514,11 +2574,16 @@ function DataSourcePageInner() {
     return (
       <TableBrowserView
         source={selectedSource}
-        onBack={() => setNav({ ds: null, table: null, tab: null, sub: null })}
+        onBack={() =>
+          setNav({ ds: null, table: null, tab: null, sub: null, page: null })
+        }
         onRetested={handleRetested}
         onTableSelected={(obj) => {
           // Stash the rich object so the annotation view can show real
-          // row/column counts; the URL only carries the name.
+          // row/column counts; the URL only carries the name. Note `page` is
+          // deliberately left untouched here — opening a table must not
+          // disturb which page the grid was on, or Back has nothing to
+          // restore.
           setTableDetail(obj);
           setNav({ table: obj.name, sub: null });
         }}
@@ -2526,6 +2591,12 @@ function DataSourcePageInner() {
         onTabChange={(next) =>
           // replace, not push — see setNav's note on Back-button behaviour.
           setNav({ tab: next === "tables" ? null : next }, { replace: true })
+        }
+        page={activeTablesPage}
+        onPageChange={(next) =>
+          // replace — paging through the grid isn't a navigation step worth
+          // walking back through one page at a time, same reasoning as tab.
+          setNav({ page: next === 1 ? null : String(next) }, { replace: true })
         }
       />
     );
@@ -2701,6 +2772,12 @@ function DataSourcePageInner() {
 
       {!loadingList && !listFetchError && datasources.length > 0 && (
         <div className="card">
+          {/* Same per-action roles the backend requires on each endpoint
+              (datasources/router.py) — Deactivate needs feat:datasource:create,
+              Edit needs api:datasource:create (PUT .../connection), Delete
+              needs api:datasource:delete. hasRole()'s admin bypass means an
+              insightx-admin still sees all three; anyone else without those
+              specific roles sees only Reconnect, which needs none of them. */}
           {datasources.map((source) => {
             const m = ENGINE_DISPLAY[source.engine] ?? {
               slug: "oracle",
@@ -2727,6 +2804,9 @@ function DataSourcePageInner() {
             const isDeactivating = deactivatingId === source.id;
             const isRetesting = retestingId === source.id;
             const isBusy = isDeleting || isDeactivating || isRetesting;
+            const canDeactivate = hasRole(user.roles, "feat:datasource:create");
+            const canEditConnection = hasRole(user.roles, "api:datasource:create");
+            const canDelete = hasRole(user.roles, "api:datasource:delete");
 
             return (
               <div
@@ -2734,7 +2814,13 @@ function DataSourcePageInner() {
                 key={source.id}
                 onClick={() =>
                   !isBusy &&
-                  setNav({ ds: source.id, table: null, tab: null, sub: null })
+                  setNav({
+                    ds: source.id,
+                    table: null,
+                    tab: null,
+                    sub: null,
+                    page: null,
+                  })
                 }
                 style={{ opacity: isDeleting ? 0.5 : 1 }}
               >
@@ -2889,8 +2975,10 @@ function DataSourcePageInner() {
                         <span>Reconnect</span>
                       </button>
 
-                      {/* Deactivate option — only shown when active */}
-                      {isActive && (
+                      {/* Deactivate option — only shown when active, and only
+                          to users granted feat:datasource:create (mirrors the
+                          backend's PATCH .../deactivate role requirement) */}
+                      {isActive && canDeactivate && (
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
@@ -2932,92 +3020,100 @@ function DataSourcePageInner() {
                         </button>
                       )}
 
-                      {/* Edit connection option */}
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setEditConn(source);
-                          setOpenMenuId(null);
-                        }}
-                        disabled={isBusy}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 10,
-                          width: "100%",
-                          padding: "10px 14px",
-                          border: "none",
-                          background: "none",
-                          color: "var(--text)",
-                          cursor: "pointer",
-                          fontSize: 13,
-                          textAlign: "left",
-                          transition: "background-color 0.15s",
-                        }}
-                        onMouseEnter={(e) => {
-                          (
-                            e.currentTarget as HTMLButtonElement
-                          ).style.backgroundColor = "var(--surface-2)";
-                        }}
-                        onMouseLeave={(e) => {
-                          (
-                            e.currentTarget as HTMLButtonElement
-                          ).style.backgroundColor = "transparent";
-                        }}
-                      >
-                        <Icon name="edit" size={16} style={{ flexShrink: 0 }} />
-                        <span>Edit</span>
-                      </button>
+                      {/* Edit connection option — requires api:datasource:create,
+                          the same role the backend's PUT .../connection
+                          endpoint requires. Hidden rather than shown-disabled:
+                          a user who can never use it doesn't need to see it. */}
+                      {canEditConnection && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditConn(source);
+                            setOpenMenuId(null);
+                          }}
+                          disabled={isBusy}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 10,
+                            width: "100%",
+                            padding: "10px 14px",
+                            border: "none",
+                            background: "none",
+                            color: "var(--text)",
+                            cursor: "pointer",
+                            fontSize: 13,
+                            textAlign: "left",
+                            transition: "background-color 0.15s",
+                          }}
+                          onMouseEnter={(e) => {
+                            (
+                              e.currentTarget as HTMLButtonElement
+                            ).style.backgroundColor = "var(--surface-2)";
+                          }}
+                          onMouseLeave={(e) => {
+                            (
+                              e.currentTarget as HTMLButtonElement
+                            ).style.backgroundColor = "transparent";
+                          }}
+                        >
+                          <Icon name="edit" size={16} style={{ flexShrink: 0 }} />
+                          <span>Edit</span>
+                        </button>
+                      )}
 
-                      {/* Divider */}
-                      <div
-                        style={{
-                          height: 1,
-                          backgroundColor: "var(--border-soft)",
-                          margin: "4px 0",
-                        }}
-                      />
-
-                      {/* Delete option */}
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDelete(e, source);
-                          setOpenMenuId(null);
-                        }}
-                        disabled={isBusy}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 10,
-                          width: "100%",
-                          padding: "10px 14px",
-                          border: "none",
-                          background: "none",
-                          color: "var(--danger)",
-                          cursor: "pointer",
-                          fontSize: 13,
-                          textAlign: "left",
-                          transition: "background-color 0.15s",
-                        }}
-                        onMouseEnter={(e) => {
-                          (
-                            e.currentTarget as HTMLButtonElement
-                          ).style.backgroundColor = "var(--surface-2)";
-                        }}
-                        onMouseLeave={(e) => {
-                          (
-                            e.currentTarget as HTMLButtonElement
-                          ).style.backgroundColor = "transparent";
-                        }}
-                      >
-                        <Icon
-                          name="trash"
-                          size={16}
-                          style={{ flexShrink: 0 }}
-                        />
-                        <span>{isDeleting ? "Removing…" : "Remove"}</span>
-                      </button>
+                      {/* Divider + Delete option — requires api:datasource:delete,
+                          the same role the backend's DELETE endpoint requires. */}
+                      {canDelete && (
+                        <>
+                          <div
+                            style={{
+                              height: 1,
+                              backgroundColor: "var(--border-soft)",
+                              margin: "4px 0",
+                            }}
+                          />
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDelete(e, source);
+                              setOpenMenuId(null);
+                            }}
+                            disabled={isBusy}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 10,
+                              width: "100%",
+                              padding: "10px 14px",
+                              border: "none",
+                              background: "none",
+                              color: "var(--danger)",
+                              cursor: "pointer",
+                              fontSize: 13,
+                              textAlign: "left",
+                              transition: "background-color 0.15s",
+                            }}
+                            onMouseEnter={(e) => {
+                              (
+                                e.currentTarget as HTMLButtonElement
+                              ).style.backgroundColor = "var(--surface-2)";
+                            }}
+                            onMouseLeave={(e) => {
+                              (
+                                e.currentTarget as HTMLButtonElement
+                              ).style.backgroundColor = "transparent";
+                            }}
+                          >
+                            <Icon
+                              name="trash"
+                              size={16}
+                              style={{ flexShrink: 0 }}
+                            />
+                            <span>{isDeleting ? "Removing…" : "Remove"}</span>
+                          </button>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
@@ -3078,8 +3174,36 @@ function DataSourcePageInner() {
           message={
             <>
               <strong>{confirmDelete.name}</strong> will be permanently deleted,
-              along with its encrypted credentials and every annotation recorded
-              against it. This cannot be undone.
+              along with its encrypted credentials. This cannot be undone.
+              {loadingDeleteImpact && (
+                <div className="faint" style={{ marginTop: 8, fontSize: 12.5 }}>
+                  Checking how much annotation work would be lost…
+                </div>
+              )}
+              {!loadingDeleteImpact &&
+                deleteImpact &&
+                (deleteImpact.table_count > 0 || deleteImpact.column_count > 0) && (
+                  <div
+                    style={{
+                      marginTop: 10,
+                      padding: "8px 12px",
+                      borderRadius: 6,
+                      background: "var(--danger-soft)",
+                      color: "var(--danger)",
+                      fontSize: 12.5,
+                    }}
+                  >
+                    This will also permanently erase{" "}
+                    <b>{deleteImpact.table_count}</b> table
+                    {deleteImpact.table_count === 1 ? "" : "s"} and{" "}
+                    <b>{deleteImpact.column_count}</b> column
+                    {deleteImpact.column_count === 1 ? "" : "s"} of documented
+                    annotations — descriptions, PII/sensitivity tags, and
+                    relationships. None of this can be recovered. If you only
+                    need to change the connection details, use{" "}
+                    <b>Edit</b> instead — it keeps every annotation.
+                  </div>
+                )}
             </>
           }
           confirmLabel="Remove"

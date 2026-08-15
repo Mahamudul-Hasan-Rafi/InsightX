@@ -40,10 +40,12 @@ from app.modules.datasources import service
 from app.modules.notifications.activity_service import record_request_activity
 from app.modules.datasources.service import (
     ConnectionUpdateBlockedError,
+    DatasourceConnectionError,
     DatasourceInactiveError,
     MissingCredentialFileError,
 )
 from app.modules.datasources.schemas import (
+    AnnotationSummaryResponse,
     ColumnMetaListResponse,
     ConnectionPreviewResponse,
     DatasourceConnectionUpdate,
@@ -404,10 +406,16 @@ async def get_datasource_schema(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
-    except Exception as exc:
+    # str(exc) is already a clean, classified message — see
+    # DatasourceConnectionError / service._run_live_schema_op.
+    except DatasourceConnectionError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
+
+    except Exception:
+        logger.exception("Unexpected error during schema discovery")
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Schema discovery failed: {exc}",
+            detail="Schema discovery failed. Please try again or contact your administrator.",
         )
 
 
@@ -450,10 +458,14 @@ async def browse_schema_tables(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
-    except Exception as exc:
+    except DatasourceConnectionError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
+
+    except Exception:
+        logger.exception("Unexpected error while browsing tables")
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Table browsing failed: {exc}",
+            detail="Table browsing failed. Please try again or contact your administrator.",
         )
 
 
@@ -493,10 +505,14 @@ async def search_datasource_tables(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
-    except Exception as exc:
+    except DatasourceConnectionError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
+
+    except Exception:
+        logger.exception("Unexpected error while searching tables")
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Table search failed: {exc}",
+            detail="Table search failed. Please try again or contact your administrator.",
         )
 
 
@@ -539,10 +555,14 @@ async def get_table_columns(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
-    except Exception as exc:
+    except DatasourceConnectionError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
+
+    except Exception:
+        logger.exception("Unexpected error while fetching column metadata")
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Column metadata fetch failed: {exc}",
+            detail="Column metadata fetch failed. Please try again or contact your administrator.",
         )
 
 
@@ -808,6 +828,30 @@ async def deactivate_datasource(
         )
         return DatasourceResponse(**result)
 
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+
+
+@router.get(
+    "/{datasource_id}/annotation-summary",
+    response_model=AnnotationSummaryResponse,
+    summary="Count of tables/columns annotated on this datasource",
+    description=(
+        "Read-only counts from the metadata DB only — no live target-DB connection "
+        "involved, so it works even when the datasource is unreachable. Powers the "
+        "delete-confirmation dialog so 'this cannot be undone' comes with real numbers."
+    ),
+)
+async def get_annotation_summary(
+    datasource_id: str,
+    db:            DB,
+    current_user:  dict = Depends(require_role("api:datasource:delete")),
+) -> AnnotationSummaryResponse:
+    try:
+        result = await service.get_annotation_summary(
+            datasource_id, current_user["tenant_id"], db,
+        )
+        return AnnotationSummaryResponse(**result)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 

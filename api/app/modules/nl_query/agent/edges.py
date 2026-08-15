@@ -67,7 +67,7 @@ def route_intent(
 
 def route_after_export_detection(
     state: NLQueryState,
-) -> Literal["export_only", "sql_pipeline", "conversation"]:
+) -> Literal["viz_only", "export_only", "sql_pipeline", "conversation"]:
     """
     Route after export_detector_node — a standalone export follow-up
     ("now export that as excel") skips the SQL/conversational pipeline
@@ -76,6 +76,12 @@ def route_after_export_detection(
     (export_format may still be set for a COMBINED request — that's picked
     up by route_export() after the pipeline finishes, not here).
     """
+    # A pure "re-draw the last result as a pie chart" follow-up. Skips SQL
+    # generation entirely: the rows already exist and re-rendering is pure
+    # formatting. Checked BEFORE export_only because a viz-only message names
+    # no export format, so the two can never both be set.
+    if state.get("viz_only"):
+        return "viz_only"
     if state.get("export_only"):
         return "export_only"
     return route_intent(state)

@@ -19,22 +19,33 @@
 # ERROR CATEGORIES (returned in the response body, used by the frontend):
 #   AUTH_FAILED           Wrong username, password, wallet, or Azure AD token
 #   HOST_UNREACHABLE      Cannot reach the host (firewall, DNS failure, port closed)
+#   SERVICE_NOT_FOUND     Host/listener reachable, but the service name, SID, or
+#                         database name doesn't exist on it (e.g. Oracle DPY-6001 /
+#                         ORA-12514 / ORA-12505) — distinct from HOST_UNREACHABLE
+#                         because the network path is fine; only the target name is wrong
 #   TLS_HANDSHAKE_FAILED  SSL/TLS negotiation failed (wrong cert, wrong mode)
 #   TIMEOUT               No response within 10 seconds
 #   UNSUPPORTED_CONFIG    Feature requires server-side setup (Kerberos, ODBC driver)
-#   UNKNOWN               Unclassified error (raw message included for debugging)
+#   UNKNOWN               Unclassified error. The user-facing message is a generic,
+#                         safe fallback — the raw exception is logged server-side
+#                         instead of being embedded in it, since it routinely
+#                         contains vendor codes, connection IDs and multi-line
+#                         driver internals with no business reaching an end user.
 
 import asyncio
+import logging
 
 from app.modules.datasources.drivers.postgres_driver import test_postgres_connection
 from app.modules.datasources.drivers.mssql_driver    import test_mssql_connection
 from app.modules.datasources.drivers.oracle_driver   import test_oracle_connection
 
+logger = logging.getLogger(__name__)
+
 # Hard outer timeout — safety net if a driver's own timeout doesn't fire in time
 _TIMEOUT_SECONDS = 10
 
 
-def _classify_error(engine: str, error: Exception) -> dict:
+def classify_error(engine: str, error: Exception) -> dict:
     """
     Maps a raw driver exception to a user-friendly error category + message.
 
@@ -66,7 +77,7 @@ def _classify_error(engine: str, error: Exception) -> dict:
     ]):
         return {
             "category": "AUTH_FAILED",
-            "message":  "Authentication failed. Check your username, password, or token.",
+            "message":  "Authentication failed. Please verify the username, password, or token and try again.",
         }
 
     # --- Host unreachable / connection refused ---
@@ -86,7 +97,30 @@ def _classify_error(engine: str, error: Exception) -> dict:
     ]):
         return {
             "category": "HOST_UNREACHABLE",
-            "message":  "Cannot reach the host. Check the hostname, port, and that the database is running.",
+            "message":  "Unable to reach the host. Please verify the hostname and port, and confirm the database server is running.",
+        }
+
+    # --- Service / SID / database name not found on an otherwise-reachable listener ---
+    # Checked separately from HOST_UNREACHABLE above: the listener responded, so the
+    # network path is fine — only the requested service/SID/database name is wrong.
+    # That's a different fix for the user (check the name, not the host/port).
+    if any(p in msg for p in [
+        "dpy-6001",                              # python-oracledb: service not registered with listener
+        "is not registered with the listener",
+        "ora-12514",                             # Oracle: listener doesn't know service in connect descriptor
+        "ora-12505",                             # Oracle: listener doesn't know SID in connect descriptor
+        "listener does not currently know of",
+        "database does not exist",               # Postgres: connecting to a nonexistent database name
+        "3d000",                                 # SQLSTATE: invalid catalog name (Postgres unknown database)
+        "cannot open database",                  # MSSQL: unknown database name
+    ]):
+        return {
+            "category": "SERVICE_NOT_FOUND",
+            # Plain language on purpose — "listener"/"SID"/"service" are DBA jargon
+            # that don't belong in a message shown to whoever is filling in the
+            # connection form. The category name and the code comments above keep
+            # the precise technical meaning for anyone reading the source.
+            "message":  "Unable to locate the specified database. Please verify the database name in your connection settings.",
         }
 
     # --- TLS / SSL failures ---
@@ -100,7 +134,7 @@ def _classify_error(engine: str, error: Exception) -> dict:
     ]):
         return {
             "category": "TLS_HANDSHAKE_FAILED",
-            "message":  "TLS/SSL handshake failed. Check your certificates, SSL mode, and whether the server requires TLS.",
+            "message":  "Secure connection failed. Please verify your certificate configuration and confirm whether the server requires TLS.",
         }
 
     # --- Timeout ---
@@ -111,7 +145,7 @@ def _classify_error(engine: str, error: Exception) -> dict:
     ]):
         return {
             "category": "TIMEOUT",
-            "message":  "Connection timed out after 10 seconds. The host may be slow or unreachable.",
+            "message":  "The connection attempt timed out after 10 seconds. The host may be unreachable or slow to respond.",
         }
 
     # --- Unsupported configuration ---
@@ -123,16 +157,21 @@ def _classify_error(engine: str, error: Exception) -> dict:
         return {
             "category": "UNSUPPORTED_CONFIG",
             "message": (
-                "This configuration requires additional server-side setup. "
-                "Kerberos requires Oracle Thick Mode (init_oracle_client). "
-                "MSSQL connections require the Microsoft ODBC Driver to be installed on the server."
+                "This configuration requires additional server-side setup. Kerberos "
+                "authentication requires Oracle Thick Mode (init_oracle_client), and SQL "
+                "Server connections require the Microsoft ODBC Driver to be installed on "
+                "the server. Please contact your administrator."
             ),
         }
 
     # --- Fallback ---
+    # Log the raw, unclassified exception server-side — it's the only record of it,
+    # since the message returned to the caller deliberately does NOT embed it (see
+    # the UNKNOWN entry in the module docstring above).
+    logger.warning("Unclassified %s connection error: %s", engine or "unknown-engine", error)
     return {
         "category": "UNKNOWN",
-        "message":  f"Connection failed: {str(error)}",
+        "message":  "An unexpected error occurred while connecting to the database. Please contact your administrator if the issue persists.",
     }
 
 
@@ -193,7 +232,7 @@ async def test_connection(config: dict) -> dict:
 
     # Classify the raw exception into a user-friendly category
     raw_error  = result.get("raw_error") or Exception("Unknown error")
-    classified = _classify_error(config.get("engine", ""), raw_error)
+    classified = classify_error(config.get("engine", ""), raw_error)
 
     return {
         "success":    False,

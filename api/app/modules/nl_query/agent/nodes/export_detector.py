@@ -56,6 +56,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.llm_factory import get_chat
 from app.db.models.chat import ChatMessage
+from app.modules.nl_query.viz_request import detect_viz_only_request
+from app.modules.nl_query.visualization_builder import build_visualization
 from app.db.models.nl_query import NLQueryHistory
 from app.modules.nl_query.agent.state import NLQueryState
 
@@ -267,12 +269,70 @@ async def export_detector_node(
 ) -> dict[str, Any]:
     """LangGraph node — runs right after intent_classifier, before routing."""
     question = state.get("question", "")
+    db: AsyncSession = config["configurable"]["db"]
+
+    # ── Visualization-only follow-up ────────────────────────────────────────
+    # "in pie chart" after a result means RE-DRAW what is already on screen,
+    # not ask a new question. intent_classifier maps chart phrasing to a data
+    # intent, so without this the message ran the full SQL pipeline and — having
+    # no actual question to answer — the model invented one: a user asking for
+    # their district counts as a pie chart got back an unrelated upazila
+    # breakdown, 20-40s later.
+    #
+    # Handled here rather than in a node of its own because this file already
+    # owns the "standalone follow-up that reuses the previous turn" pattern for
+    # exports, including _load_previous_result below.
+    viz_requested = detect_viz_only_request(question)
+    if viz_requested:
+        conversation_id = state.get("conversation_id", "")
+        prev = (
+            await _load_previous_result(conversation_id, state["tenant_id"], db)
+            if conversation_id else None
+        )
+        cols = (prev or {}).get("columns") or []
+        rows = (prev or {}).get("rows") or []
+        if prev and cols and rows:
+            # Re-render the SAME rows. build_visualization() validates the
+            # requested type against the actual column shape and falls back to
+            # its own candidate ranking when the data cannot support it — so
+            # "pie chart" over 42 districts degrades to a sensible alternative
+            # instead of drawing an unreadable 42-slice pie.
+            viz = await build_visualization(
+                question=question, columns=cols, rows=rows,
+                row_count=len(rows),
+                tenant_id=state["tenant_id"], db=db,
+            )
+            actual = (viz or {}).get("vizType", "")
+            logger.info(
+                "Visualization-only follow-up: re-rendering %d rows as %s (requested %s).",
+                len(rows), actual or "?", viz_requested,
+            )
+            return {
+                "viz_only":      True,
+                "columns":       cols,
+                "rows":          rows,
+                "row_count":     len(rows),
+                "visualization": viz,
+                # Say plainly when the requested type could not be honoured —
+                # silently drawing something else would look like the request
+                # was ignored.
+                "narrative": (
+                    f"Here is the same result shown as a {actual.replace('_', ' ')}."
+                    if actual == viz_requested else
+                    f"A {viz_requested.replace('_', ' ')} does not suit this data, "
+                    f"so it is shown as a {actual.replace('_', ' ')} instead."
+                ),
+                "export_format": "", "export_only": False,
+            }
+        # No previous result to re-draw (first message in the conversation).
+        # Fall through and treat it as a normal question rather than answering
+        # with an empty chart.
+        logger.info("Visualization-only phrasing but no prior result — treating as a new question.")
+
     export_format = detect_export_format(question)
 
     if not export_format:
         return {"export_format": "", "export_only": False}
-
-    db: AsyncSession = config["configurable"]["db"]
     export_only = await _classify_export_only(
         question, tenant_id=state["tenant_id"], db=db,
     )

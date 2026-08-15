@@ -137,6 +137,14 @@ export const patchDatasourceDeactivate = (id: string) =>
 export const deleteDatasourceUrl = (id: string) =>
   `${baseURL}/api/v1/datasources/${id}`;
 
+/**
+ * GET table/column annotation counts for a datasource — metadata-DB only, no
+ * live connection needed. Powers the delete-confirmation dialog so it can
+ * say how much would be lost instead of a generic "cannot be undone".
+ */
+export const getDatasourceAnnotationSummary = (id: string) =>
+  `${baseURL}/api/v1/datasources/${id}/annotation-summary`;
+
 // ---------------------------------------------------------------------------
 // Annotations (Module 2) — every endpoint under /api/v1/annotations
 // ---------------------------------------------------------------------------

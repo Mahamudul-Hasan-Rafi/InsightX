@@ -141,6 +141,10 @@ class NLQueryState(TypedDict):
     # The skipped_* values are distinct on purpose: they let a scorecard tell
     # "the critic reviewed this and approved it" apart from "the critic never
     # ran", which are very different statements about a result's trustworthiness.
+    # Set when the turn is a pure "show that as a <chart>" follow-up: the
+    # previous result is re-rendered and the SQL pipeline is skipped entirely.
+    viz_only: bool
+
     critic_verdict:     str
     critic_feedback:    str        # prose fed into the next sql_generator prompt
     critic_issues:      list[str]  # structured issues, for logging/telemetry

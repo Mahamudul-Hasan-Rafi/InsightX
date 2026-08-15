@@ -45,7 +45,7 @@ export interface DatasourcePayload {
 export interface TestConnectionResult {
   success:    boolean;
   latency_ms: number;
-  category?:  string;    // AUTH_FAILED | HOST_UNREACHABLE | TLS_HANDSHAKE_FAILED | etc.
+  category?:  string;    // AUTH_FAILED | HOST_UNREACHABLE | SERVICE_NOT_FOUND | TLS_HANDSHAKE_FAILED | etc.
   message?:   string;    // Human-readable explanation for failures
 }
 
@@ -217,4 +217,10 @@ export interface ConnectionPreviewResult {
   overlap: ConnectionOverlap;
   schema_renamed: boolean;
   engine_changed: boolean;
+}
+
+/** Result of GET /datasources/{id}/annotation-summary. */
+export interface AnnotationSummaryResult {
+  table_count: number;
+  column_count: number;
 }

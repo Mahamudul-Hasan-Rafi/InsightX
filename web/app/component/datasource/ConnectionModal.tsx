@@ -1043,9 +1043,9 @@ export default function ConnectionModal({
                     style={{ fontSize: 10.5 }}
                   >
                     {preview.verdict === 'blocked'
-                      ? 'Blocked'
+                      ? 'Update blocked'
                       : preview.verdict === 'warn'
-                        ? 'Check this'
+                        ? 'Review recommended'
                         : 'Safe to apply'}
                   </span>
                   {preview.schema_renamed && (
@@ -1064,17 +1064,25 @@ export default function ConnectionModal({
                   {preview.reason}
                 </p>
 
-                {preview.current.annotated_table_count > 0 && (
+                {/* Table-level overlap stats only mean something once we actually
+                    connected and compared live tables against annotations. When
+                    the connection itself failed, matched is trivially 0 and
+                    "missing" is trivially every annotated table — that's not real
+                    impact data, it's just noise on top of the reason above, which
+                    already says exactly what the admin needs to fix. */}
+                {preview.connection.success && preview.current.annotated_table_count > 0 && (
                   <div
                     className="row"
                     style={{ gap: 14, marginTop: 10, flexWrap: 'wrap', fontSize: 12.5 }}
                   >
                     <span>
-                      <b>{preview.overlap.matched_count}</b> kept
+                      <b>{preview.overlap.matched_count}</b> table
+                      {preview.overlap.matched_count === 1 ? '' : 's'} retained
                     </span>
                     {preview.overlap.missing_count > 0 && (
                       <span style={{ color: 'var(--danger)' }}>
-                        <b>{preview.overlap.missing_count}</b> will go stale
+                        <b>{preview.overlap.missing_count}</b> table
+                        {preview.overlap.missing_count === 1 ? '' : 's'} will be marked stale
                       </span>
                     )}
                     {preview.overlap.added_count > 0 && (
@@ -1086,9 +1094,9 @@ export default function ConnectionModal({
                   </div>
                 )}
 
-                {preview.overlap.missing.length > 0 && (
+                {preview.connection.success && preview.overlap.missing.length > 0 && (
                   <div className="mono faint" style={{ fontSize: 11.5, marginTop: 8 }}>
-                    Going stale: {preview.overlap.missing.slice(0, 8).join(', ')}
+                    Tables to be marked stale: {preview.overlap.missing.slice(0, 8).join(', ')}
                     {preview.overlap.missing.length > 8
                       ? ` +${preview.overlap.missing.length - 8} more`
                       : ''}
@@ -1109,7 +1117,16 @@ export default function ConnectionModal({
                   : ''}
               </div>
             )}
-            {testResult && !testResult.success && (
+            {/* Suppressed once an edit-mode preview exists: when the connection
+                itself fails, the backend's blocked-verdict `reason` IS
+                `connection.message` verbatim (see service.py's
+                `preview_connection_update`), so the Impact report card above
+                already shows this exact text — repeating it here read as the
+                same error rendered twice. Still shown when the preview call
+                never got that far (network/transport error, `preview` still
+                null) or in create mode, where there is no Impact report card
+                to cover it. */}
+            {testResult && !testResult.success && !(isEdit && preview) && (
               <div
                 className="pill pill-red"
                 style={{ alignSelf: 'flex-start', padding: '6px 12px' }}

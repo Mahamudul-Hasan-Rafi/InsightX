@@ -67,8 +67,23 @@ from app.core.llm_factory import get_chat
 
 logger = logging.getLogger(__name__)
 
-_MAX_CHART_ROWS  = 30    # bar/pie/scatter/two-dim x-axis legibility cap
+_MAX_CHART_ROWS  = 30    # scatter/two-dim x-axis legibility cap
+# Bar charts get a HIGHER cap than everything else sharing _MAX_CHART_ROWS.
+#
+# 30 was applied uniformly, which meant any breakdown over 30 categories had
+# exactly ONE structurally-valid candidate — data_table. Bangladesh has 64
+# districts, so "district-wise account count", one of the most common questions
+# this deployment gets, could only ever render as a table no matter what the
+# user asked for or what the tie-break model would have preferred. That read as
+# "chart selection is broken", and functionally it was: there was nothing left
+# to select between.
+#
+# A bar chart differs from the others sharing that constant in that it degrades
+# gracefully — bars stay readable when sorted and rendered horizontally, and the
+# renderer already scrolls. A scatter plot with 64 unlabelled points or a
+# 64-column stacked bar does not, so those keep the tighter cap.
 _MAX_LINE_ROWS   = 366   # line charts stay legible with far more points (e.g. daily-over-a-year)
+_MAX_BAR_ROWS    = 75    # sorted horizontal bars stay legible well past 30
 _MAX_PIE_SLICES  = 12    # more slices than this and a pie chart is unreadable
 _MAX_SERIES      = 8     # cap on distinct series for a two-dimensional grouped/stacked bar
 _MAX_PIVOT_ROWS  = 500   # pivot_table paginates client-side — tolerates far more rows than a chart
@@ -229,7 +244,7 @@ def _detect_candidates(
     if dim_count == 1 and len(cat_idx) == 1 and len(numeric_idx) == 1:
         if 2 <= row_count <= _MAX_PIE_SLICES:
             candidates.append("pie_chart")
-        if row_count <= _MAX_CHART_ROWS:
+        if row_count <= _MAX_BAR_ROWS:
             candidates.append("bar_chart")
 
     if dim_count == 1 and len(cat_idx) == 1 and len(numeric_idx) >= 2 and row_count <= _MAX_CHART_ROWS:

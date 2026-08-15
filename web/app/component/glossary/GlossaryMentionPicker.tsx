@@ -17,6 +17,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import { get } from "@/lib/utils/fetch.utils";
+import Spinner from "@/app/component/common/Spinner";
 import { getGlossaryTerms } from "@/config/url.config";
 import type {
   GlossaryTerm,
@@ -126,8 +127,15 @@ export default function GlossaryMentionPicker({
       <div style={{ overflowY: "auto", flex: 1 }}>
         {isLoading && (
           <div
-            style={{ padding: 16, fontSize: 12.5, color: "var(--text-faint)" }}
+            style={{
+              padding: 16,
+              fontSize: 12.5,
+              color: "var(--text-faint)",
+              display: "flex",
+              alignItems: "center",
+            }}
           >
+            <Spinner size={12} />
             Loading…
           </div>
         )}

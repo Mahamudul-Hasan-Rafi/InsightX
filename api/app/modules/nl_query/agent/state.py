@@ -96,6 +96,19 @@ class NLQueryState(TypedDict):
     sql_explanation: str
     retry_count:     int            # incremented by syntax_validator on failure
 
+    # The EXACT model that generated the SQL for this turn — an Ollama tag
+    # ("sqlcoder:7b") or an OpenRouter model id ("z-ai/glm-5.2"), whichever
+    # the tenant's provider_sql resolves to right now.
+    #
+    # sql_generator_node already computes this (it needs the name for
+    # model-specific prompt formatting) but used to keep it local, so the
+    # chat/Socket.IO path had no way to read it back and left
+    # nl_query_history.model_used NULL on every chat-originated row. The REST
+    # path recorded it correctly, which is why the column looked populated
+    # for some rows and not others. Publishing it here is what lets both
+    # paths write the same value from one source of truth.
+    sql_model:       str
+
     # ── Validation ────────────────────────────────────────────────────────────
     safety_passed: bool
     safety_reason: str

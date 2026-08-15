@@ -26,6 +26,7 @@
  */
 
 import Icon from "@/app/component/common/Icon";
+import Spinner from "@/app/component/common/Spinner";
 
 export type ShareStateKind =
   | "loading"
@@ -91,7 +92,10 @@ export default function ShareStateScreen({
   if (kind === "loading") {
     return (
       <div className="ix" style={wrapperStyle}>
-        <span style={{ opacity: 0.6, fontSize: 14 }}>Loading…</span>
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
+          <Spinner size={compact ? 18 : 24} style={{ margin: 0 }} />
+          <span style={{ opacity: 0.6, fontSize: 14 }}>Loading…</span>
+        </div>
       </div>
     );
   }

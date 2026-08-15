@@ -342,16 +342,37 @@
 .history-item.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
 
 .history-row { position: relative; display: flex; align-items: center; }
-.history-row .history-item { flex: 1; padding-right: 26px; }
-.history-delete {
-  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+/* Reserves the gutter for BOTH hover actions (rename + delete), so a long
+   title ellipses before it runs underneath them. */
+.history-row .history-item { flex: 1; padding-right: 48px; }
+.history-delete,
+.history-rename {
+  position: absolute; top: 50%; transform: translateY(-50%);
   display: flex; align-items: center; justify-content: center;
   width: 20px; height: 20px; border-radius: var(--r-sm); border: none;
   background: transparent; color: var(--text-faint); cursor: pointer;
   opacity: 0; transition: opacity .12s, background .12s, color .12s;
 }
-.history-row:hover .history-delete { opacity: 1; }
+.history-delete { right: 4px; }
+.history-rename { right: 26px; }
+.history-row:hover .history-delete,
+.history-row:hover .history-rename { opacity: 1; }
 .history-delete:hover { background: var(--danger-soft); color: var(--danger); }
+.history-rename:hover { background: var(--surface-3); color: var(--text); }
+
+/* Replaces the row's Link while renaming — sized to sit exactly where the
+   title was, so the row doesn't shift when edit mode opens. */
+.history-rename-input {
+  flex: 1; min-width: 0;
+  padding: 7px 9px;
+  font: inherit; font-size: 12.5px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: var(--r-sm);
+  outline: none;
+}
+.history-rename-input:disabled { opacity: 0.6; cursor: progress; }
 
 .sb-context-empty {
   flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -870,10 +891,30 @@
 .notif-ic.amber  { background: var(--warn-soft);     color: var(--warn); }
 .notif-ic.green  { background: var(--success-soft);  color: var(--success); }
 .notif-ic.slate  { background: var(--slate-soft);    color: var(--slate); }
+/* M7: security alerts and failed insights need a distinct danger tint —
+   amber already means "in progress / warning" on the other four types. */
+.notif-ic.red    { background: var(--danger-soft);   color: var(--danger); }
 .notif-ic svg { width: 17px; height: 17px; }
 .notif-body b    { font-size: 13px; font-weight: 700; display: block; line-height: 1.35; }
 .notif-body p    { margin: 3px 0 0; font-size: 12.5px; color: var(--text-muted); }
 .notif-body .t   { font-size: 11px; color: var(--text-faint); font-weight: 600; margin-top: 5px; display: block; }
+/* M7: rows that deep-link somewhere become buttons. Reset the UA button
+   styling rather than restyling .notif-item, so read-only rows are unaffected. */
+button.notif-item {
+  width: 100%; text-align: left; background: none; border: none;
+  border-bottom: 1px solid var(--border-soft); font: inherit; color: inherit;
+  cursor: pointer; align-items: flex-start;
+}
+button.notif-item:hover { background: var(--surface-2); }
+button.notif-item.unread:hover { background: var(--accent-soft-2); }
+/* M7: numeric unread badge on the sidebar bell. The existing .has-dot is a
+   bare dot with no room for a count, and is always-on; this is conditional. */
+.sb-foot-btn .sb-badge {
+  position: absolute; top: 2px; right: 2px; min-width: 15px; height: 15px;
+  padding: 0 3px; border-radius: 99px; background: var(--danger); color: #fff;
+  font-size: 9.5px; font-weight: 700; line-height: 15px; text-align: center;
+  border: 1.5px solid var(--sidebar); box-sizing: content-box;
+}
 
 /* ══════════════ PAGE STYLES ══════════════ */
 
@@ -1293,6 +1334,12 @@ textarea.annot-input:focus,
 .method { font-family: var(--mono); font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 6px; min-width: 48px; text-align: center; flex-shrink: 0; }
 .method.get  { background: var(--success-soft); color: var(--success); }
 .method.post { background: var(--accent-soft);  color: var(--accent-text); }
+/* M11: the endpoint list renders `method ${e.method.toLowerCase()}`, so a verb
+   without a variant here would render as an unstyled bare word. GET/POST are
+   all the external API exposes today; these two keep that from being a silent
+   visual bug the day a mutating endpoint is added. */
+.method.put    { background: var(--warn-soft);   color: var(--warn); }
+.method.delete { background: var(--danger-soft); color: var(--danger); }
 .endpoint-path { font-family: var(--mono); font-size: 13px; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
 .endpoint-desc { font-size: 12.5px; color: var(--text-muted); margin-left: auto; text-align: right; max-width: 340px; }
 
@@ -1511,6 +1558,9 @@ textarea.annot-input:focus,
      on touch, so they were permanently invisible AND permanently clickable —
      an invisible 20px target. Make them visible and finger-sized instead. */
   .history-delete { opacity: 1; width: 32px; height: 32px; }
+  .history-rename { opacity: 1; width: 32px; height: 32px; right: 38px; }
+  /* Both targets grew, so the title's gutter has to grow with them. */
+  .history-row .history-item { padding-right: 74px; }
   .annot-row-ai-btn { opacity: 1; }
 }
 

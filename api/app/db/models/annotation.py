@@ -5,6 +5,7 @@ from typing import Optional
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    DateTime,
     Index,
     String,
     Text,
@@ -27,6 +28,9 @@ class TableAnnotation(Base):
         ),
         Index("idx_tannot_tenant",     "tenant_id"),
         Index("idx_tannot_datasource", "datasource_id"),
+        # Lets the deviation-detection review UI cheaply fetch "every stale
+        # table for this datasource" without a full scan (US 116892).
+        Index("idx_tannot_stale", "datasource_id", "is_stale"),
     )
 
     id:            Mapped[uuid.UUID]      = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -35,6 +39,21 @@ class TableAnnotation(Base):
     schema_name:   Mapped[str]            = mapped_column(String(255), nullable=False)
     table_name:    Mapped[str]            = mapped_column(String(255), nullable=False)
     description:   Mapped[Optional[str]]  = mapped_column(Text, nullable=True)
+
+    # ── Schema deviation tracking (US 116892) ─────────────────────────────
+    # needs_review: true after reconciliation created/revived this table (or
+    # flagged a live change) and an admin hasn't saved over it yet.
+    needs_review: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false",
+        comment="True after reconciliation created/revived this table and an admin hasn't saved over it yet.",
+    )
+    # is_stale: true if this table no longer exists in the live schema.
+    # Soft-deleted, not hard-deleted, by reconciliation — preserves history.
+    is_stale: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false",
+        comment="True if this table no longer exists in the live schema. Soft-deleted by reconciliation.",
+    )
+
     created_at:    Mapped[datetime]       = mapped_column(nullable=False, server_default=func.now())
     updated_at:    Mapped[datetime]       = mapped_column(nullable=False, server_default=func.now(), onupdate=func.now())
 
@@ -62,6 +81,9 @@ class ColumnAnnotation(Base):
         # for this datasource" (to instruct the LLM to exclude them from
         # SELECT — see US 111858's acceptance criteria) without a full scan.
         Index("idx_cannot_pii", "datasource_id", "pii_flag"),
+        # Deviation-detection review UI / M3 indexing filters (US 116892).
+        Index("idx_cannot_stale",  "datasource_id", "is_stale"),
+        Index("idx_cannot_review", "datasource_id", "needs_review"),
     )
 
     id:            Mapped[uuid.UUID]      = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -86,6 +108,45 @@ class ColumnAnnotation(Base):
     sensitivity_tag: Mapped[Optional[str]] = mapped_column(
         String(20), nullable=True,
         comment="One of: public, internal, confidential, restricted. NULL = not yet classified.",
+    )
+
+    # ── Schema deviation tracking (US 116892) ─────────────────────────────
+    # data_type: last known live column type string (e.g. "VARCHAR(50)",
+    # "NUMBER(18)"), captured by the deviation detector. type_changed is
+    # detected by comparing this against the current live type. NULL means
+    # this column has never been through a deviation scan (e.g. it predates
+    # this feature) — treated the same as "no row" for new_column purposes.
+    data_type: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True,
+        comment="Last known live column type string, captured by the deviation detector.",
+    )
+    # last_verified_at: when a scan last confirmed this column's live type.
+    #
+    # DateTime(timezone=True) is mandatory here, not decorative. This is the
+    # only Python-supplied datetime on these tables (created_at/updated_at are
+    # server_default=func.now()), and reconcile_deviations writes a tz-AWARE
+    # datetime.now(timezone.utc) into it. Without the explicit type,
+    # Base.metadata.create_all emits TIMESTAMP WITHOUT TIME ZONE while
+    # migration 019 and main.py's shim both create TIMESTAMPTZ — so a
+    # create_all-provisioned dev database would silently disagree with a
+    # migrated one. Same reasoning documented on glossary.py,
+    # insight_share.py and token_usage.py.
+    last_verified_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        comment="Timestamp of the last deviation-detector scan that confirmed this column's live type.",
+    )
+    # needs_review: true after reconciliation created/revived/retyped this
+    # column and an admin hasn't saved over it yet.
+    needs_review: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false",
+        comment="True after reconciliation created/revived/retyped this column and an admin hasn't saved over it yet.",
+    )
+    # is_stale: true if this column no longer exists on the live table.
+    # Soft-deleted, not hard-deleted, by reconciliation — preserves history.
+    is_stale: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false",
+        comment="True if this column no longer exists on the live table. Soft-deleted by reconciliation.",
     )
 
     created_at:    Mapped[datetime]       = mapped_column(nullable=False, server_default=func.now())

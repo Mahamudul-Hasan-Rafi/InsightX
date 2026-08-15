@@ -21,11 +21,26 @@ from typing import Any
 
 from langchain_core.runnables import RunnableConfig
 
+from app.core.observability import get_tracer, record_exception, safe_set_attributes
 from app.modules.nl_query.agent.state import MAX_EXECUTION_RETRIES, NLQueryState
 from app.modules.nl_query.executors import get_executor
-from app.modules.nl_query.sql_validator import qualify_oracle_tables
+from app.modules.nl_query.column_governance import (
+    load_governance,
+    mask_rows,
+)
+from app.modules.nl_query.sql_validator import (
+    find_restricted_columns,
+    qualify_oracle_tables,
+)
 
 logger = logging.getLogger(__name__)
+
+# Target-datasource execution had NO span of its own — the single most
+# important segment of an NL-to-SQL trace was an unexplained gap in the
+# waterfall, with only an `insightx.exec_ms` attribute to show for it.
+# datasource_pool.py runs raw asyncpg/oracledb/pyodbc connections that
+# SQLAlchemyInstrumentor cannot see, so this has to be manual.
+_TRACER = get_tracer("insightx.nl_query.executor")
 
 
 async def sql_executor_node(
@@ -71,13 +86,81 @@ async def sql_executor_node(
         # Keep generated_sql up to date with the qualified version
         state = {**state, "generated_sql": sql}  # type: ignore[assignment]
 
+    # ── Column governance (US 111857) ────────────────────────────────────
+    # Restricted columns are already withheld from the DDL the model sees
+    # (context_builder), so a well-behaved generation cannot name one. This is
+    # the check for everything else: a stale embedding written before the
+    # column was classified, a retry that reused earlier context, or simply a
+    # model that produced a column name it was never shown. Cheap — one
+    # indexed read per turn — and it fails the turn loudly rather than
+    # returning data that should never have left the database.
+    governance = None
+    db = (config or {}).get("configurable", {}).get("db")
+    if db is not None:
+        governance = await load_governance(
+            datasource_id=state.get("datasource_id", ""),
+            schema_name=schema_name,
+            tenant_id=state.get("tenant_id", ""),
+            db=db,
+        )
+        if governance.restricted:
+            try:
+                refs = find_restricted_columns(
+                    sql, governance.is_restricted_column, engine=engine,
+                )
+            except ValueError:
+                refs = []
+            if refs:
+                msg = (
+                    f"The generated query references restricted column(s): "
+                    f"{', '.join(refs)}. Columns classified 'restricted' "
+                    f"cannot be queried."
+                )
+                logger.warning("Blocked restricted-column query: %s", refs)
+                # NOT an execution_error: that would send this back around the
+                # sql_generator retry loop, and the model would keep producing
+                # the same column because nothing in its context explains the
+                # refusal. A governance refusal is terminal.
+                return {
+                    "error_message": msg,
+                    "columns": [], "rows": [], "row_count": 0, "exec_ms": 0,
+                }
+
     try:
-        executor   = get_executor(engine)
-        result     = await executor.execute(config=db_config, sql=sql)
+        executor = get_executor(engine)
+        # Span name follows the OTel db.* convention: "<operation> <target>".
+        with _TRACER.start_as_current_span(f"db.query {engine}") as span:
+            safe_set_attributes(span, {
+                "db.system":              engine,
+                "db.name":                db_config.get("database"),
+                "db.sql.table_count":     len(selected_tables) or None,
+                "insightx.datasource_id": state.get("datasource_id"),
+                "insightx.schema_name":   schema_name,
+                # Structure only — never the SQL text or any parameter value.
+                # Generated SQL stays behind the otel_capture_sql flag, and
+                # the collector deletes db.statement as a second defence.
+            })
+            try:
+                result = await executor.execute(config=db_config, sql=sql)
+            except Exception as exc:
+                record_exception(span, exc)
+                raise
+            safe_set_attributes(span, {
+                "insightx.row_count": result.row_count,
+                "insightx.exec_ms":   result.exec_ms,
+            })
+
+        # Redact PII values, and catch anything a `SELECT *` expanded that the
+        # AST check above could not see. Done HERE so masked values flow into
+        # the narrative, the visualization and any PDF export automatically.
+        rows = result.rows
+        if governance is not None:
+            rows, _masked = mask_rows(result.columns, rows, governance)
+
         return {
             "generated_sql":    sql,
             "columns":          result.columns,
-            "rows":             result.rows,
+            "rows":             rows,
             "row_count":        result.row_count,
             "exec_ms":          result.exec_ms,
             "execution_error":  "",   # clear any stale error from a prior retry

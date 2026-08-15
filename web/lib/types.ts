@@ -145,21 +145,9 @@ export interface DashStat {
   icon: string;
 }
 
-export interface ApiKey {
-  name: string;
-  prefix: string;
-  tail: string;
-  created: string;
-  last: string;
-  scope: string;
-  status: 'active' | 'revoked';
-}
-
-export interface ApiEndpoint {
-  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
-  path: string;
-  desc: string;
-}
+// ApiKey / ApiEndpoint (mock shapes) were removed when the M7 + M11 merge
+// consolidated both features' mock cleanups. The live shapes are in
+// lib/types/interface/features/apiKey.interface.ts.
 
 export interface ModelOption {
   id: string;
@@ -169,11 +157,7 @@ export interface ModelOption {
   hosted: 'On-prem' | 'Cloud';
 }
 
-export interface AppNotification {
-  icon: string;
-  tint: 'blue' | 'amber' | 'green' | 'slate';
-  title: string;
-  body: string;
-  time: string;
-  unread: boolean;
-}
+// AppNotification (mock shape) was removed when M7 landed. The real one —
+// with id, ISO created_at, type, payload and is_read — lives in
+// lib/types/interface/features/notification.interface.ts alongside the other
+// live backend interfaces.

@@ -42,7 +42,13 @@ from app.modules.datasources.service import get_datasource_runtime_config
 from app.modules.nl_query import context_builder
 from app.modules.nl_query.agent.graph import get_graph
 from app.modules.nl_query.executor import execute_sql
-from app.modules.nl_query.sql_validator import find_unauthorized_tables, qualify_oracle_tables, validate_sql
+from app.modules.nl_query.column_governance import load_governance, mask_rows
+from app.modules.nl_query.sql_validator import (
+    find_restricted_columns,
+    find_unauthorized_tables,
+    qualify_oracle_tables,
+    validate_sql,
+)
 from app.modules.nl_query.visualization_builder import build_visualization
 
 logger = logging.getLogger(__name__)
@@ -125,6 +131,10 @@ def _initial_state(
         "glossary_context": glossary_context,
         "generated_sql":    "",
         "sql_explanation":  "",
+        # Filled in by sql_generator_node; stays "" for a conversational turn
+        # that never generates SQL. Seeded here so every key in the TypedDict
+        # is present from the start, matching the rest of this dict.
+        "sql_model":        "",
         "retry_count":      0,
         "safety_passed":    False,
         "safety_reason":    "",
@@ -396,11 +406,41 @@ async def execute_confirmed_sql(
             f"Contact your administrator to request access."
         )
 
+    # ── Governance (US 111857) — layers 2 and 3 ──────────────────────────
+    # This endpoint takes SQL the user typed or EDITED BY HAND, so it never
+    # passed through a prompt and the context filtering that keeps restricted
+    # columns away from the model does not apply to it. Without the check
+    # below, /execute was a complete bypass of the classification.
+    governance = await load_governance(
+        datasource_id=datasource_id, schema_name=schema_name,
+        tenant_id=tenant_id, db=db,
+    )
+    if governance.restricted:
+        restricted_refs = find_restricted_columns(
+            validation.sql,
+            governance.is_restricted_column,
+            engine=config.get("engine", "postgresql"),
+        )
+        if restricted_refs:
+            raise PermissionError(
+                f"This query references restricted column(s): "
+                f"{', '.join(restricted_refs)}. Columns classified "
+                f"'restricted' cannot be queried."
+            )
+
     exec_sql = validation.sql
     if config.get("engine") == "oracle" and schema_name:
         exec_sql = qualify_oracle_tables(exec_sql, schema_name, [])
 
     exec_result = await execute_sql(config=config, sql=exec_sql)
+
+    # Layer 3 — redact PII values, and catch anything `SELECT *` expanded that
+    # the AST check could not see. Applied HERE, before the narrative and the
+    # visualization are built from exec_result, so masked values propagate
+    # into charts and exported PDFs without each of those remembering to.
+    exec_result["rows"], _masked = mask_rows(
+        exec_result.get("columns") or [], exec_result.get("rows") or [], governance,
+    )
 
     # Loaded once up front (rather than only in the history-update block
     # below) so its `question` can inform both the narrative and the

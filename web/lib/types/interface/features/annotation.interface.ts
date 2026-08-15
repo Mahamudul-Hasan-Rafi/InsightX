@@ -27,6 +27,16 @@ export interface ColumnAnnotationItem {
   pii_flag: boolean;
   /** Data-classification level, or null if not yet classified. */
   sensitivity_tag: SensitivityTag | null;
+  // Schema deviation tracking (US 116892) — response-only; the backend
+  // silently ignores these if sent in a PUT payload.
+  /** Last known live column type string, captured by the deviation detector. */
+  data_type?: string | null;
+  /** When a scan last confirmed this column's live type. */
+  last_verified_at?: string | null;
+  /** True after reconciliation created/revived/retyped this column. */
+  needs_review?: boolean;
+  /** True if this column no longer exists on the live table (soft-deleted). */
+  is_stale?: boolean;
 }
 
 export interface TableAnnotationPutPayload {
@@ -40,6 +50,9 @@ export interface TableAnnotationResult {
   table_name: string;
   description: string | null;
   column_annotations: ColumnAnnotationItem[];
+  // Schema deviation tracking (US 116892).
+  needs_review: boolean;
+  is_stale: boolean;
 }
 
 export type RelationshipType = 'many-to-one' | 'one-to-one' | 'many-to-many';
@@ -76,4 +89,63 @@ export interface RelationshipListResult {
 /** Component-local merged row — not a backend type */
 export interface ColumnRow extends ColumnMeta {
   annotation: string;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Data Deviation Detection (US 116892)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type DeviationType = 'new_table' | 'dropped_table' | 'new_column' | 'dropped_column' | 'type_changed';
+
+export interface DeviationItem {
+  deviation_type: DeviationType;
+  table_name: string;
+  column_name: string | null;
+  old_type: string | null;
+  new_type: string | null;
+}
+
+export interface DeviationReport {
+  datasource_id: string;
+  schema_name: string;
+  new_tables: DeviationItem[];
+  dropped_tables: DeviationItem[];
+  new_columns: DeviationItem[];
+  dropped_columns: DeviationItem[];
+  type_changed: DeviationItem[];
+  total_count: number;
+}
+
+/** Per-table drift flags for the Data Source page's table grid. */
+export interface DriftSummaryTable {
+  table_name: string;
+  needs_review: boolean;
+  is_stale: boolean;
+  stale_column_count: number;
+  needs_review_column_count: number;
+  /** Distinct from needs_review — a stub table with no description yet,
+   *  not a confirmed schema change requiring re-verification. */
+  is_undocumented: boolean;
+}
+
+export interface DriftSummaryResult {
+  datasource_id: string;
+  schema_name: string;
+  tables: DriftSummaryTable[];
+  /** Tables with anything pending — drives the page-level drift banner. */
+  drift_table_count: number;
+}
+
+export interface ReconcileResult {
+  datasource_id: string;
+  schema_name: string;
+  /** The exact deviations just re-detected and applied — not necessarily
+   * whatever was last previewed via detect-deviations. */
+  applied: DeviationReport;
+  new_tables_created: number;
+  dropped_tables_marked_stale: number;
+  new_columns_applied: number;
+  dropped_columns_marked_stale: number;
+  type_changes_applied: number;
+  total_applied: number;
 }

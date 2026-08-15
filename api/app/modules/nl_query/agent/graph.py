@@ -63,6 +63,7 @@ Call get_graph() to retrieve the compiled instance.
 from __future__ import annotations
 
 import logging
+import time
 
 from langgraph.graph import END, START, StateGraph
 
@@ -87,10 +88,124 @@ from app.modules.nl_query.agent.nodes.syntax_validator import syntax_validator_n
 from app.modules.nl_query.agent.nodes.table_selector import table_selector_node
 from app.modules.nl_query.agent.nodes.visualization_node import visualization_node
 from app.modules.nl_query.agent.state import NLQueryState
+from app.core.observability import (
+    get_meter,
+    get_tracer,
+    record_exception,
+    safe_set_attributes,
+)
 
 logger = logging.getLogger(__name__)
 
 _COMPILED_GRAPH = None
+
+_TRACER = get_tracer("insightx.nl_query.graph")
+
+# Per-stage duration as a METRIC, not just a span.
+#
+# The span alone gives the stage-by-stage waterfall in Tempo, but that requires
+# a trace backend. Recording the same duration as a histogram means the
+# stage-by-stage breakdown the story asks for also works in a metrics-only
+# deployment (Prometheus, no Tempo) — and gives aggregate p95-per-stage across
+# all runs, which a trace waterfall can't show you.
+_NODE_LATENCY_MS = get_meter("insightx.nl_query").create_histogram(
+    name="insightx.nl_query.node.duration",
+    unit="ms",
+    description="NL-to-SQL pipeline stage wall-clock duration, by graph node",
+)
+
+
+def _traced(name: str, fn):
+    """
+    Wrap one graph node in an OpenTelemetry span (Story 116917 — "each stage
+    of the NL-to-SQL pipeline is a separately visible span with duration").
+
+    Every one of the 12 node functions has the identical signature
+    `async def f(state, config) -> dict`, which is what lets a single wrapper
+    cover all of them without touching a single node file.
+
+    No enabled/disabled branch here: when instrumentation is off, get_tracer()
+    hands back a no-op tracer and start_as_current_span() is a do-nothing
+    context manager (see app/core/observability.py).
+
+    Attributes are STRUCTURE only — ids, the intent label, retry count. Never
+    the question text, the SQL, or any result values.
+    """
+    async def _wrapped(state, config):
+        started = time.perf_counter()
+        failed = False
+        with _TRACER.start_as_current_span(f"nl_query.{name}") as span:
+            safe_set_attributes(span, {
+                "insightx.node":          name,
+                "insightx.tenant_id":     state.get("tenant_id"),
+                "insightx.datasource_id": state.get("datasource_id"),
+                "insightx.schema_name":   state.get("schema_name"),
+                "insightx.intent":        state.get("intent"),
+                # sql_generator is a retry target from BOTH syntax_validator
+                # and sql_executor, so it can emit several sibling spans in
+                # one turn — this is how you tell them apart.
+                "insightx.retry_count":   state.get("retry_count"),
+                # ── Correlation ids ──────────────────────────────────────
+                # Both existed in state all along and neither was recorded,
+                # which made end-to-end traceability impossible in practice:
+                # conversation_id lived ONLY on the chat.send_message root
+                # span, and user_id appeared nowhere at all. Without these you
+                # can see that some stage was slow but not whose question it
+                # belonged to, and answering "what happened to this user's
+                # query" meant reading the waterfall by timestamp.
+                #
+                # SPAN attributes only — deliberately NOT added to
+                # _NODE_LATENCY_MS below. A per-conversation or per-user label
+                # on a Prometheus histogram is unbounded cardinality; the
+                # place to slice by identity is Tempo.
+                "insightx.conversation_id": state.get("conversation_id"),
+                "insightx.user_id":         state.get("user_id"),
+            })
+            try:
+                result = await fn(state, config)
+                # ── Returned failures count too ──────────────────────────────
+                # These nodes almost NEVER raise: the pipeline's whole design is
+                # that a node returns {"error_message": ...} and the graph's
+                # conditional edges route on it (see route_safety/route_syntax/
+                # route_execution). Marking `failed` only in the `except` branch
+                # therefore meant insightx.failed was False for every real
+                # failure — a governance rejection, a DML block, an exhausted
+                # retry budget all recorded as successes, and the
+                # `insightx_failed="true"` series never existed at all.
+                #
+                # `error_message` specifically, NOT syntax_error/execution_error:
+                # those two are set on RETRY paths where the pipeline recovers on
+                # the next attempt, and counting a successful self-correction as
+                # a failure would make the panel alarming rather than useful.
+                # error_message is the terminal signal — it is what the routers
+                # treat as "this turn is over".
+                if isinstance(result, dict) and result.get("error_message"):
+                    failed = True
+                    span.set_attribute("insightx.error_kind", "returned")
+            except Exception as exc:
+                failed = True
+                span.set_attribute("insightx.error_kind", "raised")
+                record_exception(span, exc)
+                raise
+            finally:
+                # perf_counter, not the span's timestamps: this must also work
+                # in metrics-only mode and is independent of sampling.
+                _NODE_LATENCY_MS.record(
+                    (time.perf_counter() - started) * 1000.0,
+                    {"insightx.node": name, "insightx.failed": failed},
+                )
+            if isinstance(result, dict):
+                safe_set_attributes(span, {
+                    "insightx.row_count": result.get("row_count"),
+                    "insightx.exec_ms":   result.get("exec_ms"),
+                    "insightx.error":     result.get("error"),
+                })
+            return result
+
+    # Keep the original name for anything that introspects the node function
+    # (LangGraph logs, tracebacks) rather than showing every node as "_wrapped".
+    _wrapped.__name__ = getattr(fn, "__name__", name)
+    return _wrapped
 
 
 def _build_graph():
@@ -98,18 +213,21 @@ def _build_graph():
     builder = StateGraph(NLQueryState)
 
     # ── Register nodes ────────────────────────────────────────────────────────
-    builder.add_node("intent_classifier", intent_classifier_node)
-    builder.add_node("export_detector",   export_detector_node)
-    builder.add_node("context_loader",    context_loader_node)
-    builder.add_node("table_selector",    table_selector_node)
-    builder.add_node("sql_generator",     sql_generator_node)
-    builder.add_node("safety_validator",  safety_validator_node)
-    builder.add_node("syntax_validator",  syntax_validator_node)
-    builder.add_node("sql_executor",      sql_executor_node)
-    builder.add_node("visualization",     visualization_node)
-    builder.add_node("result_analyzer",   result_analyzer_node)
-    builder.add_node("chat_node",         chat_node)
-    builder.add_node("export_tool",       export_tool_node)
+    # Node NAMES are load-bearing beyond the graph: chat/service.py dispatches
+    # its socket events on these exact strings. Span names reuse them so a
+    # Grafana trace lines up with what the client saw.
+    builder.add_node("intent_classifier", _traced("intent_classifier", intent_classifier_node))
+    builder.add_node("export_detector",   _traced("export_detector",   export_detector_node))
+    builder.add_node("context_loader",    _traced("context_loader",    context_loader_node))
+    builder.add_node("table_selector",    _traced("table_selector",    table_selector_node))
+    builder.add_node("sql_generator",     _traced("sql_generator",     sql_generator_node))
+    builder.add_node("safety_validator",  _traced("safety_validator",  safety_validator_node))
+    builder.add_node("syntax_validator",  _traced("syntax_validator",  syntax_validator_node))
+    builder.add_node("sql_executor",      _traced("sql_executor",      sql_executor_node))
+    builder.add_node("visualization",     _traced("visualization",     visualization_node))
+    builder.add_node("result_analyzer",   _traced("result_analyzer",   result_analyzer_node))
+    builder.add_node("chat_node",         _traced("chat_node",         chat_node))
+    builder.add_node("export_tool",       _traced("export_tool",       export_tool_node))
 
     # ── Entry point ───────────────────────────────────────────────────────────
     builder.add_edge(START, "intent_classifier")

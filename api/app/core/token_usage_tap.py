@@ -52,7 +52,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
+
+# Rough bytes-per-token ratio used ONLY for the embedding estimate below,
+# where the provider's real count is unreachable (see EmbeddingUsageTap).
+# ~4 characters per token is the standard English approximation; it is not
+# tuned per tokenizer because nothing downstream bills on it.
+_ESTIMATED_CHARS_PER_TOKEN = 4
 from uuid import UUID
 
 from langchain_core.callbacks import AsyncCallbackHandler
@@ -134,10 +140,28 @@ class TokenUsageTap(AsyncCallbackHandler):
         **kwargs: Any,
     ) -> None:
         try:
-            prompt_t, completion_t, total_t = _extract_usage(response)
+            usage = _extract_usage(response)
         except Exception:  # pragma: no cover
             logger.warning("TokenUsageTap: failed to extract usage from LLMResult", exc_info=True)
             return
+
+        # A cloud call that reports no tokens at all is worth surfacing: it
+        # means this row will contribute nothing to the cost total, so the
+        # dashboard will silently under-report. (The usual cause was
+        # stream_usage being off for a custom base_url — fixed in
+        # llm_factory — but a new provider could reintroduce it.)
+        if (
+            self._provider_name == "openrouter"
+            and usage.prompt_tokens is None
+            and usage.completion_tokens is None
+            and usage.reported_cost_usd is None
+        ):
+            logger.warning(
+                "TokenUsageTap: cloud call to %s (%s) returned NO usage data — "
+                "this call will be recorded at $0 and the cost total will "
+                "under-report.",
+                self._model_name, self._use_case,
+            )
 
         # If we didn't manage to pull ANY token count out of the response,
         # still record the row: the call did happen, and the daily bar
@@ -153,9 +177,11 @@ class TokenUsageTap(AsyncCallbackHandler):
             provider_name = self._provider_name,
             use_case      = self._use_case,
             model_name    = self._model_name,
-            prompt_tokens     = prompt_t,
-            completion_tokens = completion_t,
-            total_tokens      = total_t,
+            prompt_tokens     = usage.prompt_tokens,
+            completion_tokens = usage.completion_tokens,
+            total_tokens      = usage.total_tokens,
+            cached_tokens     = usage.cached_tokens,
+            reported_cost_usd = usage.reported_cost_usd,
         ))
 
 
@@ -194,45 +220,90 @@ class EmbeddingUsageTap(Embeddings):
         self._tenant_id   = tenant_id
         self._model_name  = model_name
 
-    def _record(self) -> None:
+    def _record(self, texts: list[str]) -> None:
+        """
+        Log one embed call, with an ESTIMATED input-token count.
+
+        Why estimated: Ollama's /api/embed response does carry
+        `prompt_eval_count`, but langchain-ollama throws it away —
+        OllamaEmbeddings.aembed_documents returns `response["embeddings"]`
+        and nothing else, so the real number is genuinely unreachable
+        without bypassing the client we deliberately route everything
+        through (the M9 llm_factory seam). Rather than log embeddings as
+        zero tokens forever — which made the dashboard's TOKENS tile blind
+        to a real and sometimes large workload, e.g. a full-schema reindex —
+        approximate from input size and mark the row `is_estimated`.
+
+        This never affects COST: embeddings are local-only by design
+        (get_embeddings never returns a cloud embedder) and priced at $0.
+        It only stops the token count from silently omitting them.
+        """
         from app.modules.model_config.token_usage_service import record_usage_safe
+
+        estimated = sum(len(t) for t in texts) // _ESTIMATED_CHARS_PER_TOKEN or None
 
         _fire_and_forget(record_usage_safe(
             tenant_id     = self._tenant_id,
             provider_name = "ollama",
             use_case      = "embed",
             model_name    = self._model_name,
-            prompt_tokens     = None,
-            completion_tokens = None,
-            total_tokens      = None,
+            prompt_tokens     = estimated,
+            completion_tokens = None,   # embeddings generate no output tokens
+            total_tokens      = estimated,
+            is_estimated      = True,
         ))
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         result = self._inner.embed_documents(texts)
-        self._record()
+        self._record(texts)
         return result
 
     def embed_query(self, text: str) -> list[float]:
         result = self._inner.embed_query(text)
-        self._record()
+        self._record([text])
         return result
 
     async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
         result = await self._inner.aembed_documents(texts)
-        self._record()
+        self._record(texts)
         return result
 
     async def aembed_query(self, text: str) -> list[float]:
         result = await self._inner.aembed_query(text)
-        self._record()
+        self._record([text])
         return result
 
 
-def _extract_usage(
-    response: LLMResult,
-) -> tuple[Optional[int], Optional[int], Optional[int]]:
+class ExtractedUsage(NamedTuple):
     """
-    Returns (prompt_tokens, completion_tokens, total_tokens).
+    What one LLM response told us about what it consumed.
+
+    `cached_tokens` and `reported_cost_usd` are the two additions that make
+    the dashboard agree with OpenRouter's own billing:
+
+      - cached_tokens: a prompt-cache HIT is billed far below the normal
+        prompt rate (and OpenRouter reports a cache hit rate in the tens of
+        percent for this workload). Pricing every input token at the full
+        rate systematically OVER-estimates.
+      - reported_cost_usd: OpenRouter's own figure for this exact call.
+        Always preferred over our estimate when present, because estimation
+        cannot see per-request fees, BYOK fees, or the price of whichever
+        upstream provider actually served the request.
+    """
+    prompt_tokens:     Optional[int]
+    completion_tokens: Optional[int]
+    total_tokens:      Optional[int]
+    cached_tokens:     Optional[int]
+    reported_cost_usd: Optional[float]
+
+
+_EMPTY_USAGE = ExtractedUsage(None, None, None, None, None)
+
+
+def _extract_usage(response: LLMResult) -> ExtractedUsage:
+    """
+    Pull token counts, cached-token count and any provider-reported cost out
+    of an LLMResult.
 
     Tries three shapes in order — most standard to most legacy:
 
@@ -246,19 +317,57 @@ def _extract_usage(
     prompt = 0
     completion = 0
     total = 0
+    cached = 0
+    cost = 0.0
     found = False
+    found_cost = False
 
     for gen_list in response.generations:
         for gen in gen_list:
             message = getattr(gen, "message", None)
             usage_md: Optional[dict[str, Any]] = None
+            resp_md: dict[str, Any] = {}
 
-            # 1. Standardised usage_metadata
             if message is not None:
                 candidate = getattr(message, "usage_metadata", None)
                 if isinstance(candidate, dict):
                     usage_md = candidate
+                raw_resp_md = getattr(message, "response_metadata", None)
+                if isinstance(raw_resp_md, dict):
+                    resp_md = raw_resp_md
 
+            # Cost and cache details ride along in the provider's raw usage
+            # block, NOT in LangChain's normalised usage_metadata — so read
+            # them from response_metadata regardless of which token shape
+            # below ends up matching.
+            raw_usage = resp_md.get("token_usage")
+            if isinstance(raw_usage, dict):
+                c = _coerce_float(raw_usage.get("cost"))
+                if c is not None:
+                    found_cost = True
+                    cost += c
+
+            # Cached-token count, which the SAME generation may report
+            # through BOTH channels: the provider's raw
+            # `prompt_tokens_details.cached_tokens` and LangChain's
+            # normalised `input_token_details.cache_read`. They are the same
+            # underlying number, so take the MAX of the two — summing them
+            # double-counts, which would bill twice as many tokens at the
+            # cheap cache rate and UNDER-estimate the cost.
+            gen_cached = 0
+            if isinstance(raw_usage, dict):
+                details = raw_usage.get("prompt_tokens_details")
+                if isinstance(details, dict):
+                    gen_cached = max(gen_cached, _coerce_int(details.get("cached_tokens")))
+            if usage_md:
+                input_details = usage_md.get("input_token_details")
+                if isinstance(input_details, dict):
+                    gen_cached = max(gen_cached, _coerce_int(input_details.get("cache_read")))
+            # Summed ACROSS generations (each is a separate completion), but
+            # max WITHIN one — hence the per-generation accumulator above.
+            cached += gen_cached
+
+            # 1. Standardised usage_metadata
             if usage_md:
                 found = True
                 prompt     += _coerce_int(usage_md.get("input_tokens"))
@@ -268,8 +377,7 @@ def _extract_usage(
 
             # 2. Legacy per-provider response_metadata
             if message is not None:
-                resp_md = getattr(message, "response_metadata", None) or {}
-                token_usage = resp_md.get("token_usage") if isinstance(resp_md, dict) else None
+                token_usage = raw_usage if isinstance(raw_usage, dict) else None
                 if isinstance(token_usage, dict):
                     found = True
                     prompt     += _coerce_int(token_usage.get("prompt_tokens"))
@@ -278,13 +386,13 @@ def _extract_usage(
                     continue
 
                 # Ollama alternate keys (in some LC versions)
-                p = resp_md.get("prompt_eval_count") if isinstance(resp_md, dict) else None
-                c = resp_md.get("eval_count")        if isinstance(resp_md, dict) else None
-                if p is not None or c is not None:
+                p = resp_md.get("prompt_eval_count")
+                c_ = resp_md.get("eval_count")
+                if p is not None or c_ is not None:
                     found = True
                     prompt     += _coerce_int(p)
-                    completion += _coerce_int(c)
-                    total      += _coerce_int(p) + _coerce_int(c)
+                    completion += _coerce_int(c_)
+                    total      += _coerce_int(p) + _coerce_int(c_)
                     continue
 
     # 3. LLMResult.llm_output.token_usage — the very old fallback path.
@@ -296,15 +404,38 @@ def _extract_usage(
             prompt     = _coerce_int(token_usage.get("prompt_tokens"))
             completion = _coerce_int(token_usage.get("completion_tokens"))
             total      = _coerce_int(token_usage.get("total_tokens"))
+            c = _coerce_float(token_usage.get("cost"))
+            if c is not None:
+                found_cost = True
+                cost += c
 
-    if not found:
-        return (None, None, None)
+    if not found and not found_cost:
+        return _EMPTY_USAGE
 
     # If a provider gave us prompt+completion but no total, derive it.
     if total == 0 and (prompt or completion):
         total = prompt + completion
 
-    return (prompt or None, completion or None, total or None)
+    return ExtractedUsage(
+        prompt_tokens     = prompt or None,
+        completion_tokens = completion or None,
+        total_tokens      = total or None,
+        cached_tokens     = cached or None,
+        # 0.0 is a MEANINGFUL reported cost (a free model), so it must not be
+        # collapsed to None the way the token counts are — that would fall
+        # back to estimating a model we were explicitly told was free.
+        reported_cost_usd = cost if found_cost else None,
+    )
+
+
+def _coerce_float(value: Any) -> Optional[float]:
+    """None / unparseable → None. Distinguishes 'absent' from a real 0.0."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _coerce_int(value: Any) -> int:

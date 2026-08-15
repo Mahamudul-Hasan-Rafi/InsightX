@@ -1,0 +1,147 @@
+{
+  "uid": "insightx-nlsql",
+  "title": "InsightX — NL-to-SQL Pipeline",
+  "description": "Stage-by-stage duration breakdown of the LangGraph pipeline. Story 116917 AC: 'NL-to-SQL pipeline stage-by-stage duration breakdown'. Spans come from the _traced() wrapper in api/app/modules/nl_query/agent/graph.py, one per graph node, named nl_query.<node>. The root span is chat.send_message, started in chat/socket_handlers.py — Socket.IO traffic never reaches FastAPI, so without that root these would all be orphans.",
+  "tags": [
+    "insightx",
+    "nl-to-sql",
+    "traces"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-3h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "text",
+      "title": "How to read this",
+      "gridPos": {
+        "h": 4,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "Pipeline order: **intent_classifier → export_detector → (export_tool | context_loader+chat_node | table_selector) → sql_generator → safety_validator → syntax_validator → sql_executor → visualization → result_analyzer**.\n\nTwo bounded retry cycles exist — `syntax_validator ↔ sql_generator` (max 3) and `sql_executor ↔ sql_generator` (max 2) — so **sql_generator can emit several sibling spans in one turn**. Its span carries `insightx.retry_count`; a rising count there is the signal that generation is fighting the schema, not that the model is slow.\n\nTarget-database execution time is on `sql_executor` as `insightx.exec_ms`. Those queries run through raw asyncpg/oracledb/pyodbc pools that SQLAlchemy instrumentation cannot see, so this attribute is the only measure of them."
+      }
+    },
+    {
+      "id": 2,
+      "type": "traces",
+      "title": "Recent pipeline runs (click a trace for the stage waterfall)",
+      "description": "The literal AC: one query traced from socket entry through every stage to result.",
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "gridPos": {
+        "h": 12,
+        "w": 24,
+        "x": 0,
+        "y": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "traceql",
+          "query": "{ name = \"chat.send_message\" }",
+          "limit": 50,
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "traces",
+      "title": "Slowest pipeline runs (> 10s)",
+      "description": "Matches notification_long_running_query_seconds (US 116899) — these are the turns that raise an insight_ready notification, so this panel is where you go when a user asks why one took so long.",
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "traceql",
+          "query": "{ name = \"chat.send_message\" && duration > 10s }",
+          "limit": 25,
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "traces",
+      "title": "Failed / retried stages",
+      "description": "Any node span that recorded an exception, plus generations that needed a retry.",
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "traceql",
+          "query": "{ name =~ \"nl_query.*\" && status = error }",
+          "limit": 25,
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "traces",
+      "title": "SQL execution stage only",
+      "description": "sql_executor spans in isolation — separates 'the database was slow' from 'the model was slow', which the end-to-end duration alone can't tell you.",
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 26
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "traceql",
+          "query": "{ name = \"nl_query.sql_executor\" }",
+          "limit": 50,
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          }
+        }
+      ]
+    }
+  ]
+}

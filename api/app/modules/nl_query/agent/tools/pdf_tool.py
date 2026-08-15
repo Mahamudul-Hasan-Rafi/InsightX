@@ -28,6 +28,7 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import cm
 from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+from app.core.richtext import markdown_to_flowables
 from app.modules.nl_query.chart_renderer import render_chart_png
 
 # A "reference table" beneath the narrative/chart grounds the finding in
@@ -72,8 +73,12 @@ def build_pdf_report(
         Spacer(1, 0.5 * cm),
     ]
 
-    if narrative:
-        story.append(Paragraph(_escape(narrative), _narrative_style))
+    # markdown_to_flowables, not one big _escape'd Paragraph: the narrative
+    # comes from result_analyzer, whose prompt permits **bold** (see
+    # app/core/richtext.py). This also fixes multi-paragraph narratives, which
+    # previously collapsed into a single run-on block because nothing here
+    # ever split on blank lines.
+    story.extend(markdown_to_flowables(narrative, _narrative_style))
 
     chart_png = render_chart_png(visualization) if visualization else None
     if chart_png:

@@ -1,0 +1,193 @@
+{
+  "uid": "insightx-audit",
+  "title": "InsightX \u2014 Security & Audit",
+  "tags": [
+    "insightx",
+    "security",
+    "m7",
+    "postgres"
+  ],
+  "description": "activity_log and notifications. Needs the `postgres` datasource.",
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5m",
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "### Who did what, and what tripped an alert\n`activity_log` is one table read through two lenses: **user actions** (queries, reports, data sources, keys) and **access** (sign-in / sign-out / failed). The split is read-side only \u2014 one write path, one CHECK constraint.\n\n**Off-hours alerts depend on `SUSPICIOUS_BUSINESS_TIMEZONE`.** Containers run UTC, so on a UTC+6 deployment leaving it unset shifts the whole window six hours \u2014 alerting through the local working morning and staying silent at night. If the off-hours panel looks inverted, check that first."
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Activity by action",
+      "datasource": {
+        "type": "postgres",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "postgres"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT date_trunc('hour', created_at) AS time, action AS metric, COUNT(*) AS value FROM activity_log WHERE $__timeFilter(created_at) GROUP BY 1, 2 ORDER BY 1"
+        }
+      ],
+      "description": null,
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Security alerts raised, by rule",
+      "datasource": {
+        "type": "postgres",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "postgres"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT date_trunc('hour', created_at) AS time, COALESCE(payload->>'rule', 'unknown') AS metric, COUNT(*) AS value FROM notifications WHERE type = 'security_alert' AND $__timeFilter(created_at) GROUP BY 1, 2 ORDER BY 1"
+        }
+      ],
+      "description": "failed_login_burst / export_burst / off_hours_access. A steady drip of off_hours is the timezone misconfiguration, not an attack.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "type": "table",
+      "title": "Failed sign-ins by IP",
+      "datasource": {
+        "type": "postgres",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT ip_address AS \"IP\", COUNT(*) AS \"Attempts\", MAX(created_at) AS \"Most recent\" FROM activity_log WHERE action = 'login_failed' AND $__timeFilter(created_at) GROUP BY 1 ORDER BY 2 DESC LIMIT 25"
+        }
+      ],
+      "description": "NOTE: Keycloak hosts the login form, so a wrong PASSWORD never reaches this backend. These are OAuth-protocol failures \u2014 CSRF/PKCE/token-exchange \u2014 i.e. replayed or forged callbacks.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "type": "table",
+      "title": "Export volume by user (exfiltration signal)",
+      "datasource": {
+        "type": "postgres",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(user_name, user_id) AS \"User\", COUNT(*) AS \"Exports\", MAX(created_at) AS \"Most recent\" FROM activity_log WHERE action = 'export_downloaded' AND $__timeFilter(created_at) GROUP BY 1 ORDER BY 2 DESC LIMIT 25"
+        }
+      ],
+      "description": null,
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "type": "table",
+      "title": "Data-source changes (who repointed what)",
+      "datasource": {
+        "type": "postgres",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT created_at AS \"When\", COALESCE(user_name, user_id) AS \"User\", action AS \"Action\", details->>'name' AS \"Data source\", details->>'host' AS \"Host\", details->>'verdict' AS \"Verdict\", details->>'matched_tables' AS \"Kept\", ip_address AS \"IP\" FROM activity_log WHERE action LIKE 'datasource_%' AND $__timeFilter(created_at) ORDER BY created_at DESC LIMIT 50"
+        }
+      ],
+      "description": "Repointing a data source silently changes what every query reads \u2014 the highest-consequence admin action in the product.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    }
+  ],
+  "templating": {
+    "list": []
+  }
+}

@@ -1,0 +1,265 @@
+{
+  "uid": "insightx-cost",
+  "title": "InsightX \u2014 Token & Cost Economics",
+  "tags": [
+    "insightx",
+    "llm",
+    "cost",
+    "postgres"
+  ],
+  "description": "Reads token_usage_log directly. Needs the `postgres` datasource.",
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5m",
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "### What the cloud models actually cost\nRead straight from `token_usage_log`, not Prometheus \u2014 cost is naturally per-model and per-tenant, which would be unbounded cardinality as metric labels but is just a column here.\n\n**`is_estimated` is the panel to check when a number looks wrong.** `false` means the figure is OpenRouter's own reported `usage.cost` for that call; `true` means this app computed it from the catalog price. Estimation cannot see per-request fees, BYOK fees, or which upstream provider actually served the request \u2014 so a persistent gap against OpenRouter's dashboard should be *attributable* here rather than guessed at.\n\nLocal Ollama calls are recorded with cost 0 by design."
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Cloud spend (selected range)",
+      "datasource": {
+        "type": "postgres",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 0,
+        "y": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(SUM(estimated_cost_usd), 0) AS \"USD\" FROM token_usage_log WHERE provider_name = 'openrouter' AND $__timeFilter(created_at)"
+        }
+      ],
+      "description": null,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Share priced from provider-reported cost",
+      "datasource": {
+        "type": "postgres",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 6,
+        "y": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(100.0 * COUNT(*) FILTER (WHERE is_estimated = false) / NULLIF(COUNT(*), 0), 0) AS \"% authoritative\" FROM token_usage_log WHERE provider_name = 'openrouter' AND $__timeFilter(created_at)"
+        }
+      ],
+      "description": "Low here means most rows are guesses \u2014 expect drift from OpenRouter's billing.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Prompt-cache hit rate",
+      "datasource": {
+        "type": "postgres",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 12,
+        "y": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(100.0 * SUM(cached_tokens) / NULLIF(SUM(prompt_tokens), 0), 0) AS \"cache hit %\" FROM token_usage_log WHERE provider_name = 'openrouter' AND $__timeFilter(created_at)"
+        }
+      ],
+      "description": "Cached input is billed far below fresh input. Higher is cheaper.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Calls with NO usage data (should be 0)",
+      "datasource": {
+        "type": "postgres",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 18,
+        "y": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COUNT(*) AS \"blind calls\" FROM token_usage_log WHERE provider_name = 'openrouter' AND prompt_tokens IS NULL AND $__timeFilter(created_at)"
+        }
+      ],
+      "description": "Non-zero means a cloud call recorded no tokens and $0 \u2014 the stream_usage regression. Cost is silently under-reported.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Daily spend by model",
+      "datasource": {
+        "type": "postgres",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "postgres"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT date_trunc('day', created_at) AS time, model_name AS metric, SUM(estimated_cost_usd) AS value FROM token_usage_log WHERE provider_name = 'openrouter' AND $__timeFilter(created_at) GROUP BY 1, 2 ORDER BY 1"
+        }
+      ],
+      "description": null,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "piechart",
+      "title": "Spend by purpose",
+      "datasource": {
+        "type": "postgres",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT use_case AS metric, SUM(estimated_cost_usd) AS value FROM token_usage_log WHERE provider_name = 'openrouter' AND $__timeFilter(created_at) GROUP BY 1 ORDER BY 2 DESC"
+        }
+      ],
+      "description": "sql / narrative / annotation / embed. Embeddings are local and free.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "table",
+      "title": "Cost per model \u2014 tokens, calls, and how it was priced",
+      "datasource": {
+        "type": "postgres",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 21
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT model_name AS \"Model\", provider_name AS \"Provider\", COUNT(*) AS \"Calls\", SUM(total_tokens) AS \"Tokens\", SUM(cached_tokens) AS \"Cached\", ROUND(SUM(estimated_cost_usd), 4) AS \"USD\", COUNT(*) FILTER (WHERE is_estimated) AS \"Estimated rows\" FROM token_usage_log WHERE $__timeFilter(created_at) GROUP BY 1, 2 ORDER BY 6 DESC NULLS LAST"
+        }
+      ],
+      "description": null,
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    }
+  ],
+  "templating": {
+    "list": []
+  }
+}

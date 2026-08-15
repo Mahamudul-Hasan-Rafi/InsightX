@@ -1,0 +1,211 @@
+{
+  "uid": "insightx-retry",
+  "title": "InsightX \u2014 Retry & Self-Correction",
+  "tags": [
+    "insightx",
+    "nl-to-sql",
+    "agent"
+  ],
+  "description": "How often the agent re-generates SQL after a validator or the database rejects it, and what that costs.",
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "h": 5,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "### Is the agent correcting itself, and is it working?\nThe pipeline has two bounded retry loops: `syntax_validator \u2192 sql_generator` (max 3, sqlglot-caught) and `sql_executor \u2192 sql_generator` (max 2, real database errors).\n\n**Amplification** is `sql_generator` calls \u00f7 `intent_classifier` calls. 1.0 means every question generates SQL exactly once. Sustained >1.5 means the model is usually wrong first time \u2014 look at the schema annotations before blaming the model."
+      }
+    },
+    {
+      "type": "stat",
+      "title": "SQL-generation amplification",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 0,
+        "y": 5
+      },
+      "description": "1.0 = no retries. Higher = the model needed more attempts.",
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1.3
+              },
+              {
+                "color": "red",
+                "value": 1.8
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(insightx_nl_query_node_duration_milliseconds_count{insightx_node=\"sql_generator\"}[$__rate_interval])) / clamp_min(sum(rate(insightx_nl_query_node_duration_milliseconds_count{insightx_node=\"intent_classifier\"}[$__rate_interval])), 0.0001)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Validator rejections (what sends SQL back for another attempt)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": null,
+      "gridPos": {
+        "h": 6,
+        "w": 16,
+        "x": 8,
+        "y": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(insightx_nl_query_node_duration_milliseconds_count{insightx_node=\"syntax_validator\",insightx_failed=\"true\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "syntax rejected"
+        },
+        {
+          "refId": "A",
+          "expr": "sum(rate(insightx_nl_query_node_duration_milliseconds_count{insightx_node=\"safety_validator\",insightx_failed=\"true\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "safety rejected (write attempt)"
+        },
+        {
+          "refId": "A",
+          "expr": "sum(rate(insightx_nl_query_node_duration_milliseconds_count{insightx_node=\"sql_executor\",insightx_failed=\"true\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "database rejected"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8
+          },
+          "unit": "reqps"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Cost of retrying \u2014 time spent regenerating SQL (p95)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Every retry pays this again \u2014 the user-visible cost of self-correction.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 11
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(insightx_nl_query_node_duration_milliseconds_bucket{insightx_node=\"sql_generator\"}[$__rate_interval])))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "p95"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8
+          },
+          "unit": "ms"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "LLM call rate by purpose (retries show up as sql volume)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": null,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 11
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (insightx_llm_purpose) (rate(insightx_llm_duration_milliseconds_count[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "{{insightx_llm_purpose}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8
+          },
+          "unit": "reqps"
+        },
+        "overrides": []
+      }
+    }
+  ],
+  "templating": {
+    "list": []
+  }
+}

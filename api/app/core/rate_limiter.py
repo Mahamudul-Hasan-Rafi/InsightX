@@ -40,13 +40,49 @@ from fastapi import HTTPException, Request, status
 logger = logging.getLogger(__name__)
 
 
-def rate_limiter(*, max_requests: int, window_seconds: int, name: str) -> Callable:
+def client_ip_key(request: Request) -> str:
+    """
+    Default bucket key: the caller's IP.
+
+    NOTE: X-Forwarded-For is client-settable and only trustworthy behind a
+    proxy that overwrites rather than appends it — see the module docstring's
+    "NOT a security boundary" note. Falling back to request.client.host keeps
+    this correct in the current dev/compose topology where the browser talks
+    to the backend directly.
+    """
+    forwarded_for = request.headers.get("x-forwarded-for")
+    if forwarded_for:
+        return forwarded_for.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def rate_limiter(
+    *,
+    max_requests: int,
+    window_seconds: int,
+    name: str,
+    key_func: Callable[[Request], str] = client_ip_key,
+) -> Callable:
     """
     Returns an async FastAPI dependency enforcing `max_requests` per
-    `window_seconds` per client IP. `name` namespaces the log line emitted
+    `window_seconds` per bucket key. `name` namespaces the log line emitted
     when a caller is throttled, so two differently-configured limiters (e.g.
     on two separate routes) are distinguishable in server logs. Each call to
     this factory gets its own isolated hit-log.
+
+    `key_func` chooses what to count per. It defaults to `client_ip_key`, the
+    original and only behaviour — every existing caller is unaffected.
+
+    M11 (Story 116901) needs a per-API-KEY limit rather than per-IP: many
+    external integrators run behind one NAT or one cloud egress IP, so an
+    IP-keyed limit would have them throttling each other, while a single key
+    could dodge its own quota by calling from several hosts. An API key is also
+    genuinely unspoofable in a way an IP is not, so for that use the module's
+    "NOT a security boundary" caveat is weaker — though the single-process
+    caveat above still applies in full.
+
+    A `key_func` that raises would fail the request, so keep implementations
+    total (return a sentinel string rather than raising on missing input).
 
     Deliberately `async def`, not a plain `def`: FastAPI/Starlette runs a
     synchronous dependency in a threadpool executor, which would let
@@ -58,7 +94,7 @@ def rate_limiter(*, max_requests: int, window_seconds: int, name: str) -> Callab
     app's single-process deployment (see module docstring); it would NOT be
     sufficient across multiple worker processes.
     """
-    # {ip: [timestamp, timestamp, ...]} — one sliding-window hit-log per IP.
+    # {key: [timestamp, timestamp, ...]} — one sliding-window hit-log per bucket.
     hits: dict[str, list[float]] = defaultdict(list)
     # Bounds memory against many distinct (e.g. spoofed/rotating) IPs without
     # a dedicated background task — just an opportunistic sweep piggybacked
@@ -68,17 +104,7 @@ def rate_limiter(*, max_requests: int, window_seconds: int, name: str) -> Callab
 
     async def _check(request: Request) -> None:
         now = time.monotonic()
-        forwarded_for = request.headers.get("x-forwarded-for")
-        key = (
-            forwarded_for.split(",")[0].strip()
-            if forwarded_for
-            else (request.client.host if request.client else "unknown")
-        )
-        # NOTE: X-Forwarded-For is client-settable and only trustworthy
-        # behind a proxy that overwrites rather than appends it — see the
-        # module docstring's "NOT a security boundary" note. Falling back to
-        # request.client.host keeps this correct in the current dev/compose
-        # topology where the browser talks to the backend directly.
+        key = key_func(request)
 
         bucket = hits[key]
         cutoff = now - window_seconds
@@ -86,7 +112,7 @@ def rate_limiter(*, max_requests: int, window_seconds: int, name: str) -> Callab
             bucket.pop(0)
 
         if len(bucket) >= max_requests:
-            logger.info("Rate limit exceeded: name=%s ip=%s", name, key)
+            logger.info("Rate limit exceeded: name=%s key=%s", name, key)
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail="Too many requests. Please try again shortly.",

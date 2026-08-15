@@ -27,6 +27,7 @@ import useSWR from "swr";
 import useSWRMutation from "swr/mutation";
 
 import Icon from "@/app/component/common/Icon";
+import Spinner from "@/app/component/common/Spinner";
 import {
   deleteInsightShare,
   getInsightShares,
@@ -344,7 +345,10 @@ export default function ShareModal({ insightId, insightTitle, onClose }: ShareMo
               <div style={{ marginTop: 24 }}>
                 <label style={labelStyle}>Existing links</label>
                 {isLoading ? (
-                  <span className="pill pill-blue">Loading…</span>
+                  <span className="pill pill-blue">
+                    <Spinner size={11} style={{ margin: 0 }} />
+                    Loading…
+                  </span>
                 ) : shares.length === 0 ? (
                   <p style={{ ...hintStyle, marginTop: 0 }}>No links yet.</p>
                 ) : (

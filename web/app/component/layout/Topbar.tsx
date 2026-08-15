@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import Icon from '@/app/component/common/Icon';
+import { useActiveConversationId } from '@/lib/utils/use-active-conversation';
 
 const PAGE_META: Record<string, { title: string; crumb: string }> = {
   insight:    { title: 'Insight',     crumb: 'Ask your data' },
@@ -25,6 +26,10 @@ export default function Topbar({ onOpenModal, onToggleNav, navOpen }: TopbarProp
   const pathname = usePathname();
   const page = pathname.replace('/', '').split('/')[0] || 'insight';
   const meta = PAGE_META[page] ?? { title: 'InsightX', crumb: '' };
+  // Shared files only makes sense once a chat exists to scope it to — before
+  // that there is nothing to be "shared files of" yet (see ArtifactsDrawer's
+  // matching conversation-scoping in Modals.tsx).
+  const activeConversationId = useActiveConversationId();
 
   return (
     <header className="topbar">
@@ -44,8 +49,11 @@ export default function Topbar({ onOpenModal, onToggleNav, navOpen }: TopbarProp
       {meta.crumb && <span className="crumb">/ {meta.crumb}</span>}
       {/* Shared files is chat-specific (every artifact — CSV/chart/PDF report —
           comes out of the /insight chat), so it only makes sense to show the
-          shortcut there, not on every page in the app. */}
-      {page === 'insight' && (
+          shortcut there, not on every page in the app — and only once a chat
+          is actually active, otherwise there's nothing to scope it to (before
+          this check, the button appeared on the bare "Pick a Datasource"
+          screen and opened an unscoped, all-chats artifact listing). */}
+      {page === 'insight' && activeConversationId && (
         <button
           className="topbar-shared-btn"
           title="Shared files"

@@ -1,5 +1,5 @@
 "use client";
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import useSWR, { mutate } from "swr";
@@ -8,16 +8,24 @@ import Icon from "@/app/component/common/Icon";
 import ConfirmModal from "@/app/component/modal/ConfirmModal";
 import { useAuth } from "@/app/component/auth/AuthProvider";
 import { NAV } from "@/lib/dummy-data";
-import { del, get } from "@/lib/utils/fetch.utils";
+import { del, get, patch } from "@/lib/utils/fetch.utils";
+import { toast } from "@/lib/utils/toast.utils";
 import {
   deleteConversation,
   deleteInsight,
   getConversations,
   getInsights,
+  getNotificationsUnreadCount,
   matchesInsightsList,
+  patchConversation,
 } from "@/config/url.config";
-import type { ConversationSummary } from "@/lib/types/interface/features/chat.interface";
+import { NOTIFICATION_POLL_MS } from "@/lib/utils/notification-poll";
+import type {
+  ConversationRenamePayload,
+  ConversationSummary,
+} from "@/lib/types/interface/features/chat.interface";
 import type { InsightListResult } from "@/lib/types/interface/features/insight.interface";
+import type { UnreadCountResult } from "@/lib/types/interface/features/notification.interface";
 
 interface HistoryDayGroup {
   day: string;
@@ -183,6 +191,15 @@ export default function Sidebar({
   const searchParams = useSearchParams();
   const { user } = useAuth();
   const [pendingDelete, setPendingDelete] = useState<PendingDelete>(null);
+  // Inline rename — which conversation row is in edit mode, and its draft.
+  // Same shape as InsightViewer's title rename, scoped to one row at a time.
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (renamingId) renameInputRef.current?.select();
+  }, [renamingId]);
 
   const page = pathname.replace("/", "").split("?")[0] || "insight";
   const isInsight = page === "insight";
@@ -204,6 +221,19 @@ export default function Sidebar({
     get,
   );
 
+  // M7 — the bell's unread badge. Polls on every page (unlike the two hooks
+  // above, which are gated on isInsight) because a notification raised while
+  // the user sits on /datasource still has to surface. Deliberately hits the
+  // dedicated count endpoint rather than the list: one indexed COUNT instead
+  // of 30 rows and their JSONB payloads, every 45s. Shares its SWR key with
+  // the open drawer, so the two dedupe into a single request.
+  const { data: unreadData } = useSWR<UnreadCountResult>(
+    getNotificationsUnreadCount,
+    get,
+    { refreshInterval: NOTIFICATION_POLL_MS },
+  );
+  const unreadCount = unreadData?.unread ?? 0;
+
   // Keyed on a constant string, not the target URL — the conversation/
   // insight being deleted varies per row (same convention as the Shared-files
   // drawer's per-artifact triggers in component/modal/Modals.tsx).
@@ -211,6 +241,18 @@ export default function Sidebar({
     "conversation-delete",
     (_key: string, { arg }: { arg: string }) => del(deleteConversation(arg)),
   );
+  const { trigger: triggerRenameConversation, isMutating: renaming } =
+    useSWRMutation<
+      ConversationSummary,
+      Error,
+      string,
+      { id: string; payload: ConversationRenamePayload }
+    >("conversation-rename", (_key, { arg }) =>
+      patch<ConversationSummary, ConversationRenamePayload>(
+        patchConversation(arg.id),
+        arg.payload,
+      ),
+    );
   const { trigger: triggerDeleteInsight } = useSWRMutation(
     "insight-delete",
     (_key: string, { arg }: { arg: string }) => del(deleteInsight(arg)),
@@ -256,6 +298,45 @@ export default function Sidebar({
       if (activeInsightId === id) router.push("/insight");
     } catch (err) {
       console.error("[InsightX] Failed to delete insight:", err);
+    }
+  };
+
+  // ── Inline rename ───────────────────────────────────────────────────────
+  // Same shape as InsightViewer's title rename: click the pencil to swap the
+  // row's Link for an input, Enter/blur commits, Escape cancels.
+  const askRenameConversation = (
+    e: React.MouseEvent,
+    id: string,
+    title: string,
+  ) => {
+    e.preventDefault(); // the button sits inside the row alongside the Link
+    e.stopPropagation();
+    setRenameDraft(title);
+    setRenamingId(id);
+  };
+
+  const cancelRename = () => {
+    setRenamingId(null);
+    setRenameDraft("");
+  };
+
+  const commitRename = async (id: string, previousTitle: string) => {
+    const title = renameDraft.trim();
+    // Empty or unchanged: collapse without a network call, exactly like the
+    // insights rename. Avoids bumping updated_at (which re-sorts this list).
+    if (!title || title === previousTitle) {
+      cancelRename();
+      return;
+    }
+    try {
+      await triggerRenameConversation({ id, payload: { title } });
+      cancelRename();
+      mutate(getConversations);
+    } catch (err) {
+      // Stay in edit mode so the typed title isn't lost to a transient failure.
+      toast.error(
+        err instanceof Error ? err.message : "Failed to rename conversation",
+      );
     }
   };
 
@@ -432,7 +513,17 @@ export default function Sidebar({
                   </button>
                   <button
                     className="sb-newchat"
-                    onClick={() => router.push("/insight")}
+                    /* A bare push("/insight") is a NO-OP whenever the user is
+                       already on /insight without a ?chat= param — the URL does
+                       not change, so the page's effect (which keys on the chat
+                       param) never re-fires and the open conversation stays on
+                       screen. The timestamp guarantees a URL change every time,
+                       which is the only signal this layout component can send:
+                       the page owns the conversation state and lives in a
+                       different tree, so its reset function is unreachable from
+                       here. The page strips the param immediately after
+                       handling it, so it never lingers in the address bar. */
+                    onClick={() => router.push(`/insight?new=${Date.now()}`)}
                   >
                     <Icon name="plus" /> New
                   </button>
@@ -444,29 +535,64 @@ export default function Sidebar({
                     historyGroups.map((grp, gi) => (
                       <div key={gi}>
                         <div className="history-day">{grp.day}</div>
-                        {grp.items.map((item) => (
-                          <div className="history-row" key={item.id}>
-                            <Link
-                              href={`/insight?chat=${item.id}`}
-                              className={
-                                "history-item" +
-                                (activeChatId === item.id ? " active" : "")
-                              }
-                              title={item.title}
-                            >
-                              {item.title}
-                            </Link>
-                            <button
-                              className="history-delete"
-                              title="Delete conversation"
-                              onClick={(e) =>
-                                askDeleteConversation(e, item.id, item.title)
-                              }
-                            >
-                              <Icon name="x" size={13} stroke={2.2} />
-                            </button>
-                          </div>
-                        ))}
+                        {grp.items.map((item) =>
+                          renamingId === item.id ? (
+                            // Edit mode swaps the Link for an input in place,
+                            // so the row keeps its position while renaming.
+                            <div className="history-row" key={item.id}>
+                              <input
+                                ref={renameInputRef}
+                                className="history-rename-input"
+                                value={renameDraft}
+                                maxLength={255}
+                                disabled={renaming}
+                                autoFocus
+                                onChange={(e) => setRenameDraft(e.target.value)}
+                                onBlur={() => commitRename(item.id, item.title)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    commitRename(item.id, item.title);
+                                  } else if (e.key === "Escape") {
+                                    e.preventDefault();
+                                    cancelRename();
+                                  }
+                                }}
+                              />
+                            </div>
+                          ) : (
+                            <div className="history-row" key={item.id}>
+                              <Link
+                                href={`/insight?chat=${item.id}`}
+                                className={
+                                  "history-item" +
+                                  (activeChatId === item.id ? " active" : "")
+                                }
+                                title={item.title}
+                              >
+                                {item.title}
+                              </Link>
+                              <button
+                                className="history-rename"
+                                title="Rename conversation"
+                                onClick={(e) =>
+                                  askRenameConversation(e, item.id, item.title)
+                                }
+                              >
+                                <Icon name="edit" size={12} stroke={2.2} />
+                              </button>
+                              <button
+                                className="history-delete"
+                                title="Delete conversation"
+                                onClick={(e) =>
+                                  askDeleteConversation(e, item.id, item.title)
+                                }
+                              >
+                                <Icon name="x" size={13} stroke={2.2} />
+                              </button>
+                            </div>
+                          ),
+                        )}
                       </div>
                     ))
                   )}
@@ -506,12 +632,24 @@ export default function Sidebar({
           {/* Shared files lives in Topbar now (visible only on /insight,
               where every artifact actually comes from) — removed the
               duplicate that used to sit here too. */}
+          {/* M7: the dot used to be hardcoded (className included has-dot
+              unconditionally), so it showed even with nothing to read. It is
+              now driven by the real unread count, and shows the number. */}
           <button
-            className="sb-foot-btn has-dot"
-            title="Notifications"
+            className="sb-foot-btn"
+            title={
+              unreadCount > 0
+                ? `Notifications — ${unreadCount} unread`
+                : "Notifications"
+            }
             onClick={() => onOpenModal("notifications")}
           >
             <Icon name="bell" />
+            {unreadCount > 0 && (
+              <span className="sb-badge">
+                {unreadCount > 99 ? "99+" : unreadCount}
+              </span>
+            )}
           </button>
           <button
             className="sb-foot-btn"

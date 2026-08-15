@@ -11,9 +11,23 @@ from app.core.guards import get_allowed_tables
 from app.core.security import resolve_user
 from app.db.models.chat import Conversation
 from app.db.session import AsyncSessionLocal
-from app.modules.chat.service import run_message_pipeline
+from app.core.observability import get_tracer, record_exception, safe_set_attributes
+from app.modules.chat.service import _owns as _service_owns, run_message_pipeline
+from app.modules.notifications.activity_service import actor_name, client_ip_from_environ
 
 logger = logging.getLogger(__name__)
+
+_TRACER = get_tracer("insightx.chat")
+
+
+def _owns(conv: Conversation | None, user: dict) -> bool:
+    """
+    Socket-side adapter over chat/service.py::_owns — the socket layer holds a
+    `user` dict where the REST layer passes tenant_id/user_id separately.
+    Kept as a thin wrapper (not a second implementation) so the ownership rule
+    lives in exactly one place.
+    """
+    return _service_owns(conv, user["tenant_id"], user["id"])
 
 # conversation_id -> the asyncio.Task running that conversation's in-flight
 # run_message_pipeline(). Module-level (not per-connection) since a
@@ -49,7 +63,14 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             logger.info("Socket.IO connection rejected (sid=%s): %s", sid, exc)
             raise socketio.exceptions.ConnectionRefusedError("Not authenticated")
 
-        await sio.save_session(sid, {"user": user})
+        # Captured HERE, not per-message: `environ` is only ever handed to
+        # `connect`, and it's the raw ASGI environ, not a Starlette Request —
+        # see activity_service.client_ip_from_environ for why this needs its
+        # own helper. Without this the activity trail's "IP" column has
+        # always read "—" for every chat-originated row.
+        ip_address = client_ip_from_environ(environ)
+
+        await sio.save_session(sid, {"user": user, "ip_address": ip_address})
         logger.info("Socket.IO connected: sid=%s user=%s", sid, user.get("id"))
 
     @sio.event
@@ -74,6 +95,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         """
         session = await sio.get_session(sid)
         user = session["user"]
+        ip_address = session.get("ip_address")
 
         conversation_id  = data.get("conversation_id", "")
         question         = (data.get("question") or "").strip()
@@ -92,11 +114,38 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         async with AsyncSessionLocal() as db:
             conv = await db.get(Conversation, conv_uuid)
 
-        if not conv or conv.tenant_id != user["tenant_id"]:
+        # tenant AND user — a conversation is personal. See
+        # chat/service.py::_owns for why tenant alone was a cross-user hole.
+        # Same generic "not found" as a bad id, so a probe learns nothing.
+        if not _owns(conv, user):
             await sio.emit("error", {"message": "Conversation not found."}, room=sid)
             return
 
         async def _run() -> None:
+            # Story 116917 — the ROOT span for a chat turn.
+            #
+            # FastAPIInstrumentor cannot see this: Socket.IO traffic is served
+            # by the ASGIApp wrapper and never reaches FastAPI. Since the
+            # NL-to-SQL pipeline's primary entry point is this socket event
+            # rather than an HTTP route, without a root span here every
+            # per-node span from agent/graph.py would be a parentless root and
+            # the AC's "trace one query from entry to result" would be
+            # impossible. Opening it inside _run() (not around create_task)
+            # keeps the span's lifetime equal to the pipeline's.
+            #
+            # Question text is deliberately NOT an attribute — it's user data.
+            with _TRACER.start_as_current_span("chat.send_message") as span:
+                safe_set_attributes(span, {
+                    "insightx.conversation_id": conversation_id,
+                    "insightx.tenant_id":       user["tenant_id"],
+                    "insightx.datasource_id":   str(conv.datasource_id),
+                    "insightx.schema_name":     conv.schema_name,
+                    "insightx.question_length": len(question),
+                    "insightx.glossary_terms":  len(glossary_term_ids or []),
+                })
+                await _run_pipeline(span)
+
+        async def _run_pipeline(span) -> None:
             try:
                 async for event_name, event_data in run_message_pipeline(
                     conversation_id=conversation_id,
@@ -105,6 +154,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     schema_name=conv.schema_name,
                     tenant_id=user["tenant_id"],
                     user_id=user["id"],
+                    user_name=actor_name(user),
+                    ip_address=ip_address,
                     allowed_tables=get_allowed_tables(user),
                     glossary_term_ids=glossary_term_ids,
                 ):
@@ -113,8 +164,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 # run_message_pipeline() already emitted "cancelled" and
                 # persisted the partial turn before re-raising — nothing
                 # left to do here except let the task finish unwinding.
+                safe_set_attributes(span, {"insightx.cancelled": True})
                 raise
             except Exception as exc:
+                record_exception(span, exc)
                 logger.error("send_message task failed (sid=%s): %s", sid, exc)
                 await sio.emit("error", {"message": str(exc)}, room=sid)
             finally:
@@ -146,9 +199,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         See run_message_pipeline()'s CancelledError handling for how the
         partial turn gets persisted and reported back to the client.
 
-        Same ownership check as send_message: silently ignores a request
-        for a conversation that doesn't belong to this caller's tenant,
-        rather than letting one user cancel another's generation.
+        Same ownership check as send_message: silently ignores a request for
+        a conversation this caller doesn't own (tenant AND user), rather than
+        letting one user cancel another's generation.
         """
         session = await sio.get_session(sid)
         user = session["user"]
@@ -161,7 +214,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
         async with AsyncSessionLocal() as db:
             conv = await db.get(Conversation, conv_uuid)
-        if not conv or conv.tenant_id != user["tenant_id"]:
+        if not _owns(conv, user):
             return
 
         task = _running_tasks.get(conversation_id)

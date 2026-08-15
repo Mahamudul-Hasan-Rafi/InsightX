@@ -39,6 +39,7 @@ import useSWR from "swr";
 import useSWRMutation from "swr/mutation";
 
 import Icon from "@/app/component/common/Icon";
+import Spinner from "@/app/component/common/Spinner";
 import { get, post } from "@/lib/utils/fetch.utils";
 import { toast } from "@/lib/utils/toast.utils";
 import {
@@ -541,8 +542,14 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
       {queueLoading && (
         <div
           className="card card-pad"
-          style={{ textAlign: "center", color: "var(--text-faint)" }}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            color: "var(--text-faint)",
+          }}
         >
+          <Spinner size={14} />
           Loading review queue…
         </div>
       )}

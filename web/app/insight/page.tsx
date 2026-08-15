@@ -23,6 +23,7 @@
 
 import { useState, useEffect, useRef, useCallback, Suspense } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
+import { useDatasources } from "@/lib/hooks/useDatasources";
 import useSWR, { mutate } from "swr";
 import useSWRMutation from "swr/mutation";
 import Icon from "@/app/component/common/Icon";
@@ -31,6 +32,7 @@ import SqlBlock from "@/app/component/insight/SqlBlock";
 import VisualizationRenderer from "@/app/component/visualization/VisualizationRenderer";
 import InsightViewer from "@/app/component/insight/InsightViewer";
 import SaveInsightModal from "@/app/component/insight/SaveInsightModal";
+import ConfirmModal from "@/app/component/modal/ConfirmModal";
 import DownloadOrSharePopup from "@/app/component/insight/DownloadOrSharePopup";
 import GlossaryMentionPicker from "@/app/component/glossary/GlossaryMentionPicker";
 import { get, post } from "@/lib/utils/fetch.utils";
@@ -88,7 +90,10 @@ interface Datasource {
   port: number;
   database_name: string;
   default_schema: string | null;
-  last_test_status: string | null;
+  // Optional, matching DatasourceRecord — the API omits it entirely for a
+  // datasource that has never been tested. Declaring it required made this
+  // local shape narrower than what useDatasources actually returns.
+  last_test_status?: string | null;
 }
 
 // Mirrors datasource/page.tsx's ENGINE_DISPLAY — same slug/letter/color per
@@ -231,14 +236,16 @@ interface SourceSelectorProps {
 
 function SourceSelector({ onSelect }: SourceSelectorProps) {
   const [selected, setSelected] = useState<Datasource | null>(null);
+  // Shared hook, not a local useSWR — this component and the datasource page
+  // subscribe to the same SWR key, and SWR's cache identity is the key alone.
+  // When each declared its own fetcher (one unwrapping the { data, count }
+  // envelope, one not), whichever fetched last decided the shape the other
+  // read — which crashed the datasource page. See useDatasources' docstring.
   const {
-    data,
+    datasources,
     isLoading: loading,
     error,
-  } = useSWR<{ data: Datasource[] }>(getDatasources, get);
-  const datasources = (data?.data ?? []).filter(
-    (d) => d.last_test_status === "success",
-  );
+  } = useDatasources({ connectedOnly: true });
 
   useEffect(() => {
     if (!selected && datasources.length === 1) setSelected(datasources[0]);
@@ -395,12 +402,50 @@ function SourceSelector({ onSelect }: SourceSelectorProps) {
 // Query result card
 // ---------------------------------------------------------------------------
 
+/**
+ * Standalone retry affordance for the turns that DON'T render a
+ * QueryResultCard — errored and cancelled ones, which are exactly the turns
+ * most worth re-running. (The successful case has the same button inline in
+ * the card's meta row so it sits with the other per-answer actions.)
+ *
+ * Renders nothing when the question can't be resolved — see questionForTurn.
+ */
+function RetryButton({
+  question,
+  disabled,
+  onRetry,
+}: {
+  question: string;
+  disabled?: boolean;
+  onRetry: (question: string) => void;
+}) {
+  if (!question) return null;
+  return (
+    <div style={{ marginTop: 10 }}>
+      <button
+        className="btn btn-subtle btn-sm"
+        onClick={() => onRetry(question)}
+        disabled={disabled}
+        title={
+          disabled
+            ? "Wait for the current query to finish"
+            : "Run this question again"
+        }
+      >
+        <Icon name="refresh" size={13} /> Retry
+      </button>
+    </div>
+  );
+}
+
 function QueryResultCard({
   result,
   onFeedback,
   question,
   conversationId,
   datasourceId,
+  onRetry,
+  retryDisabled,
 }: {
   result: NLQueryResponse;
   datasourceId: string;
@@ -408,6 +453,11 @@ function QueryResultCard({
   /** The NL question that produced this result — used to pre-fill the Save-as-Insight title. */
   question: string;
   conversationId: string | null;
+  /** Re-run this turn's question. Omitted (or question empty) hides the button. */
+  onRetry?: (question: string) => void;
+  /** True while another turn is in flight — the backend allows only one run
+   *  per conversation, so retry has to respect the same guard send() does. */
+  retryDisabled?: boolean;
 }) {
   const [feedbackGiven, setFeedbackGiven] = useState<boolean | null>(null);
   const [showTablePopup, setShowTablePopup] = useState(false);
@@ -703,6 +753,23 @@ function QueryResultCard({
             {result.model_used}
           </span>
         )}
+        {/* Retry — re-runs the same question as a NEW turn (the original
+            answer stays in the thread). Sits before the feedback span, which
+            claims marginLeft:auto to right-align itself. */}
+        {onRetry && question && (
+          <button
+            className="btn btn-subtle btn-sm"
+            onClick={() => onRetry(question)}
+            disabled={retryDisabled}
+            title={
+              retryDisabled
+                ? "Wait for the current query to finish"
+                : "Run this question again"
+            }
+          >
+            <Icon name="refresh" size={13} /> Retry
+          </button>
+        )}
         {/* Feedback */}
         {feedbackGiven === null ? (
           <span
@@ -946,6 +1013,10 @@ function InsightChat() {
   // instead of the live chat interface — see the final return statement
   // below. Takes precedence over chatIdParam if somehow both are set.
   const insightIdParam = searchParams.get("insight");
+  // Set by the Sidebar's "New" button. Only its PRESENCE matters — the value is
+  // a timestamp whose sole job is to make the URL differ from the current one
+  // so this component re-renders and the effect below runs.
+  const newChatParam = searchParams.get("new");
 
   const [datasource, setDatasource] = useState<Datasource | null>(null);
   const [schema, setSchema] = useState<string>("");
@@ -1008,6 +1079,9 @@ function InsightChat() {
   // "Save as Insight" is now conversation-level (generates a whole-chat PDF
   // report), not per-turn — see component/insight/SaveInsightModal.tsx.
   const [showSaveInsightModal, setShowSaveInsightModal] = useState(false);
+  // The question awaiting retry confirmation. Retry re-sends it as a NEW turn
+  // (the original Q&A stays in the thread) — nothing is versioned or replaced.
+  const [pendingRetry, setPendingRetry] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
   // The backend always yields "done" after the graph finishes — even when it
@@ -1316,6 +1390,21 @@ function InsightChat() {
   // via the ?chat= query param — react to it here rather than owning a
   // second, duplicate conversation list inside this page.
   useEffect(() => {
+    if (newChatParam) {
+      // Explicit "start a new chat" request from the Sidebar. Reset
+      // unconditionally — unlike the branch below this must fire even when
+      // conversationId is already null, because the user may have picked a
+      // datasource and typed without a conversation existing yet.
+      setDatasource(null);
+      setSchema("");
+      setConversationId(null);
+      setMessages([]);
+      setPendingTurn(null);
+      // replace(), not push(): the nonce is an internal signal, not a location
+      // worth putting in the back-stack.
+      router.replace("/insight");
+      return;
+    }
     if (chatIdParam) {
       if (chatIdParam !== conversationId) loadConversation(chatIdParam);
     } else if (conversationId !== null) {
@@ -1326,7 +1415,7 @@ function InsightChat() {
       setPendingTurn(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatIdParam]);
+  }, [chatIdParam, newChatParam]);
 
   // ── Send a message ──────────────────────────────────────────────────────────
 
@@ -1410,6 +1499,19 @@ function InsightChat() {
       console.warn("[InsightX] Feedback failed:", e);
     }
   };
+
+  /**
+   * The NL question that produced the assistant turn at index `i`.
+   *
+   * NLQueryResponse carries its own `question`, but chatMessageToLocal() sets
+   * it to "" for anything loaded from history (the DB stores the question on
+   * the PRECEDING user row, not on the assistant row), so fall back to
+   * pairing with that row. Returns "" when unresolvable — callers hide the
+   * retry affordance in that case rather than re-running an empty question.
+   */
+  const questionForTurn = (i: number, qr?: NLQueryResponse): string =>
+    qr?.question ||
+    (messages[i - 1]?.role === "user" ? messages[i - 1].text : "");
 
   // M8 — attach/remove a glossary term for the NEXT message being composed.
   const handleAttachGlossaryTerm = (term: GlossaryTerm) => {
@@ -1602,6 +1704,11 @@ function InsightChat() {
                               <Icon name="stop" size={11} />
                               Stopped
                             </div>
+                            <RetryButton
+                              question={questionForTurn(i)}
+                              disabled={!!pendingTurn}
+                              onRetry={setPendingRetry}
+                            />
                           </div>
                         ) : m.error ? (
                           <div className="insight-body fade-up">
@@ -1617,19 +1724,21 @@ function InsightChat() {
                             >
                               ⚠ {m.error}
                             </div>
+                            <RetryButton
+                              question={questionForTurn(i)}
+                              disabled={!!pendingTurn}
+                              onRetry={setPendingRetry}
+                            />
                           </div>
                         ) : m.queryResult ? (
                           <QueryResultCard
                             result={m.queryResult}
                             onFeedback={handleFeedback}
-                            question={
-                              m.queryResult.question ||
-                              (messages[i - 1]?.role === "user"
-                                ? messages[i - 1].text
-                                : "")
-                            }
+                            question={questionForTurn(i, m.queryResult)}
                             conversationId={conversationId}
                             datasourceId={datasource?.id ?? ""}
+                            onRetry={setPendingRetry}
+                            retryDisabled={!!pendingTurn}
                           />
                         ) : (
                           <div className="insight-narrative fade-up">
@@ -1810,6 +1919,29 @@ function InsightChat() {
                 defaultTitle={`${datasource.name} — ${new Date().toLocaleDateString()}`}
                 onClose={() => setShowSaveInsightModal(false)}
                 onSaved={() => mutate(matchesInsightsList)}
+              />
+            )}
+            {/* variant="primary": re-running a query is additive, not
+                destructive — it also puts initial focus on Confirm so Enter
+                proceeds, and swaps the modal's alert icon for an info one. */}
+            {pendingRetry && (
+              <ConfirmModal
+                title="Retry this query"
+                message={
+                  <>
+                    <strong>{pendingRetry}</strong> will be run again as a new
+                    message. The existing answer stays in this conversation,
+                    and results may differ from the first run.
+                  </>
+                }
+                confirmLabel="Retry"
+                variant="primary"
+                onConfirm={() => {
+                  const q = pendingRetry;
+                  setPendingRetry(null);
+                  send(q);
+                }}
+                onCancel={() => setPendingRetry(null)}
               />
             )}
           </div>

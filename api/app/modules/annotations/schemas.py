@@ -24,6 +24,14 @@ class ColumnAnnotationItem(BaseModel):
     # always serialise a concrete bool + Optional[str] for every column.
     pii_flag:        Optional[bool]           = False
     sensitivity_tag: Optional[SensitivityTag] = None
+    # Schema deviation tracking (US 116892) — response-only, same "optional
+    # in, always populated out" convention as the governance fields above.
+    # put_table_annotations() never reads these from an incoming payload —
+    # they're owned exclusively by the deviation detector/reconcile flow.
+    data_type:        Optional[str]      = None
+    last_verified_at: Optional[datetime] = None
+    needs_review:     Optional[bool]     = False
+    is_stale:         Optional[bool]     = False
 
 
 class TableAnnotationPutPayload(BaseModel):
@@ -58,6 +66,72 @@ class TableAnnotationResponse(BaseModel):
     table_name:         str
     description:        Optional[str]
     column_annotations: list[ColumnAnnotationItem]
+    # Schema deviation tracking (US 116892).
+    needs_review: bool = False
+    is_stale:     bool = False
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Data Deviation Detection (US 116892)
+# ─────────────────────────────────────────────────────────────────────────────
+
+DeviationType = Literal["new_table", "dropped_table", "new_column", "dropped_column", "type_changed"]
+
+
+class DeviationItem(BaseModel):
+    deviation_type: DeviationType
+    table_name:     str
+    column_name:    Optional[str] = None
+    old_type:       Optional[str] = None
+    new_type:       Optional[str] = None
+
+
+class DeviationReport(BaseModel):
+    datasource_id:   str
+    schema_name:     str
+    new_tables:      list[DeviationItem] = Field(default_factory=list)
+    dropped_tables:  list[DeviationItem] = Field(default_factory=list)
+    new_columns:     list[DeviationItem] = Field(default_factory=list)
+    dropped_columns: list[DeviationItem] = Field(default_factory=list)
+    type_changed:    list[DeviationItem] = Field(default_factory=list)
+    total_count:     int = 0
+
+
+class DriftSummaryTable(BaseModel):
+    """Per-table drift flags, for the Data Source page's table grid."""
+    table_name:                str
+    needs_review:              bool = False
+    is_stale:                  bool = False
+    stale_column_count:        int  = 0
+    needs_review_column_count: int  = 0
+    # Distinct from needs_review — a stub table/no description yet, not a
+    # confirmed schema change requiring re-verification. See
+    # service.py::get_schema_drift_summary for the exact derivation.
+    is_undocumented:           bool = False
+
+
+class DriftSummaryResponse(BaseModel):
+    datasource_id: str
+    schema_name:   str
+    tables:        list[DriftSummaryTable] = Field(default_factory=list)
+    # Tables with anything pending — drives the page-level "schema drift
+    # detected" banner without the frontend re-deriving the rule.
+    drift_table_count: int = 0
+
+
+class ReconcileResponse(BaseModel):
+    datasource_id: str
+    schema_name:   str
+    # The exact deviations just re-detected and applied — NOT necessarily
+    # identical to whatever the caller last previewed via /detect-deviations,
+    # since reconcile always re-scans fresh before applying.
+    applied: DeviationReport
+    new_tables_created:           int = 0
+    dropped_tables_marked_stale:  int = 0
+    new_columns_applied:          int = 0
+    dropped_columns_marked_stale: int = 0
+    type_changes_applied:         int = 0
+    total_applied:                int = 0
 
 
 class RelationshipResponse(BaseModel):

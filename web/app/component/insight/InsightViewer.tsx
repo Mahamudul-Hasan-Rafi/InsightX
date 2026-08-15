@@ -22,6 +22,7 @@ import useSWR from 'swr';
 import useSWRMutation from 'swr/mutation';
 
 import Icon from '@/app/component/common/Icon';
+import Spinner from '@/app/component/common/Spinner';
 import ConfirmModal from '@/app/component/modal/ConfirmModal';
 import { del, get, patch } from '@/lib/utils/fetch.utils';
 import { toast } from '@/lib/utils/toast.utils';
@@ -136,7 +137,10 @@ export default function InsightViewer({ insightId, onClose, onDeleted }: Insight
   if (loading || !insight) {
     return (
       <div className="insight-body fade-up" style={{ padding: 24 }}>
-        <div className="pill pill-blue">Loading report…</div>
+        <div className="pill pill-blue">
+          <Spinner size={11} style={{ margin: 0 }} />
+          Loading report…
+        </div>
       </div>
     );
   }

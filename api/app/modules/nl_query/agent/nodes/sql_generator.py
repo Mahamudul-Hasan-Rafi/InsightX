@@ -201,4 +201,10 @@ async def sql_generator_node(
         "join_paths":        join_paths,
         "few_shot_examples": few_shot,
         "generated_sql":     raw_output,
+        # Publish the resolved model so the caller can persist it as
+        # nl_query_history.model_used. Already computed above for prompt
+        # formatting; it just wasn't reaching the graph's output state, which
+        # is why chat-originated history rows had a NULL model regardless of
+        # whether the tenant was on Ollama or OpenRouter.
+        "sql_model":         effective_sql_model,
     }

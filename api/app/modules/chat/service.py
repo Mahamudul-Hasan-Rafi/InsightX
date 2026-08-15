@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from typing import Any, AsyncGenerator
 
@@ -21,6 +22,103 @@ from app.modules.nl_query.agent.graph import get_graph
 from app.modules.nl_query.service import _initial_state
 
 logger = logging.getLogger(__name__)
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# M7 — Notifications & Alerts hooks (Feature 107131)
+#
+# Both are called from run_message_pipeline() after the turn's own commit and
+# both are best-effort by construction: the helpers they delegate to open
+# their own sessions and swallow their own failures, so neither can turn a
+# successfully-answered question into a user-visible error.
+# ─────────────────────────────────────────────────────────────────────────
+
+async def _record_turn_activity(
+    *,
+    tenant_id:     str,
+    user_id:       str,
+    user_name:     str | None,
+    ip_address:    str | None,
+    datasource_id: str,
+    schema_name:   str,
+    final:         dict[str, Any],
+    elapsed:       float,
+) -> None:
+    """
+    Log one chat turn to the M7 activity trail (Story 116900).
+
+    user_name / ip_address are resolved by the Socket.IO layer (there is no
+    Starlette Request on this path — see activity_service.
+    client_ip_from_environ) and threaded down from run_message_pipeline.
+    Both were None here for a long time, which is why chat-originated rows
+    on the Activity Log page showed a raw user_id instead of a name and a
+    blank IP column — log_activity() has always accepted both, nothing on
+    this path ever supplied them.
+    """
+    from app.modules.notifications.activity_service import log_activity
+
+    await log_activity(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        user_name=user_name,
+        ip_address=ip_address,
+        action="query_executed",
+        resource_type="datasource",
+        resource_id=datasource_id,
+        details={
+            "schema_name":     schema_name,
+            "row_count":       final.get("row_count"),
+            "exec_ms":         final.get("exec_ms"),
+            "elapsed_seconds": round(elapsed, 1),
+            "source":          "chat",
+        },
+    )
+
+
+async def _notify_if_long_running(
+    *,
+    tenant_id:       str,
+    user_id:         str,
+    conversation_id: str,
+    message_id:      str | None,
+    question:        str,
+    elapsed:         float,
+    error:           str | None,
+) -> None:
+    """
+    Raise an insight_ready / insight_failed notification when a turn took
+    longer than settings.notification_long_running_query_seconds (Story 116899).
+
+    Short turns raise nothing at all: the user watched those complete in the
+    chat window, so a notification would be pure noise. The threshold is a
+    single config value, deliberately not a per-user preference — that's what
+    the story specifies.
+    """
+    from app.core.config import settings
+    from app.modules.notifications import service as notification_service
+
+    threshold = settings.notification_long_running_query_seconds
+    if threshold <= 0 or elapsed < threshold:
+        return
+
+    if error:
+        await notification_service.notify_insight_failed(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            question=question,
+            error=error,
+            elapsed_seconds=elapsed,
+        )
+    else:
+        await notification_service.notify_insight_ready(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            message_id=message_id or "",
+            question=question,
+            elapsed_seconds=elapsed,
+        )
 
 # How many prior exchanges (user + assistant pairs) to load for conversation-
 # aware SQL generation/intent classification — see agent/state.py's `messages`
@@ -143,6 +241,7 @@ async def list_conversations(
 async def get_conversation_with_messages(
     conversation_id: str,
     tenant_id:       str,
+    user_id:         str,
     db:              AsyncSession,
 ) -> Conversation | None:
     result = await db.execute(
@@ -151,6 +250,7 @@ async def get_conversation_with_messages(
         .where(
             Conversation.id        == uuid.UUID(conversation_id),
             Conversation.tenant_id == tenant_id,
+            Conversation.user_id   == user_id,
         )
     )
     return result.scalar_one_or_none()
@@ -159,6 +259,7 @@ async def get_conversation_with_messages(
 async def get_conversation_tail(
     conversation_id: str,
     tenant_id:       str,
+    user_id:         str,
     limit:           int,
     db:              AsyncSession,
 ) -> tuple[Conversation, list[ChatMessage]] | None:
@@ -173,7 +274,7 @@ async def get_conversation_tail(
     on the next flush — this returns the trimmed list separately instead.
     """
     conv = await db.get(Conversation, uuid.UUID(conversation_id))
-    if not conv or conv.tenant_id != tenant_id:
+    if not _owns(conv, tenant_id, user_id):
         return None
 
     result = await db.execute(
@@ -186,13 +287,69 @@ async def get_conversation_tail(
     return conv, recent
 
 
+def _owns(conv: Conversation | None, tenant_id: str, user_id: str) -> bool:
+    """
+    The single ownership predicate for a conversation.
+
+    SECURITY — a conversation is a PERSONAL resource, so both tenant AND user
+    must match. Read/delete/send used to check tenant only, while
+    list_conversations has always filtered on both. That gap meant a user
+    could never SEE another user's conversation in the sidebar but, given its
+    UUID, could still read, delete, or post messages into it as long as they
+    shared a tenant. Callers must report a miss as the same generic
+    "not found" they'd report for a nonexistent id — never a distinct
+    "forbidden", which would confirm the row exists.
+
+    Mirrors the tenant+user scoping insights/service.py::_get_owned_insight
+    and artifacts/service.py have always used.
+    """
+    return conv is not None and conv.tenant_id == tenant_id and conv.user_id == user_id
+
+
+async def rename_conversation(
+    conversation_id: str,
+    new_title:       str,
+    tenant_id:       str,
+    user_id:         str,
+    db:              AsyncSession,
+) -> Conversation:
+    """
+    Renames a conversation. Follows insights/service.py::rename_insight:
+    strip, reject empty, no-op when unchanged, flush, refresh.
+
+    Raises ValueError when not found or the title is empty — the router maps
+    both to 404/422 respectively.
+    """
+    conv = await db.get(Conversation, uuid.UUID(conversation_id))
+    if not _owns(conv, tenant_id, user_id):
+        raise ValueError(f"Conversation {conversation_id!r} not found")
+
+    new_title = new_title.strip()
+    if not new_title:
+        raise ValueError("Conversation title must not be empty.")
+
+    if new_title == conv.title:
+        # Nothing to write — return current state rather than bumping
+        # updated_at (which would re-sort the sidebar for a no-op edit).
+        return conv
+
+    conv.title = new_title
+    await db.flush()
+    # Explicit refresh: updated_at is server-side (onupdate=func.now()), so the
+    # in-session object still holds the stale value until re-read. Same reason
+    # insights/service.py::rename_insight refreshes.
+    await db.refresh(conv)
+    return conv
+
+
 async def delete_conversation(
     conversation_id: str,
     tenant_id:       str,
+    user_id:         str,
     db:              AsyncSession,
 ) -> bool:
     conv = await db.get(Conversation, uuid.UUID(conversation_id))
-    if not conv or conv.tenant_id != tenant_id:
+    if not _owns(conv, tenant_id, user_id):
         return False
     await db.delete(conv)
     return True
@@ -207,6 +364,8 @@ async def run_message_pipeline(
     schema_name:     str,
     tenant_id:       str,
     user_id:         str,
+    user_name:       str | None = None,
+    ip_address:      str | None = None,
     allowed_tables:  set[str] | None = None,
     glossary_term_ids: list[str] | None = None,
 ) -> AsyncGenerator[tuple[str, dict], None]:
@@ -217,6 +376,12 @@ async def run_message_pipeline(
     Uses its own database session (not a request-scoped one) so it keeps
     running to completion — and still persists the assistant's message —
     even if the caller's socket connection drops mid-stream.
+
+    user_name / ip_address: display name and best-effort client IP for the
+    M7 activity trail (_record_turn_activity below) — resolved by the socket
+    layer from `session["user"]` / the connect-time ASGI environ, since
+    neither is otherwise available on a Socket.IO event. Both optional;
+    log_activity() already tolerates either being None.
 
     allowed_tables: from guards.get_allowed_tables(session["user"]) — table:{name}:read
     client roles. None means unrestricted (admin bypass).
@@ -250,6 +415,14 @@ async def run_message_pipeline(
         query_id = ""
         final: dict[str, Any] = {}
         streamed_narrative_parts: list[str] = []
+
+        # M7 Story 116899 — end-to-end wall clock for this turn. Deliberately
+        # NOT exec_ms: that measures only the SQL round trip, which on a
+        # typical turn is a small fraction of the total (the LLM nodes
+        # dominate), so it would almost never cross a "long-running" threshold
+        # that the user actually experienced. monotonic() because this is a
+        # duration, not a timestamp — immune to wall-clock adjustments.
+        started_at = time.monotonic()
 
         try:
             conv_uuid = uuid.UUID(conversation_id)
@@ -382,6 +555,17 @@ async def run_message_pipeline(
             history.row_count        = final.get("row_count")
             history.exec_ms          = final.get("exec_ms")
             history.error_message    = final.get("error_message")
+            # The SQL-generation model, for BOTH providers. This row was
+            # created without it back at the start of the turn, and nothing
+            # filled it in afterwards — so every chat-originated history row
+            # had a NULL model_used while the REST path recorded one. Stays
+            # None for a purely conversational turn, which never runs
+            # sql_generator and therefore genuinely used no SQL model.
+            # `or None` because _initial_state seeds this as "", and a
+            # conversational turn never reaches sql_generator — an empty
+            # string in the column would read as "we recorded a model" when
+            # in truth no SQL model was used.
+            history.model_used       = final.get("sql_model") or None
 
             assistant_msg = ChatMessage(
                 conversation_id=conv_uuid,
@@ -483,6 +667,36 @@ async def run_message_pipeline(
                         assistant_msg.id,
                     )
 
+            # ── M7 — activity trail + long-running notification ────────────────
+            # Both best-effort, both after the turn's own commit, same isolated
+            # -session rationale as the two blocks above.
+            #
+            # The activity row is written HERE rather than only in
+            # nl_query/router.py because the chat path never calls
+            # run_query() — it builds its own NLQueryHistory above — so a hook
+            # on the REST endpoint alone would miss every chat question, which
+            # is the overwhelming majority of real traffic.
+            elapsed = time.monotonic() - started_at
+            await _record_turn_activity(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                user_name=user_name,
+                ip_address=ip_address,
+                datasource_id=datasource_id,
+                schema_name=schema_name,
+                final=final,
+                elapsed=elapsed,
+            )
+            await _notify_if_long_running(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                conversation_id=conversation_id,
+                message_id=str(assistant_msg.id),
+                question=question,
+                elapsed=elapsed,
+                error=final.get("error_message") or None,
+            )
+
             # query_id is the NLQueryHistory ID — frontend uses it for feedback
             yield ("done", {"message_id": str(assistant_msg.id), "query_id": query_id})
 
@@ -534,5 +748,20 @@ async def run_message_pipeline(
                 await db.rollback()
             except Exception:
                 pass
+
+            # M7 Story 116899 — a turn that ran long and then FAILED is exactly
+            # the case the notification exists for: the user very likely
+            # navigated away. Safe to call here even though `db` was just
+            # rolled back — these helpers open their own sessions.
+            await _notify_if_long_running(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                conversation_id=conversation_id,
+                message_id=None,
+                question=question,
+                elapsed=time.monotonic() - started_at,
+                error=str(exc),
+            )
+
             yield ("error", {"message": str(exc)})
 

@@ -154,6 +154,59 @@ def build_schema_graph_sync(
         conn.close()
 
 
+def purge_schema_graph_sync(
+    database_url:  str,
+    datasource_id: str,
+    tenant_id:     str,
+    schema_name:   str,
+) -> dict:
+    """
+    Delete every Table vertex (and, via DETACH, every JOINS_ON edge touching
+    it) for one datasource+tenant+schema.
+
+    WHY THIS IS NEEDED
+      build_schema_graph_sync above is MERGE-only — it upserts vertices and
+      edges and never removes anything. That is correct for a normal reindex,
+      where the schema is the same and re-running should be idempotent. It is
+      WRONG after a datasource is repointed at a different database: the old
+      database's join edges would survive forever, and find_join_paths_sync
+      filters only on datasource_id, so the SQL generator would keep being
+      handed join hints for foreign keys that no longer exist. Rebuilding
+      cannot fix that on its own, because a MERGE never deletes.
+
+      Called from datasources.service._purge_stale_graphs on a connection
+      update, before the background reindex re-MERGEs the new schema's edges.
+
+    Safe to call when the graph holds nothing for that key — DETACH DELETE on
+    an empty match is a no-op, so this doubles as "ensure clean".
+    """
+    conn = _make_age_conn(database_url)
+
+    try:
+        with conn.cursor() as cur:
+            cur.execute(_cypher(f"""
+                MATCH (t:Table {{
+                    schema_name:   '{_safe(schema_name)}',
+                    datasource_id: '{str(datasource_id)}',
+                    tenant_id:     '{str(tenant_id)}'
+                }})
+                DETACH DELETE t
+            """))
+
+        conn.commit()
+        logger.info(
+            "AGE graph purged for datasource=%s schema=%s.",
+            datasource_id, schema_name,
+        )
+        return {"purged": True}
+
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def find_join_paths_sync(
     database_url:  str,
     datasource_id: str,

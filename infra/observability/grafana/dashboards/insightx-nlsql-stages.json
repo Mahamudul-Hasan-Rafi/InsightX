@@ -1,0 +1,189 @@
+{
+  "uid": "insightx-nlsql-stages",
+  "title": "InsightX — NL-to-SQL Stage Durations (metrics)",
+  "description": "Stage-by-stage duration breakdown of the LangGraph pipeline, from the insightx.nl_query.node.duration histogram recorded by the _traced() wrapper in agent/graph.py. This is the METRICS-ONLY counterpart to the trace-based 'NL-to-SQL Pipeline' dashboard — it needs only Prometheus, no Tempo, so it works on a deployment that reuses an existing Prometheus. It also shows something the trace waterfall cannot: aggregate p95 per stage across every run, rather than one run at a time.",
+  "tags": [
+    "insightx",
+    "nl-to-sql",
+    "metrics"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "text",
+      "title": "How to read this",
+      "gridPos": {
+        "h": 4,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "Pipeline order: **intent_classifier → export_detector → (export_tool | context_loader+chat_node | table_selector) → sql_generator → safety_validator → syntax_validator → sql_executor → visualization → result_analyzer**.\n\n`sql_generator` is a retry target from both `syntax_validator` (max 3) and `sql_executor` (max 2), so its **call rate can exceed the other stages'** — that ratio is the signal that SQL generation is fighting the schema.\n\nThe two stages that normally dominate are `sql_generator` (LLM) and `sql_executor` (the user's own database). If total latency is up, this dashboard tells you which of the two owns it — the RED dashboard's request latency cannot."
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Stage duration p95 by node",
+      "description": "The core stage-by-stage breakdown. One line per graph node.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 5
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, insightx_node) (rate(insightx_nl_query_node_duration_milliseconds_bucket[5m])))",
+          "legendFormat": "{{insightx_node}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "bargauge",
+      "title": "Where the time goes (mean ms per stage, current window)",
+      "description": "Total time divided by call count per stage — the fastest read on which stage owns the latency budget.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 0,
+        "y": 14
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "instant": true,
+          "expr": "sum by (insightx_node) (rate(insightx_nl_query_node_duration_milliseconds_sum[15m])) / clamp_min(sum by (insightx_node) (rate(insightx_nl_query_node_duration_milliseconds_count[15m])), 0.001)",
+          "legendFormat": "{{insightx_node}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Stage call rate",
+      "description": "Calls/sec per stage. sql_generator running materially above the others means retries are firing; a stage at zero that shouldn't be means the graph is routing around it (e.g. chat_node vs table_selector on a non-data question).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 12,
+        "y": 14
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (insightx_node) (rate(insightx_nl_query_node_duration_milliseconds_count[5m]))",
+          "legendFormat": "{{insightx_node}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Failed stage executions",
+      "description": "Stages that raised. The retry edges mean a failed sql_generator or sql_executor is often recovered — a non-zero line here is not automatically a user-visible error, but a sustained one is.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.01
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (insightx_node) (rate(insightx_nl_query_node_duration_milliseconds_count{insightx_failed=\"true\"}[5m]))",
+          "legendFormat": "{{insightx_node}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ]
+    }
+  ]
+}

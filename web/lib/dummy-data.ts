@@ -2,7 +2,7 @@ import type {
   NavItem, HistoryGroup, Conversation, Suggestion,
   DbType, ConnectedSource, TableInfo, TableColumn, Relationship,
   User, RolePerms, GlossaryItem, FrequentQuery, TokenUsagePoint,
-  DashStat, ApiKey, ApiEndpoint, ModelOption, AppNotification,
+  DashStat, ModelOption,
 } from './types';
 
 // feature must match the middle segment of a Keycloak role: feat:<feature>:view
@@ -215,19 +215,10 @@ export const DASH_STATS: DashStat[] = [
   { label: 'Active data sources', value: '3',     delta: 'all healthy', up: true, icon: 'database' },
 ];
 
-export const API_KEYS: ApiKey[] = [
-  { name: 'Production',        prefix: 'ix_live_', tail: '8Kd2', created: 'Jan 12, 2026', last: '4 min ago',  scope: 'Read · Write', status: 'active' },
-  { name: 'Reporting service', prefix: 'ix_live_', tail: 'q7Lm', created: 'Feb 28, 2026', last: '2 hr ago',   scope: 'Read only',    status: 'active' },
-  { name: 'Staging',           prefix: 'ix_test_', tail: 'vR9p', created: 'Mar 04, 2026', last: '6 days ago', scope: 'Read · Write', status: 'active' },
-];
-
-export const API_ENDPOINTS: ApiEndpoint[] = [
-  { method: 'POST', path: '/v1/insights',                    desc: 'Generate an insight from a natural-language question.' },
-  { method: 'GET',  path: '/v1/insights/{id}',               desc: 'Retrieve a previously generated insight and its result set.' },
-  { method: 'GET',  path: '/v1/sources',                     desc: 'List connected data sources and their sync status.' },
-  { method: 'GET',  path: '/v1/sources/{id}/tables',         desc: 'List tables and annotation status for a source.' },
-  { method: 'POST', path: '/v1/glossary',                    desc: 'Create or update a glossary keyword definition.' },
-];
+// API_KEYS / API_ENDPOINTS (mocks) were removed when M11 landed — the
+// Developers page now reads real keys from /api/v1/admin/api-keys and
+// documents the real external surface. Live types:
+// lib/types/interface/features/apiKey.interface.ts
 
 export const MODELS: ModelOption[] = [
   { id: 'ix-analyst-3',    name: 'InsightX Analyst 3',    desc: 'Best for complex multi-table banking analysis',    tag: 'Recommended', hosted: 'On-prem' },
@@ -236,10 +227,6 @@ export const MODELS: ModelOption[] = [
   { id: 'claude-sonnet',   name: 'Claude Sonnet',         desc: 'Cloud model — strong reasoning, requires credentials', tag: 'Cloud',  hosted: 'Cloud' },
 ];
 
-export const NOTIFICATIONS: AppNotification[] = [
-  { icon: 'database', tint: 'blue',   title: 'Cards & Payments sync in progress',   body: '18 tables · started 4 minutes ago',          time: '4m', unread: true },
-  { icon: 'shield',   tint: 'amber',  title: 'NPL ratio crossed 4.0% threshold',    body: 'Risk alert on Loan Portfolio dashboard',       time: '1h', unread: true },
-  { icon: 'users',    tint: 'slate', title: 'Sadia Karim accepted her invite',      body: 'Branch Officer · Banani Branch',               time: '3h', unread: true },
-  { icon: 'coins',    tint: 'green',  title: 'Monthly token usage at 62%',           body: '4.82M of 7.8M tokens used this cycle',         time: '1d', unread: false },
-  { icon: 'key',      tint: 'blue',   title: 'New API key created',                  body: 'Staging · ix_test_…vR9p',                      time: '6d', unread: false },
-];
+// NOTIFICATIONS (mock) was removed when M7 landed — NotificationsDrawer now
+// reads the real feed from GET /api/v1/notifications/ via SWR. The live shape
+// lives in lib/types/interface/features/notification.interface.ts.

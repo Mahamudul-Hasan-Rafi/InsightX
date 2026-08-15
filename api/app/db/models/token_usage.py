@@ -32,7 +32,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import DateTime, Index, Integer, Numeric, String
+from sqlalchemy import Boolean, DateTime, Index, Integer, Numeric, String, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
@@ -65,10 +65,25 @@ class TokenUsageLog(Base):
     completion_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     total_tokens:      Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
-    # USD, computed at write time from the OpenRouter catalog price × tokens.
+    # Prompt-cache HITS, a SUBSET of prompt_tokens (not an addition). Billed
+    # far below the normal prompt rate, so pricing every input token at the
+    # full rate systematically over-estimated the bill.
+    cached_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+    # USD. Either the provider's OWN reported cost for this exact call (see
+    # is_estimated below) or, failing that, catalog price × tokens.
     # 0.00 for local Ollama calls. NUMERIC not FLOAT — accounting math.
     estimated_cost_usd: Mapped[Decimal] = mapped_column(
         Numeric(12, 6), nullable=False, default=Decimal("0"),
+    )
+
+    # False when estimated_cost_usd came straight from the provider
+    # (OpenRouter's `usage.cost`), True when this app computed it. Without
+    # this the two were indistinguishable once stored, so there was no way to
+    # tell a drift from OpenRouter's dashboard from a pricing bug on our side
+    # — which is precisely the question that prompted adding it.
+    is_estimated: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("true"), default=True,
     )
 
     # DateTime(timezone=True) is mandatory: token_usage_service compares this

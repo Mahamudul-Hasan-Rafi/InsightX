@@ -11,6 +11,16 @@ services:
 
     environment:
       SECURE_FILES_DIR: /app/secure-uploads
+      # Observability (Story 116917) — deliberately NOT set here. Every OTEL_*
+      # value (OTEL_ENABLED, OTEL_EXPORTER_OTLP_ENDPOINT,
+      # OTEL_TRACES_SAMPLER_RATIO, ...) is meant to come from api/.env, same
+      # as every other backend setting. Compose's `environment:` block always
+      # overrides `env_file:` for a key present in both — a previous version
+      # of this file hardcoded OTEL_ENABLED and OTEL_EXPORTER_OTLP_ENDPOINT
+      # right here, which silently clobbered api/.env no matter what you set
+      # there (this is exactly what broke metrics-only setups pointing at an
+      # external collector/hostname). Configure OTEL_* in api/.env only —
+      # see api/.env.example for the full list and both profile's endpoints.
 
     volumes:
       - secure_uploads:/app/secure-uploads
@@ -39,7 +49,126 @@ services:
     ports:
       - "5500:5500"
 
+  # ── Observability stack (Story 116917) ─────────────────────────────────────
+  #
+  # EVERY service below carries `profiles: ["observability"]`, which means
+  # Compose SKIPS them entirely unless the profile is requested. That is
+  # deliberate: this same file runs the real deployment, and nobody should
+  # get five extra containers because a story added instrumentation.
+  #
+  #   docker compose up                             → app + web only (unchanged)
+  #   docker compose --profile observability up      → + the stack below
+  #
+  # Topology: the app speaks OTLP/HTTP to the Collector, and the Collector
+  # fans out — traces to Tempo, metrics to Prometheus (scraped off the
+  # Collector), logs to Loki. Grafana reads all three. Routing everything
+  # through one Collector is what the AC's "or an OTel Collector fronting
+  # them" allows, and it keeps the app aware of exactly one endpoint.
+  #
+  # Config files live in infra/observability/ (previously an empty
+  # placeholder directory), Grafana dashboards are provisioned as committed
+  # JSON — no click-ops, per the AC.
+
+  # Metrics-only collector, for when you ALREADY run Prometheus + Grafana
+  # elsewhere (e.g. the DGX Spark box) and have no Tempo/Loki. This is the
+  # ONLY container you need in that setup — your existing Prometheus scrapes
+  # it on :8889 and your existing Grafana renders the metric dashboards.
+  #
+  #   docker compose --profile observability-metrics up -d
+  #
+  # Pair it with OTEL_ENABLED=true and OTEL_TRACES_ENABLED=false in api/.env —
+  # see infra/observability/otel-collector-metrics-only.yaml for why the
+  # traces flag matters. A separate service (rather than swapping this one's
+  # config via an env var) so the two setups can't be half-applied.
+  otel-collector-metrics:
+    image: otel/opentelemetry-collector-contrib:0.115.1
+    profiles: ["observability-metrics"]
+    restart: unless-stopped
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./infra/observability/otel-collector-metrics-only.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "4318:4318"   # OTLP/HTTP — the app exports here
+      - "8889:8889"   # Prometheus scrape endpoint — your Prometheus polls this
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.115.1
+    profiles: ["observability"]
+    restart: unless-stopped
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./infra/observability/otel-collector-config.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "4318:4318"   # OTLP/HTTP — what the app exports to
+      - "8889:8889"   # Prometheus scrape endpoint for collector-forwarded metrics
+    depends_on:
+      - tempo
+      - loki
+
+  tempo:
+    image: grafana/tempo:2.6.1
+    profiles: ["observability"]
+    restart: unless-stopped
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    volumes:
+      - ./infra/observability/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempo_data:/var/tempo
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    profiles: ["observability"]
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+    volumes:
+      - ./infra/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+
+  loki:
+    image: grafana/loki:3.3.2
+    profiles: ["observability"]
+    restart: unless-stopped
+    command: ["-config.file=/etc/loki/loki-config.yaml"]
+    volumes:
+      - ./infra/observability/loki-config.yaml:/etc/loki/loki-config.yaml:ro
+      - loki_data:/loki
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    profiles: ["observability"]
+    restart: unless-stopped
+    environment:
+      # Local/staging convenience only. This stack is not exposed publicly;
+      # if that ever changes, put a real password here first.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_SECURITY_ALLOW_EMBEDDING: "true"
+    volumes:
+      # Datasources and dashboards are provisioned from committed files, so a
+      # fresh container comes up with everything already wired.
+      - ./infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3001:3000"   # 3001 on the host — 3000 is the Next.js dev port
+    depends_on:
+      - tempo
+      - prometheus
+      - loki
+
 # ── Volumes ────────────────────────────────────────────────────────────────
 volumes:
   secure_uploads:
+    driver: local
+  # Only materialise when the observability profile runs.
+  tempo_data:
+    driver: local
+  prometheus_data:
+    driver: local
+  loki_data:
+    driver: local
+  grafana_data:
     driver: local

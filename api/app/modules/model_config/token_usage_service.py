@@ -40,7 +40,7 @@ import logging
 import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any, Literal, Optional
+from typing import Any, Literal, NamedTuple, Optional
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -65,16 +65,30 @@ BudgetStatusTier = Literal["ok", "warn", "over", "disabled"]
 # TTL window at most.
 # ─────────────────────────────────────────────────────────────────────────
 
+class ModelPricing(NamedTuple):
+    """
+    Per-token USD prices for one catalog model.
+
+    A NamedTuple rather than the bare 2-tuple this used to be, because
+    `cache_read` was the third rate that needed adding and positional
+    unpacking of a growing tuple is exactly how a prompt price ends up being
+    multiplied by a completion count.
+    """
+    prompt:     Optional[float]
+    completion: Optional[float]
+    cache_read: Optional[float]
+
+
 _CATALOG_TTL_SECONDS = 300  # 5 minutes — pricing rarely changes intra-day
-_catalog_cache: dict[str, tuple[float, dict[str, tuple[Optional[float], Optional[float]]]]] = {}
+_catalog_cache: dict[str, tuple[float, dict[str, ModelPricing]]] = {}
 
 
 async def _get_pricing_map(
     *, tenant_id: str, db: AsyncSession
-) -> dict[str, tuple[Optional[float], Optional[float]]]:
+) -> dict[str, ModelPricing]:
     """
-    Returns {model_id: (prompt_price_per_token, completion_price_per_token)}
-    for the current tenant, cached for _CATALOG_TTL_SECONDS.
+    Returns {model_id: ModelPricing} for the current tenant, cached for
+    _CATALOG_TTL_SECONDS.
 
     Returns an empty dict on any failure — the caller treats "no known
     price" as $0.00, which is safe (a cost of 0 is honest for unknown
@@ -118,13 +132,22 @@ async def _get_pricing_map(
             return hit[1]
         return {}
 
-    pricing: dict[str, tuple[Optional[float], Optional[float]]] = {}
+    pricing: dict[str, ModelPricing] = {}
     for entry in raw:
         model_id = entry.get("id")
         if not model_id:
             continue
         p = entry.get("pricing") or {}
-        pricing[model_id] = (_safe_float(p.get("prompt")), _safe_float(p.get("completion")))
+        pricing[model_id] = ModelPricing(
+            prompt     = _safe_float(p.get("prompt")),
+            completion = _safe_float(p.get("completion")),
+            # Cache reads are billed at a steep discount (often ~10% of the
+            # prompt rate, sometimes free). Ignoring this field meant every
+            # cached input token was charged at full price — a systematic
+            # OVER-estimate, and the account this was measured against runs
+            # a cache hit rate in the tens of percent.
+            cache_read = _safe_float(p.get("input_cache_read")),
+        )
     _catalog_cache[tenant_id] = (now, pricing)
     return pricing
 
@@ -144,28 +167,59 @@ def _estimate_cost_usd(
     model_name: str,
     prompt_tokens: Optional[int],
     completion_tokens: Optional[int],
-    pricing_map: dict[str, tuple[Optional[float], Optional[float]]],
+    cached_tokens: Optional[int],
+    pricing_map: dict[str, ModelPricing],
 ) -> Decimal:
     """
-    Cost = (prompt_tokens × prompt_price) + (completion_tokens × completion_price).
+    Cost = (uncached prompt × prompt_price)
+         + (cached prompt   × cache_read_price)
+         + (completion      × completion_price)
 
     Local Ollama calls short-circuit to 0.00. Unknown OpenRouter models also
     yield 0.00 (honest: we can't estimate what we don't know), and are
     still logged so the token counts stay accurate.
+
+    Only ever used when the provider did NOT report its own cost — see
+    record_usage_safe, which prefers the reported figure.
     """
     if provider_name != "openrouter":
         return Decimal("0")
     if prompt_tokens is None and completion_tokens is None:
         return Decimal("0")
+
     prices = pricing_map.get(model_name)
     if prices is None:
+        # Previously a silent $0 — the single most confusing failure mode
+        # here, because usage looked free rather than untracked. A model id
+        # that isn't a literal key in the catalog (a typo, a slug that has
+        # been retired, or a :variant suffix) would zero out every call.
+        logger.warning(
+            "No catalog pricing for OpenRouter model %r — recording this call at "
+            "$0. The cost total will under-report until the model id is "
+            "corrected in Settings.",
+            model_name,
+        )
         return Decimal("0")
-    prompt_price, completion_price = prices
+
     total = 0.0
-    if prompt_tokens and prompt_price is not None:
-        total += prompt_tokens * prompt_price
-    if completion_tokens and completion_price is not None:
-        total += completion_tokens * completion_price
+
+    # Cached input tokens are a SUBSET of prompt_tokens, not an addition —
+    # billing them on top would double-count the input.
+    cached = min(cached_tokens or 0, prompt_tokens or 0)
+    uncached = (prompt_tokens or 0) - cached
+
+    if uncached and prices.prompt is not None:
+        total += uncached * prices.prompt
+    if cached:
+        # Fall back to the full prompt rate when the catalog doesn't publish
+        # a cache rate — over-estimating is safer than under-estimating for
+        # something that drives a budget alert.
+        rate = prices.cache_read if prices.cache_read is not None else prices.prompt
+        if rate is not None:
+            total += cached * rate
+    if completion_tokens and prices.completion is not None:
+        total += completion_tokens * prices.completion
+
     # Six decimal places to match the NUMERIC(12,6) column. Anything shorter
     # would round pennies down for very-cheap models.
     return Decimal(f"{total:.6f}")
@@ -185,6 +239,9 @@ async def record_usage_safe(
     prompt_tokens: Optional[int],
     completion_tokens: Optional[int],
     total_tokens: Optional[int],
+    cached_tokens: Optional[int] = None,
+    reported_cost_usd: Optional[float] = None,
+    is_estimated: Optional[bool] = None,
 ) -> None:
     """
     Fire-and-forget insertion of one usage row.
@@ -194,6 +251,14 @@ async def record_usage_safe(
     request whose transaction is already committed by the time the streamed
     response finishes. Swallows every exception (logged as a warning): a
     failed log write must never surface as a user-visible chat error.
+
+    COST PRECEDENCE: a provider-reported cost always wins over our own
+    estimate. OpenRouter returns `usage.cost` for the exact call it just
+    billed — that figure accounts for per-request fees, which upstream
+    provider actually served the request, and any cache discount, none of
+    which a per-token estimate from the catalog can see. `is_estimated`
+    records which of the two produced the stored number, so the two can be
+    compared later instead of being silently conflated.
     """
     # Local import to sidestep a circular dep — this module is imported by
     # llm_factory, which is imported by app.main via router registration.
@@ -201,14 +266,26 @@ async def record_usage_safe(
 
     try:
         async with AsyncSessionLocal() as db:
-            pricing = await _get_pricing_map(tenant_id=tenant_id, db=db)
-            cost = _estimate_cost_usd(
-                provider_name=provider_name,
-                model_name=model_name,
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
-                pricing_map=pricing,
-            )
+            if reported_cost_usd is not None:
+                cost = Decimal(f"{reported_cost_usd:.6f}")
+                estimated = False
+            else:
+                pricing = await _get_pricing_map(tenant_id=tenant_id, db=db)
+                cost = _estimate_cost_usd(
+                    provider_name=provider_name,
+                    model_name=model_name,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    cached_tokens=cached_tokens,
+                    pricing_map=pricing,
+                )
+                estimated = True
+
+            # An explicit is_estimated from the caller (the embedding tap,
+            # whose TOKEN COUNT is approximated) takes precedence.
+            if is_estimated is not None:
+                estimated = is_estimated
+
             db.add(TokenUsageLog(
                 tenant_id=tenant_id,
                 provider_name=provider_name,
@@ -217,7 +294,9 @@ async def record_usage_safe(
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
                 total_tokens=total_tokens,
+                cached_tokens=cached_tokens,
                 estimated_cost_usd=cost,
+                is_estimated=estimated,
             ))
             await db.commit()
     except Exception:

@@ -30,7 +30,7 @@ from __future__ import annotations
 from typing import Annotated, Optional
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -38,6 +38,7 @@ from app.core.guards import get_allowed_datasources
 from app.core.security import get_current_user
 from app.db.session import get_db
 from app.modules.insights import export_service, service, share_service, versioning_service
+from app.modules.notifications.activity_service import record_request_activity
 from app.modules.insights.schemas import (
     InsightAuditListResponse,
     InsightDetail,
@@ -102,9 +103,11 @@ def _content_disposition(filename: str) -> dict[str, str]:
 )
 @router.post("/", response_model=InsightDetail, status_code=status.HTTP_201_CREATED, include_in_schema=False)
 async def generate_report(
-    payload:      InsightGenerateRequest,
-    current_user: CurrentUser,
-    db:           DB,
+    payload:          InsightGenerateRequest,
+    current_user:     CurrentUser,
+    db:               DB,
+    background_tasks: BackgroundTasks,
+    request:          Request,
 ) -> InsightDetail:
     """
     Creates a NEW report (version 1). For adding another version to an
@@ -120,6 +123,21 @@ async def generate_report(
             actor_name=_actor_name(current_user),
         )
         await db.commit()
+
+        # M7 Story 116900 — cross-module activity trail. Separate from the
+        # per-insight audit row record_initial_version() already wrote: that
+        # one answers "what happened to THIS insight", this one answers "what
+        # did THIS user do". See app/db/models/activity_log.py.
+        record_request_activity(
+            background_tasks,
+            current_user=current_user,
+            request=request,
+            action="insight_created",
+            resource_type="insight",
+            resource_id=result.get("id"),
+            details={"title": result.get("title")},
+        )
+
         return InsightDetail(**result)
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
@@ -476,10 +494,12 @@ async def get_audit_log(
     summary="M6 — Export the head version as PDF with the Story 115258 filename pattern",
 )
 async def export_insight(
-    insight_id:   str,
-    current_user: CurrentUser,
-    db:           DB,
-    format:       str = Query("pdf", description="Only 'pdf' is supported — reports have no other exportable form"),
+    insight_id:       str,
+    current_user:     CurrentUser,
+    db:               DB,
+    background_tasks: BackgroundTasks,
+    request:          Request,
+    format:           str = Query("pdf", description="Only 'pdf' is supported — reports have no other exportable form"),
 ):
     """
     Returns the report's head-version PDF with a per-request
@@ -518,6 +538,19 @@ async def export_insight(
             await db.commit()
         except Exception:
             await db.rollback()
+
+        # M7 Story 116900 — also feeds the suspicious-activity export-burst
+        # rule, so it must fire for EVERY successful export, including ones
+        # whose per-insight audit row above failed to land.
+        record_request_activity(
+            background_tasks,
+            current_user=current_user,
+            request=request,
+            action="export_downloaded",
+            resource_type="insight",
+            resource_id=insight_id,
+            details={"format": "pdf", "title": insight.title},
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     except Exception as exc:
@@ -540,10 +573,12 @@ async def export_insight(
     summary="M6 — Create a shareable link (public or private) for a report",
 )
 async def create_share(
-    insight_id:   str,
-    payload:      ShareCreateRequest,
-    current_user: CurrentUser,
-    db:           DB,
+    insight_id:       str,
+    payload:          ShareCreateRequest,
+    current_user:     CurrentUser,
+    db:               DB,
+    background_tasks: BackgroundTasks,
+    request:          Request,
 ) -> ShareResponse:
     """
     A `public` link resolves for anyone holding the URL, with no InsightX
@@ -562,6 +597,18 @@ async def create_share(
             actor_name=_actor_name(current_user),
         )
         await db.commit()
+
+        # M7 Story 116900 — cross-module activity trail.
+        record_request_activity(
+            background_tasks,
+            current_user=current_user,
+            request=request,
+            action="insight_shared",
+            resource_type="insight",
+            resource_id=insight_id,
+            details={"visibility": result.get("visibility")},
+        )
+
         return ShareResponse(**result)
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))

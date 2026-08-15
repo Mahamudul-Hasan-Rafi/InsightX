@@ -21,6 +21,7 @@
 
 import uuid
 from datetime import datetime, timezone
+from typing import Optional
 
 from sqlalchemy import select, update as sql_update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,6 +43,21 @@ class DatasourceInactiveError(ValueError):
     Raised when a runtime operation is attempted on a deactivated datasource.
     The single raise site is _datasource_runtime_config — every caller inherits
     this check automatically without needing explicit guards.
+    """
+
+
+class MissingCredentialFileError(ValueError):
+    """
+    A file-backed credential (Oracle wallet, Kerberos keytab) has no path in
+    the request AND none stored to fall back on.
+
+    Its own class so the router can answer 400 (the caller must upload a file)
+    rather than the 404 a bare ValueError maps to — "data source not found" is
+    a actively misleading answer to "you didn't attach a wallet".
+
+    Subclasses ValueError, so it MUST be caught before ValueError in routers —
+    the same ordering constraint DatasourceInactiveError and
+    ConnectionUpdateBlockedError already carry.
     """
 
 
@@ -423,7 +439,7 @@ async def delete_datasource(
     datasource_id: str,
     tenant_id:     str,
     db:            AsyncSession,
-) -> None:
+) -> str:
     """
     Permanently deletes a saved datasource and its encrypted credentials.
     Also cascades deletion to all annotation data (table/column annotations and
@@ -434,12 +450,21 @@ async def delete_datasource(
         tenant_id:     From the authenticated session (enforces tenant isolation)
         db:            Injected AsyncSession
 
+    Returns:
+        The deleted datasource's name, captured before the DELETE. The router
+        writes it into the M7 activity trail (Story 116900) — that table has no
+        FK to datasources precisely so a "who deleted what" record outlives the
+        row, and an id alone would be unreadable once the row is gone.
+
     Raises:
         ValueError: If the datasource is not found or doesn't belong to this tenant
     """
     from app.modules.annotations.service import delete_datasource_annotations
 
     ds = await _get_datasource(datasource_id, tenant_id, db)
+    # Read the name BEFORE the delete — after db.delete()/flush() the instance
+    # is expired and touching it would re-query a row that no longer exists.
+    deleted_name = ds.name
 
     # Remove all M2 annotation data for this datasource before deleting the record.
     await delete_datasource_annotations(datasource_id, db)
@@ -450,6 +475,8 @@ async def delete_datasource(
     # Close and forget the connection pool — its credentials are about to be
     # gone, so nothing should keep talking to the target database with them.
     await pool_manager.invalidate(datasource_id)
+
+    return deleted_name
 
 
 # =============================================================================
@@ -469,45 +496,93 @@ async def _get_datasource(datasource_id: str, tenant_id: str, db: AsyncSession) 
     return ds
 
 
+def _build_runtime_config(
+    *,
+    pool_key:               str,
+    engine:                 str,
+    host:                   str,
+    port:                   int,
+    database:               str,
+    oracle_connection_type: Optional[str],
+    auth_method:            str,
+    credentials:            dict,
+    tls:                    Optional[dict],
+) -> dict:
+    """
+    THE runtime connection config shape — one definition, two sources.
+
+    Consumed by schema_inspector, connection_tester and the pool manager. It
+    used to be hand-built in two places: once from a saved ORM row
+    (_datasource_runtime_config) and once from an unsaved payload
+    (_candidate_runtime_config, for the connection-update preview).
+
+    That duplication was a silent-failure trap rather than mere repetition.
+    Adding a connection field later — a timeout, a search_path override, a new
+    auth parameter — only forces an edit to whichever function the author
+    happens to know about. Miss the preview's copy and the dry run introspects
+    with a config that no longer matches what apply persists, which breaks the
+    "preview honestly predicts apply" property the entire two-step design
+    rests on. Nothing would fail; the preview would just quietly start lying.
+
+    `pool_key` rather than `datasource_id` in the signature because the
+    preview deliberately passes a SYNTHETIC key (see _preview_pool_key) so a
+    dry run cannot read through — or replace — the live pool. The dict key
+    stays "datasource_id" because that is what every consumer reads.
+    """
+    return {
+        # Lets app/core/datasource_pool.py key connection pools per-datasource.
+        # Every code path that runs a live query or browses a schema builds
+        # its config through this function, so this is the single place needed
+        # to make pooling work everywhere at once (see
+        # app/modules/nl_query/executor.py and schema_inspector.py).
+        "datasource_id":          pool_key,
+        "engine":                 engine,
+        "host":                   host,
+        "port":                   port,
+        "database":               database,
+        "oracle_connection_type": oracle_connection_type,
+        "auth_method":            auth_method,
+        "credentials":            credentials,
+        "tls": tls if (tls and tls.get("enabled")) else {"enabled": False},
+    }
+
+
 def _datasource_runtime_config(datasource: Datasource, *, check_active: bool = True) -> dict:
     """
-    Builds the runtime connection config dict for a datasource.
+    Runtime connection config for a SAVED datasource.
 
     check_active=True (default): raises DatasourceInactiveError if the datasource is
     deactivated — this is the single enforcement point for all runtime DB operations.
     Pass check_active=False ONLY from retest_saved_datasource, which is the intended
     path to reactivate a deactivated connection.
+
+    The active check lives HERE rather than in _build_runtime_config because
+    it is this path's concern: a candidate config being previewed has no
+    is_active to speak of.
     """
     if check_active and not datasource.is_active:
         raise DatasourceInactiveError(
             "Datasource is inactive. Reactivate or re-test the datasource before using it."
         )
-    plaintext_credentials = decrypt(datasource.encrypted_credentials)
 
-    return {
-        # Included so app/core/datasource_pool.py can key connection pools
-        # per-datasource. Every code path that runs a live query or browses
-        # a schema builds its config dict through THIS function, so adding
-        # the key here is the single place needed to make pooling work
-        # everywhere at once (see app/modules/nl_query/executor.py and
-        # app/modules/datasources/schema_inspector.py).
-        "datasource_id":          str(datasource.id),
-        "engine":                 datasource.engine,
-        "host":                   datasource.host,
-        "port":                   datasource.port,
-        "database":               datasource.database_name,
-        "oracle_connection_type": datasource.oracle_connection_type,
-        "auth_method":            datasource.auth_method,
-        "credentials":            plaintext_credentials,
-        "tls": {
+    return _build_runtime_config(
+        pool_key               = str(datasource.id),
+        engine                 = datasource.engine,
+        host                   = datasource.host,
+        port                   = datasource.port,
+        database               = datasource.database_name,
+        oracle_connection_type = datasource.oracle_connection_type,
+        auth_method            = datasource.auth_method,
+        credentials            = decrypt(datasource.encrypted_credentials),
+        tls                    = {
             "enabled":            datasource.tls_enabled,
             "verify_server_cert": datasource.tls_verify_server_cert,
             "mode":               datasource.tls_mode,
             "ca_cert_path":       datasource.tls_ca_cert_path,
             "client_cert_path":   datasource.tls_client_cert_path,
             "client_key_path":    datasource.tls_client_key_path,
-        } if datasource.tls_enabled else {"enabled": False},
-    }
+        } if datasource.tls_enabled else None,
+    )
 
 
 def _mask_sensitive_fields(datasource: Datasource) -> dict:
@@ -554,3 +629,585 @@ def _mask_sensitive_fields(datasource: Datasource) -> dict:
         "has_client_cert":        bool(datasource.tls_client_cert_path),
     }
 
+
+
+# =============================================================================
+# Connection update — repoint an EXISTING datasource at a different database
+# =============================================================================
+#
+# WHY THIS EXISTS
+#   Connection details used to be write-once: the only way to change a host,
+#   database or password was DELETE + re-create, and delete_datasource() calls
+#   delete_datasource_annotations(), which HARD-DELETES every table/column
+#   annotation and relationship for that datasource. The real workflow —
+#   annotate a partial sample DB, then receive the live one — therefore threw
+#   away all annotation work.
+#
+# WHY IT IS SAFE TO REPOINT
+#   Every downstream artifact is keyed on
+#   (datasource_id, schema_name, table_name[, column_name]) and NOTHING is
+#   keyed on host/port/database/username — uq_table_annotation,
+#   uq_column_annotation, uq_m3_table_embeddings and the Neo4j Column MERGE
+#   key all agree on this. Keeping datasource_id fixed therefore preserves the
+#   annotations, and M2's existing drift detector then reports what changed.
+#
+# THE FOUR HAZARDS, and where each is handled:
+#   1. The connection pool is keyed by datasource_id alone and is NEVER
+#      re-validated against the config it was built from
+#      (core/datasource_pool.py) — stale pooled connections would keep serving
+#      the OLD database. -> apply_connection_update invalidates it.
+#   2. schema_inspector._connect_pooled() REQUIRES config["datasource_id"], so
+#      a dry run must pass one — and passing the real one would hit that same
+#      stale pool. -> the preview uses a synthetic key (_preview_pool_key).
+#   3. The Apache AGE join graph is MERGE-only with no delete path anywhere, so
+#      old JOINS_ON edges would feed wrong join hints to NL-to-SQL forever.
+#      -> apply purges the graph for the old schema before the reindex.
+#   4. Annotations are keyed by schema NAME, so a rename (EKYC_TEST -> EKYC)
+#      orphans them. -> apply re-keys schema_name across the three tables.
+
+# Below this fraction of surviving annotated tables the update still applies,
+# but the preview flags it so the user sees the damage before confirming.
+_OVERLAP_WARN_THRESHOLD = 0.5
+
+
+def _preview_pool_key(datasource_id: str) -> str:
+    """
+    Pool key for a DRY RUN against candidate credentials.
+
+    Deliberately NOT the real datasource_id: pools are cached per id and never
+    compared against the config they were built with, so reusing the real key
+    would either read the old database through the stale pool or replace the
+    live pool as a side effect of a preview the user may well cancel.
+    """
+    return f"{datasource_id}::preview"
+
+
+# Which auth method OWNS each file-backed credential path. Carrying a path
+# forward without checking this is how a wallet path ends up inside password
+# credentials — see _merge_retained_file_credentials.
+_FILE_CREDENTIAL_OWNER = {
+    "wallet_location": "wallet",
+    "keytab_path":     "kerberos",
+}
+
+# Human-readable "you must upload this" message per method, used when neither
+# the request nor the stored blob has a path.
+_MISSING_FILE_MESSAGE = {
+    "wallet":   "No Oracle Wallet is stored for this data source — upload the wallet file.",
+    "kerberos": "No Kerberos keytab is stored for this data source — upload the keytab file.",
+}
+
+
+def _merge_retained_file_credentials(incoming: dict, stored: dict) -> dict:
+    """
+    Carry forward file-backed credentials the user did not re-upload.
+
+    Oracle wallets and Kerberos keytabs live on disk (uploaded via
+    POST /upload) and the credential blob holds only their path. Someone
+    changing just a port should not have to re-locate the original .sso file,
+    so an absent/blank path field means "keep what is stored".
+
+    encrypt() replaces the whole blob, so the merged dict must be complete.
+
+    TWO RULES, both of which matter:
+
+    1. A path is only carried forward when the INCOMING method actually owns
+       it. Without this check, switching a wallet datasource to password auth
+       injected the stale `wallet_location` into a PasswordCredentials dict
+       and encrypt() persisted the combination. Harmless at connect time (the
+       password driver ignores it), but switching back to wallet later would
+       silently resurrect a path pointing at a file nobody uploaded in that
+       session — a credential store that quietly remembers things it was told
+       to forget is not one you can reason about.
+
+    2. This function is where "absent means keep stored" is ENFORCED, not just
+       applied. The update schema makes the path optional so the request can
+       omit it (see CredentialsUpdate); if there is also nothing stored to
+       fall back on, that has to fail HERE with a message that says what to
+       do. Otherwise it surfaces much later as a bare KeyError from
+       oracle_driver.py's `credentials["wallet_location"]`.
+    """
+    merged = dict(incoming)
+    method = merged.get("method")
+
+    for path_field, owner_method in _FILE_CREDENTIAL_OWNER.items():
+        if method != owner_method:
+            # Not this method's field. Drop any inherited value rather than
+            # letting it ride along into the encrypted blob.
+            merged.pop(path_field, None)
+            continue
+
+        if not merged.get(path_field):
+            # Gate on the INCOMING method only. On the stored side the
+            # presence of the path is itself the signal — a blob carrying a
+            # `wallet_location` is a wallet blob, whether or not it also
+            # records `method` (older rows may predate the discriminator).
+            retained = stored.get(path_field)
+            if not retained:
+                raise MissingCredentialFileError(_MISSING_FILE_MESSAGE[owner_method])
+            merged[path_field] = retained
+
+    return merged
+
+
+def _candidate_runtime_config(
+    payload, stored_credentials: dict, *, pool_key: str, credentials: Optional[dict] = None,
+) -> dict:
+    """
+    Runtime config for the CANDIDATE connection — the same shape as
+    _datasource_runtime_config(), built from an unsaved payload, with the pool
+    key supplied by the caller (see _preview_pool_key). Both go through
+    _build_runtime_config so the two can never drift apart.
+
+    `credentials` lets a caller pass an ALREADY-merged credential dict rather
+    than paying for the merge twice on the apply path.
+    """
+    merged = credentials if credentials is not None else _merge_retained_file_credentials(
+        payload.credentials.model_dump(), stored_credentials
+    )
+    tls = payload.tls
+    return _build_runtime_config(
+        pool_key               = pool_key,
+        engine                 = payload.engine.value,
+        host                   = payload.host,
+        port                   = payload.port,
+        database               = payload.database,
+        oracle_connection_type = (
+            payload.oracle_connection_type.value if payload.oracle_connection_type else None
+        ),
+        auth_method            = payload.auth_method.value,
+        credentials            = merged,
+        tls                    = {
+            "enabled":            tls.enabled,
+            "verify_server_cert": tls.verify_server_cert,
+            "mode":               tls.mode,
+            "ca_cert_path":       tls.ca_cert_path,
+            "client_cert_path":   tls.client_cert_path,
+            "client_key_path":    tls.client_key_path,
+        } if (tls and tls.enabled) else None,
+    )
+
+
+async def _annotated_table_names(
+    datasource_id: str, schema_name: str, tenant_id: str, db: AsyncSession,
+) -> set[str]:
+    """
+    Tables that currently carry annotation work, under `schema_name`.
+
+    Includes tables that only have ColumnAnnotation rows: put_table_annotations
+    creates the parent TableAnnotation row only when a description is supplied,
+    so column-only tables are a real, reachable case and their annotations are
+    just as much work to lose.
+    """
+    from app.db.models.annotation import ColumnAnnotation, TableAnnotation
+
+    ds_uuid = uuid.UUID(datasource_id)
+    names: set[str] = set()
+
+    for model in (TableAnnotation, ColumnAnnotation):
+        rows = await db.execute(
+            select(model.table_name).where(
+                model.datasource_id == ds_uuid,
+                model.schema_name   == schema_name,
+                model.tenant_id     == tenant_id,
+                model.is_stale      == False,  # noqa: E712
+            )
+        )
+        names.update(r[0] for r in rows.all())
+
+    return names
+
+
+async def preview_connection_update(
+    datasource_id: str,
+    payload,
+    tenant_id:     str,
+    db:            AsyncSession,
+) -> dict:
+    """
+    DRY RUN for repointing a datasource. Writes NOTHING and leaves the live
+    connection pool untouched, so a cancelled preview is a complete no-op.
+
+    Returns a ConnectionPreviewResponse-shaped dict whose `verdict` is:
+      blocked — connection failed, the new schema is not there, or the swap
+                would orphan EVERY existing annotation
+      warn    — applies, but a material share of annotations will not survive
+                (or the engine changed, which retypes every column)
+      safe    — go ahead
+
+    Raises ValueError if the datasource does not exist for this tenant.
+    """
+    ds = await _get_datasource(datasource_id, tenant_id, db)
+
+    # No is_active check on purpose: fixing the credentials of a datasource
+    # that was deactivated because it stopped connecting is a primary use case.
+    stored_credentials = decrypt(ds.encrypted_credentials)
+    old_schema = ds.default_schema or ""
+    new_schema = payload.default_schema
+
+    pool_key = _preview_pool_key(datasource_id)
+    config = _candidate_runtime_config(payload, stored_credentials, pool_key=pool_key)
+
+    annotated = await _annotated_table_names(datasource_id, old_schema, tenant_id, db)
+    engine_changed = ds.engine != payload.engine.value
+    schema_renamed = old_schema != new_schema
+
+    def _result(verdict, reason, connection, live_tables=None):
+        live = live_tables or set()
+        matched = sorted(annotated & live)
+        missing = sorted(annotated - live)
+        added = sorted(live - annotated)
+        return {
+            "verdict": verdict,
+            "reason": reason,
+            "connection": connection,
+            "current": {
+                "schema_name": old_schema,
+                "annotated_table_count": len(annotated),
+                "live_table_count": 0,
+            },
+            "incoming": {
+                "schema_name": new_schema,
+                "annotated_table_count": 0,
+                "live_table_count": len(live),
+            },
+            "overlap": {
+                "matched": matched,
+                "missing": missing,
+                "added": added,
+                "matched_count": len(matched),
+                "missing_count": len(missing),
+                "added_count": len(added),
+                "matched_pct": (len(matched) / len(annotated)) if annotated else 0.0,
+            },
+            "schema_renamed": schema_renamed,
+            "engine_changed": engine_changed,
+        }
+
+    # --- 1. Can we even reach it? test_connection does its own dialling and
+    #        never touches the pool, so this is safe to run first. ------------
+    connection = await test_connection(config)
+    if not connection.get("success"):
+        return _result(
+            "blocked",
+            connection.get("message") or "Could not connect with these details.",
+            connection,
+        )
+
+    # --- 2. Introspect the candidate under the SYNTHETIC pool key, and always
+    #        drop that pool afterwards so a preview leaves nothing behind. ----
+    try:
+        live = await discover_schema(config)
+        namespace = next(
+            (ns for ns in live.get("namespaces", []) if ns.get("name") == new_schema),
+            None,
+        )
+    except Exception as exc:
+        return _result("blocked", f"Could not read the schema list: {exc}", connection)
+    finally:
+        await pool_manager.invalidate(pool_key)
+
+    if namespace is None:
+        return _result(
+            "blocked",
+            f"Schema '{new_schema}' does not exist on the new database. Check "
+            f"the schema name — on Oracle it is usually the owner/username.",
+            connection,
+        )
+
+    # Views count too: TableAnnotation does not distinguish them, and neither
+    # does the drift detector.
+    live_tables = (
+        {t["name"] for t in namespace.get("tables", [])}
+        | {v["name"] for v in namespace.get("views", [])}
+    )
+
+    # --- 3. Verdict ---------------------------------------------------------
+    matched_count = len(annotated & live_tables)
+
+    if annotated and matched_count == 0:
+        return _result(
+            "blocked",
+            f"None of the {len(annotated)} annotated tables exist in "
+            f"'{new_schema}'. Every annotation would be orphaned — this looks "
+            f"like a different database rather than a newer version of the "
+            f"same one. Onboard it as a new data source instead.",
+            connection, live_tables,
+        )
+
+    if not annotated:
+        return _result(
+            "safe",
+            "Nothing is annotated on this data source yet, so there is no "
+            "annotation work to lose.",
+            connection, live_tables,
+        )
+
+    matched_pct = matched_count / len(annotated)
+
+    if engine_changed:
+        return _result(
+            "warn",
+            f"The database engine changes from {ds.engine} to "
+            f"{payload.engine.value}. Column types are recorded as "
+            f"engine-specific text, so every annotated column will be flagged "
+            f"as a type change on the next drift scan.",
+            connection, live_tables,
+        )
+
+    if matched_pct < _OVERLAP_WARN_THRESHOLD:
+        return _result(
+            "warn",
+            f"Only {matched_count} of {len(annotated)} annotated tables "
+            f"({matched_pct:.0%}) exist in the new database. The rest will be "
+            f"marked stale and their annotations kept for audit, but not used.",
+            connection, live_tables,
+        )
+
+    return _result(
+        "safe",
+        f"{matched_count} of {len(annotated)} annotated tables carry over"
+        + (f", and the schema is renamed to '{new_schema}'." if schema_renamed else "."),
+        connection, live_tables,
+    )
+
+
+class ConnectionUpdateBlockedError(ValueError):
+    """
+    The requested repoint would orphan every existing annotation (or cannot
+    connect at all). Router maps this to 409 CONFLICT.
+
+    Subclasses ValueError so it must be caught BEFORE ValueError in routers —
+    same ordering constraint DatasourceInactiveError already has.
+    """
+
+
+async def _rekey_annotations_schema(
+    datasource_id: str, old_schema: str, new_schema: str, tenant_id: str, db: AsyncSession,
+) -> int:
+    """
+    Move every annotation row from `old_schema` to `new_schema`.
+
+    Annotations are keyed by schema NAME (uq_table_annotation is
+    (datasource_id, schema_name, table_name)), so a test->live cutover that
+    also renames the schema — EKYC_TEST -> EKYC — would otherwise strand all of
+    them under a name nobody browses, and the drift detector would 404 because
+    _scan() cannot find the configured schema live.
+
+    Safe against the unique constraints: the caller has already confirmed via
+    preview that the datasource has no rows under the new schema name (it is a
+    rename, not a merge).
+
+    Returns the number of rows moved, for the audit trail.
+    """
+    from app.db.models.annotation import ColumnAnnotation, TableAnnotation, TableRelationship
+
+    ds_uuid = uuid.UUID(datasource_id)
+    moved = 0
+
+    for model in (TableAnnotation, ColumnAnnotation, TableRelationship):
+        result = await db.execute(
+            sql_update(model)
+            .where(
+                model.datasource_id == ds_uuid,
+                model.schema_name   == old_schema,
+                model.tenant_id     == tenant_id,
+            )
+            .values(schema_name=new_schema)
+        )
+        moved += int(result.rowcount or 0)
+
+    return moved
+
+
+async def apply_connection_update(
+    datasource_id: str,
+    payload,
+    tenant_id:     str,
+    db:            AsyncSession,
+) -> dict:
+    """
+    Repoint a datasource at a different database, preserving its annotations.
+
+    Re-runs the preview SERVER-SIDE and refuses a blocked verdict — the
+    client's own preview result is never trusted, so a caller that skips the
+    UI or ignores the warning still cannot orphan an annotation set.
+
+    Returns {"datasource": <masked dict>, "preview": <preview dict>,
+             "annotations_rekeyed": int} so the caller can report what happened.
+
+    Raises:
+        ValueError                     — datasource not found for this tenant
+        ConnectionUpdateBlockedError   — verdict was "blocked"
+    """
+    preview = await preview_connection_update(datasource_id, payload, tenant_id, db)
+    if preview["verdict"] == "blocked":
+        raise ConnectionUpdateBlockedError(preview["reason"])
+
+    # Yes, this re-fetches and re-decrypts what preview_connection_update
+    # already resolved. Kept deliberately: preview is re-run server-side as a
+    # SECURITY boundary (the client's verdict is never trusted), and threading
+    # its internals back out would couple the two functions in a way that
+    # makes it easy to accidentally skip the re-check later. The cost is one
+    # SELECT — which the identity map largely absorbs — plus one AES decrypt,
+    # on an action an admin performs a handful of times a year. Not worth
+    # trading that isolation away.
+    ds = await _get_datasource(datasource_id, tenant_id, db)
+    old_schema = ds.default_schema or ""
+    new_schema = payload.default_schema
+
+    stored_credentials = decrypt(ds.encrypted_credentials)
+    merged_credentials = _merge_retained_file_credentials(
+        payload.credentials.model_dump(), stored_credentials
+    )
+
+    tls = payload.tls
+    tls_enabled = bool(tls and tls.enabled)
+
+    try:
+        # Core SQL UPDATE rather than ORM attribute mutation: this runs AFTER
+        # an awaited connection test, and service.retest_saved_datasource
+        # documents that an ORM flush in that position raises MissingGreenlet.
+        #
+        # last_tested_at/last_test_status/is_active mirror the retest path —
+        # we only get here on a successful connection, and repointing a
+        # deactivated datasource at a working database should revive it.
+        await db.execute(
+            sql_update(Datasource)
+            .where(Datasource.id == uuid.UUID(datasource_id))
+            .values(
+                engine=payload.engine.value,
+                host=payload.host,
+                port=payload.port,
+                database_name=payload.database,
+                oracle_connection_type=(
+                    payload.oracle_connection_type.value
+                    if payload.oracle_connection_type else None
+                ),
+                default_schema=new_schema,
+                auth_method=payload.auth_method.value,
+                encrypted_credentials=encrypt(merged_credentials),
+                tls_enabled=tls_enabled,
+                tls_verify_server_cert=(tls.verify_server_cert if tls_enabled else True),
+                tls_mode=(tls.mode if tls_enabled else None),
+                tls_ca_cert_path=(tls.ca_cert_path if tls_enabled else None),
+                tls_client_cert_path=(tls.client_cert_path if tls_enabled else None),
+                tls_client_key_path=(tls.client_key_path if tls_enabled else None),
+                last_tested_at=datetime.now(timezone.utc).replace(tzinfo=None),
+                last_test_status="success",
+                is_active=True,
+            )
+        )
+
+        rekeyed = 0
+        if old_schema and old_schema != new_schema:
+            rekeyed = await _rekey_annotations_schema(
+                datasource_id, old_schema, new_schema, tenant_id, db
+            )
+
+        await db.flush()
+    finally:
+        # MANDATORY, and in a finally so a half-applied update can never leave
+        # a cached pool that disagrees with the stored row.
+        #
+        # Pools are keyed by datasource_id alone and _get_pool() never compares
+        # the incoming config against the one the pool was built from, so
+        # WITHOUT this every subsequent read — schema browsing, drift
+        # detection, live NL-to-SQL — keeps hitting the OLD database and the
+        # whole feature silently appears to do nothing. invalidate() is a
+        # no-op when no pool exists, so the redundant call costs nothing.
+        await pool_manager.invalidate(datasource_id)
+
+    # Reload the ORM object from the database.
+    #
+    # NOT optional, and NOT what a second _get_datasource() would do. A plain
+    # select() returns the IDENTITY-MAPPED object without overwriting its
+    # already-loaded attributes (that is what populate_existing() exists to
+    # override), so re-selecting here would return this same instance and
+    # refresh nothing — pure wasted I/O that merely looks like a reload.
+    #
+    # The connection fields happen to be correct anyway, but only because
+    # SQLAlchemy 2.0 defaults ORM-enabled UPDATE to synchronize_session="auto"
+    # and every value above is a plain Python literal, so the "evaluate"
+    # strategy writes them onto the in-memory object. That is an undocumented
+    # dependency one edit from breaking: switch any value to a SQL expression
+    # (e.g. last_tested_at=func.now()), add a non-evaluable WHERE, or pass
+    # synchronize_session=False as a "performance tweak", and this endpoint
+    # silently starts returning the OLD host and port after a successful
+    # update.
+    #
+    # `updated_at` is ALREADY wrong without this: it comes from
+    # onupdate=func.now(), a Core-level default appended by the compiler and
+    # therefore absent from .values(), so "evaluate" never reconciles it — the
+    # 200 response reported an updated_at that contradicted the stored row.
+    #
+    # deactivate_datasource() already does exactly this for the same reason.
+    await db.refresh(ds)
+
+    # The AGE join graph is MERGE-only with no delete path, so the old
+    # database's JOINS_ON edges would otherwise survive forever and keep
+    # feeding NL-to-SQL join hints for relationships that no longer exist.
+    # Non-fatal: the row is already updated, and a stale graph degrades SQL
+    # generation rather than breaking it.
+    await _purge_stale_graphs(datasource_id, tenant_id, old_schema, new_schema)
+
+    return {
+        "datasource": _mask_sensitive_fields(ds),
+        "preview": preview,
+        "annotations_rekeyed": rekeyed,
+    }
+
+
+async def _purge_stale_graphs(
+    datasource_id: str, tenant_id: str, old_schema: str, new_schema: str,
+) -> None:
+    """
+    Drop graph state built from the OLD database. Best-effort throughout —
+    both graphs are derived caches that the next index/discovery run rebuilds.
+
+    Apache AGE: build_schema_graph_sync only ever MERGEs, so without an
+    explicit purge the previous database's join edges persist indefinitely and
+    find_join_paths_sync (which filters only on datasource_id) will keep
+    handing them to the SQL generator.
+
+    Neo4j: the knowledge-graph Column nodes carry embeddings and containment
+    ratios computed against the OLD database's actual data. Leaving them makes
+    the discovery review queue actively misleading rather than merely stale.
+    """
+    import asyncio
+    import logging as _logging
+
+    _log = _logging.getLogger(__name__)
+
+    for schema_name in {s for s in (old_schema, new_schema) if s}:
+        try:
+            from app.core.config import settings
+            from app.modules.nl_query.schema_graph import purge_schema_graph_sync
+
+            # Sync psycopg2 under the hood (AGE needs the LOAD/search_path
+            # session setup), hence to_thread — same pattern context_builder
+            # uses for build_schema_graph_sync.
+            await asyncio.to_thread(
+                purge_schema_graph_sync,
+                settings.database_url.replace("+asyncpg", ""),
+                datasource_id,
+                tenant_id,
+                schema_name,
+            )
+        except Exception:
+            _log.warning(
+                "AGE graph purge failed for datasource=%s schema=%s (non-fatal)",
+                datasource_id, schema_name, exc_info=True,
+            )
+
+    try:
+        from app.modules.knowledge_graph.neo4j_client import purge_datasource_columns
+
+        await purge_datasource_columns(datasource_id)
+    except Exception:
+        # Neo4j is optional infrastructure — a deployment without it must not
+        # fail a datasource update.
+        _log.info(
+            "Neo4j column purge skipped/failed for datasource=%s (non-fatal)",
+            datasource_id, exc_info=True,
+        )

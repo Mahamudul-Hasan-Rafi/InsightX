@@ -21,13 +21,12 @@
 
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import useSWR from "swr";
 import useSWRMutation from "swr/mutation";
 import Icon from "@/app/component/common/Icon";
-import { get, post, put } from "@/lib/utils/fetch.utils";
+import { post, put } from "@/lib/utils/fetch.utils";
 import { toast } from "@/lib/utils/toast.utils";
+import { useDatasources } from "@/lib/hooks/useDatasources";
 import {
-  getDatasources,
   getGlossaryTerms,
   putGlossaryTerm,
 } from "@/config/url.config";
@@ -36,16 +35,6 @@ import type {
   GlossaryTermCreatePayload,
   GlossaryTermUpdatePayload,
 } from "@/lib/types/interface/features/glossary.interface";
-
-// Lightweight local shape — same pattern web/app/insight/page.tsx uses for
-// its own Datasource type, rather than importing the fuller
-// DatasourceRecord from datasource.interface.ts for just these 4 fields.
-interface DatasourceOption {
-  id: string;
-  name: string;
-  default_schema: string | null;
-  last_test_status: string | null;
-}
 
 interface GlossaryTermModalProps {
   /** Pass an existing term to edit it; omit/null to create a new one. */
@@ -70,12 +59,12 @@ export default function GlossaryTermModal({
   // Only successfully-tested datasources are offered — same filter
   // web/app/insight/page.tsx's SourceSelector applies, since a term scoped
   // to a broken/untested connection has no schema worth referencing yet.
-  const { data: dsData, isLoading: loadingDatasources } = useSWR<{
-    data: DatasourceOption[];
-  }>(getDatasources, get);
-  const datasources = (dsData?.data ?? []).filter(
-    (d) => d.last_test_status === "success",
-  );
+  // Shared hook — see useDatasources' docstring for why every consumer of
+  // this endpoint must go through one fetcher (SWR caches by key alone, so
+  // competing fetchers on the same key corrupt each other's shape).
+  const { datasources, isLoading: loadingDatasources } = useDatasources({
+    connectedOnly: true,
+  });
 
   const { trigger: triggerCreate, isMutating: creating } = useSWRMutation(
     getGlossaryTerms(),

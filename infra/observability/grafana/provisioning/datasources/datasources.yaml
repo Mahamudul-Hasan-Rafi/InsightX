@@ -1,0 +1,96 @@
+# infra/observability/grafana/provisioning/datasources/datasources.yaml
+#
+# Story 116917 — datasources provisioned as code, so a fresh Grafana container
+# comes up already wired to Tempo/Prometheus/Loki with no manual setup.
+#
+# The tracesToLogs / derivedFields blocks below are what make the AC's
+# end-to-end story actually usable in the UI: from a Tempo span you can jump
+# to the log lines for that trace, and from a Loki line you can jump back to
+# the trace. That correlation depends on the trace_id that
+# app/core/logging_config.py writes into every log line.
+
+apiVersion: 1
+
+datasources:
+  - name: Tempo
+    type: tempo
+    uid: tempo
+    access: proxy
+    url: http://tempo:3200
+    isDefault: false
+    jsonData:
+      tracesToLogsV2:
+        datasourceUid: loki
+        spanStartTimeShift: -5m
+        spanEndTimeShift: 5m
+        filterByTraceID: true
+      tracesToMetrics:
+        datasourceUid: prometheus
+      nodeGraph:
+        enabled: true
+
+  - name: Prometheus
+    type: prometheus
+    uid: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    jsonData:
+      httpMethod: POST
+
+  - name: Loki
+    type: loki
+    uid: loki
+    access: proxy
+    url: http://loki:3100
+    jsonData:
+      derivedFields:
+        # Turns the "trace_id=<hex>" that logging_config.py's formatter emits
+        # into a clickable link through to the Tempo trace.
+        - name: TraceID
+          matcherRegex: "trace_id=([a-f0-9]+)"
+          url: "$${__value.raw}"
+          datasourceUid: tempo
+
+  # ── InsightX metadata database (read-only) ─────────────────────────────
+  #
+  # WHY A SQL DATASOURCE AT ALL: the most compliance-relevant data this
+  # product holds is never exported as a metric, and shouldn't be. Token
+  # spend, annotation coverage, PII classification and the audit trail all
+  # live in Postgres, and every one of them is naturally per-tenant,
+  # per-datasource or per-user — dimensions that would be unbounded
+  # cardinality on a Prometheus label but are just columns here. Three
+  # dashboards read through this datasource; none of them is possible
+  # without it.
+  #
+  # THE UID IS LOAD-BEARING: the committed dashboards reference the literal
+  # uid `postgres`. A datasource added by hand through the Grafana UI gets a
+  # random uid instead, and every panel then renders "Datasource postgres was
+  # not found" — the same trap documented for `prometheus` in
+  # external-grafana-datasource.yaml.
+  #
+  # CREATE A READ-ONLY ROLE FIRST — do not point this at the app's own user:
+  #   CREATE ROLE grafana_ro LOGIN PASSWORD '<pick-one>';
+  #   GRANT CONNECT ON DATABASE insightx_meta TO grafana_ro;
+  #   GRANT USAGE ON SCHEMA public TO grafana_ro;
+  #   GRANT SELECT ON ALL TABLES IN SCHEMA public TO grafana_ro;
+  #   ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  #     GRANT SELECT ON TABLES TO grafana_ro;
+  #
+  # Grafana also enforces read-only itself when `sslmode`/user permit it, but
+  # the grant is the guarantee — same reasoning as the read-only DB user for
+  # NL-to-SQL datasources.
+  - name: InsightX Metadata
+    type: postgres
+    uid: postgres
+    access: proxy
+    # Host/port/user come from the environment so no credential is committed.
+    url: ${GRAFANA_PG_HOST:-postgres:5432}
+    user: ${GRAFANA_PG_USER:-grafana_ro}
+    database: ${GRAFANA_PG_DATABASE:-insightx_meta}
+    secureJsonData:
+      password: ${GRAFANA_PG_PASSWORD}
+    jsonData:
+      sslmode: disable
+      postgresVersion: 1600
+      timescaledb: false

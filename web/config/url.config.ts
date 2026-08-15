@@ -113,6 +113,22 @@ export const getDatasourceSearch = (
   `${baseURL}/api/v1/datasources/${id}/search` +
   `?schema_name=${encodeURIComponent(schemaName)}&query=${encodeURIComponent(query)}`;
 
+/**
+ * POST dry-run a connection change on an EXISTING datasource.
+ * Body: DatasourcePayload minus `name`. Writes nothing; returns an overlap
+ * report saying how much annotation work would survive the repoint.
+ */
+export const postConnectionPreview = (id: string) =>
+  `${baseURL}/api/v1/datasources/${id}/connection-preview`;
+
+/**
+ * PUT apply a connection change. Same body as the preview. Preserves existing
+ * annotations (they are keyed by datasource + schema, not by host) and 409s
+ * if the change would orphan all of them.
+ */
+export const putDatasourceConnection = (id: string) =>
+  `${baseURL}/api/v1/datasources/${id}/connection`;
+
 /** PATCH deactivate a saved datasource (sets is_active=false without deleting). */
 export const patchDatasourceDeactivate = (id: string) =>
   `${baseURL}/api/v1/datasources/${id}/deactivate`;
@@ -175,6 +191,43 @@ export const deleteSchemaRelationship = (
  * Body: { datasource_id, schema_name, table_name, overwrite }
  */
 export const postGenerateAnnotations = `${baseURL}/api/v1/annotations/generate`;
+
+// ── Data Deviation Detection (US 116892) ────────────────────────────────────
+
+/** POST detect schema drift for a schema (read-only). No request body. */
+export const postDetectDeviations = (id: string, schemaName: string) =>
+  `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/detect-deviations`;
+
+/** POST re-detect and apply all schema deviations for a schema. No request body. */
+export const postReconcileDeviations = (id: string, schemaName: string) =>
+  `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/reconcile`;
+
+/**
+ * GET per-table drift flags for a schema.
+ *
+ * The table grid is built from a LIVE schema browse, so stale tables aren't in
+ * it — this is how the grid learns they still exist as annotations, and which
+ * live tables have review-pending changes.
+ */
+export const getDriftSummary = (id: string, schemaName: string) =>
+  `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/drift-summary`;
+
+/** DELETE a dropped table's annotation metadata permanently (only valid while is_stale). */
+export const deleteTableAnnotation = (
+  id: string,
+  schemaName: string,
+  tableName: string,
+) =>
+  `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/${encodeURIComponent(tableName)}`;
+
+/** DELETE a dropped column's annotation metadata permanently (only valid while is_stale). */
+export const deleteColumnAnnotation = (
+  id: string,
+  schemaName: string,
+  tableName: string,
+  columnName: string,
+) =>
+  `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/${encodeURIComponent(tableName)}/columns/${encodeURIComponent(columnName)}`;
 
 // ---------------------------------------------------------------------------
 // NL-to-SQL (M3) — natural language querying
@@ -266,6 +319,10 @@ export const getConversations = `${baseURL}/api/v1/chat/conversations`;
 export const getConversation = (id: string, limit?: number) =>
   `${baseURL}/api/v1/chat/conversations/${id}` +
   (limit ? `?limit=${limit}` : "");
+/** PATCH { title } — rename only; does not touch the conversation's messages. */
+export const patchConversation = (id: string) =>
+  `${baseURL}/api/v1/chat/conversations/${id}`;
+
 export const deleteConversation = (id: string) =>
   `${baseURL}/api/v1/chat/conversations/${id}`;
 
@@ -419,6 +476,113 @@ export const postChartImageArtifact = () =>
 
 /** POST { title, columns, rows, message_id, conversation_id } — saves a result table as a CSV artifact. */
 export const postCsvArtifact = () => `${baseURL}/api/v1/artifacts/csv`;
+
+// ---------------------------------------------------------------------------
+// Notifications & Alerts (M7) — the bell drawer + the admin activity trail.
+// ---------------------------------------------------------------------------
+
+/** GET the caller's notification feed (own rows + broadcasts, if admin). */
+export const getNotifications = (limit = 30, offset = 0, unreadOnly = false) =>
+  `${baseURL}/api/v1/notifications/?limit=${limit}&offset=${offset}` +
+  (unreadOnly ? "&unread_only=true" : "");
+
+/**
+ * GET just the unread count. Separate from the list because the badge polls
+ * and the drawer doesn't — no point transferring 30 rows to render one number.
+ */
+export const getNotificationsUnreadCount = `${baseURL}/api/v1/notifications/unread-count`;
+
+/** PATCH mark one notification as read. */
+export const patchNotificationRead = (id: string) =>
+  `${baseURL}/api/v1/notifications/${encodeURIComponent(id)}/read`;
+
+/** POST mark every notification the caller can see as read. */
+export const postNotificationsReadAll = `${baseURL}/api/v1/notifications/read-all`;
+
+/** GET the paginated, filterable activity trail (admin only). */
+export const getActivityLog = (params: {
+  limit?: number;
+  offset?: number;
+  userId?: string | null;
+  action?: string | null;
+  /**
+   * 'user'   — product actions (the Activity Log page)
+   * 'access' — sign-in/out events (the Users page's Access log)
+   * 'all'    — both
+   * Defaults to 'user' server-side; passed explicitly so the caller's
+   * intent is visible at the call site rather than inherited silently.
+   */
+  category?: "user" | "access" | "all" | null;
+  dateFrom?: string | null;
+  dateTo?: string | null;
+} = {}) => {
+  const search = new URLSearchParams();
+  search.set("limit", String(params.limit ?? 50));
+  search.set("offset", String(params.offset ?? 0));
+  if (params.userId) search.set("user_id", params.userId);
+  if (params.action) search.set("action", params.action);
+  if (params.category) search.set("category", params.category);
+  if (params.dateFrom) search.set("date_from", params.dateFrom);
+  if (params.dateTo) search.set("date_to", params.dateTo);
+  return `${baseURL}/api/v1/activity-log/?${search.toString()}`;
+};
+
+/**
+ * GET the action vocabulary for the filter dropdown (admin only), scoped to
+ * one page's category — offering 'Login' in the Activity Log's dropdown would
+ * let a user filter to a set that page never shows.
+ */
+export const getActivityLogActions = (
+  category: "user" | "access" | "all" = "user",
+) => `${baseURL}/api/v1/activity-log/actions?category=${category}`;
+
+// ---------------------------------------------------------------------------
+// User directory (M10) — the Users page's Directory tab. Read-only listing of
+// Keycloak realm users; creation/role assignment stay in Keycloak's console.
+// ---------------------------------------------------------------------------
+
+/** GET the realm user directory (admin only). */
+export const getUsers = (params: {
+  search?: string | null;
+  limit?: number;
+  offset?: number;
+} = {}) => {
+  const qs = new URLSearchParams();
+  qs.set("limit", String(params.limit ?? 50));
+  qs.set("offset", String(params.offset ?? 0));
+  if (params.search) qs.set("search", params.search);
+  return `${baseURL}/api/v1/users/?${qs.toString()}`;
+};
+
+// ---------------------------------------------------------------------------
+// External API & keys (M11) — the Developers page.
+//
+// Two different surfaces live here. The /admin/api-keys endpoints are ordinary
+// Keycloak-protected admin calls the Developers page makes. The /external/**
+// paths are NOT called by this app at all — they exist only so the page can
+// display accurate copy-pasteable examples and link to the live reference.
+// ---------------------------------------------------------------------------
+
+/** GET list / POST create share the collection URL — named per HTTP verb. */
+export const getApiKeys = `${baseURL}/api/v1/admin/api-keys`;
+export const postApiKey = `${baseURL}/api/v1/admin/api-keys`;
+
+/** GET the selectable scope vocabulary for the create-key form. */
+export const getApiKeyScopes = `${baseURL}/api/v1/admin/api-keys/scopes`;
+
+/** DELETE (soft-revoke) one key. */
+export const deleteApiKey = (id: string) =>
+  `${baseURL}/api/v1/admin/api-keys/${encodeURIComponent(id)}`;
+
+/**
+ * Public base for the third-party surface, shown in the API reference tab and
+ * in the curl sample. Derived from baseURL so the examples are actually
+ * runnable against this deployment instead of a placeholder host.
+ */
+export const externalApiBase = `${baseURL}/api/v1/external/nl-query`;
+
+/** Interactive Swagger UI covering ONLY the external surface. */
+export const externalApiDocs = `${baseURL}/external/docs`;
 
 // ---------------------------------------------------------------------------
 // Glossary (M8) — shared vocabulary + composer "@" mentions.

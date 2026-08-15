@@ -95,3 +95,54 @@ export const ENGINE_ICONS: Record<string, string> = {
   oracle: "🔶",
   mssql: "⚙️",
 };
+
+// ---------------------------------------------------------------------------
+// UI display maps
+//
+// Moved here from app/datasource/page.tsx so the page and the shared
+// ConnectionModal can both use them without one importing constants out of
+// the other. They sit next to ENGINES because they are keyed by the same
+// engine ids and must be updated together when an engine is added.
+// ---------------------------------------------------------------------------
+
+/**
+ * The engine-picker cards use short UI slugs (`postgres`), while the API and
+ * every stored record use EngineType (`postgresql`). This is the one-way map
+ * between them; ENGINE_DISPLAY[engine].slug goes back the other way.
+ */
+export const TO_ENGINE: Record<string, string> = {
+  oracle: "oracle",
+  postgres: "postgresql",
+  sqlserver: "mssql",
+};
+
+export const ENGINE_DISPLAY: Record<
+  string,
+  { slug: string; letter: string; color: string; label: string }
+> = {
+  oracle: {
+    slug: "oracle",
+    letter: "O",
+    color: "var(--engine-oracle)",
+    label: "Oracle DB",
+  },
+  postgresql: {
+    slug: "postgres",
+    letter: "P",
+    color: "var(--engine-postgresql)",
+    label: "PostgreSQL",
+  },
+  mssql: {
+    slug: "sqlserver",
+    letter: "S",
+    color: "var(--engine-mssql)",
+    label: "SQL Server",
+  },
+};
+
+/** Fallback TLS mode when an engine config doesn't specify one. */
+export const DEFAULT_TLS_MODE: Record<string, string> = {
+  oracle: "ssl",
+  postgresql: "require",
+  mssql: "encrypt",
+};

@@ -285,6 +285,40 @@ async def _execute_oracle(config: dict, sql: str, max_rows: int) -> dict:
                             "Could not set CURRENT_SCHEMA = %s: %s — continuing anyway.",
                             schema_name, e,
                         )
+
+                # ── Database-enforced read-only ───────────────────────────────
+                # The PostgreSQL executor has always run inside
+                # `conn.transaction(readonly=True)`; Oracle had NO equivalent,
+                # so the only thing standing between LLM-generated text and a
+                # destructive statement was sqlglot in sql_validator.py.
+                #
+                # Oracle is the engine where that gap matters most, for a
+                # reason that is easy to miss: DDL IMPLICITLY COMMITS. The
+                # incidental "nothing ever calls commit()" mitigation that
+                # covers stray DML is therefore worth exactly nothing against
+                # a DROP or TRUNCATE — Oracle commits those itself.
+                #
+                # Must be re-issued per BORROW, not once per pool: the
+                # transaction ends at the next commit/rollback and oracledb
+                # rolls back when the connection returns to the pool. Same
+                # per-borrow shape as call_timeout above and Postgres's
+                # SET statement_timeout.
+                #
+                # A write attempt now fails with ORA-01456 — see the handler
+                # below, which gives it a readable message instead of a raw
+                # driver string.
+                try:
+                    await cursor.execute("SET TRANSACTION READ ONLY")
+                except Exception as e:
+                    # Never silently downgrade to a writable session: if the
+                    # guard cannot be established, say so loudly. Execution
+                    # continues (sql_validator still applies) but an operator
+                    # needs to know the DB-level net is missing.
+                    logger.warning(
+                        "Could not set READ ONLY transaction on Oracle: %s — "
+                        "falling back to parser-only write protection.", e,
+                    )
+
                 # ── Execute the query ─────────────────────────────────────────────
                 # Direct await — no asyncio.wait_for wrapper.
                 # call_timeout set above handles the per-call deadline at the
@@ -305,12 +339,18 @@ async def _execute_oracle(config: dict, sql: str, max_rows: int) -> dict:
                     #   will receive ORA-00942 even for tables that are fully
                     #   annotated in M2.
                     #
-                    # DBA FIX — ask the database admin to run one of:
+                    # DBA FIX — ask the database admin to run one of these.
+                    # PREFER Option B: a datasource registered for NL-to-SQL
+                    # should be a READ-ONLY user with the narrowest grant that
+                    # works. That credential-level restriction is the only
+                    # write protection that holds independently of both the
+                    # language model and the SQL parser; everything else in
+                    # this file is defence in depth behind it.
                     #
-                    #   Option A — grant access to all tables in the schema:
+                    #   Option A — broad, convenient, NOT least-privilege:
                     #     GRANT SELECT ANY TABLE TO <api_user>;
                     #
-                    #   Option B — grant access table by table:
+                    #   Option B — grant access table by table (preferred):
                     #     GRANT SELECT ON EKYC.account TO <api_user>;
                     #     GRANT SELECT ON EKYC.customer TO <api_user>;
                     #     (repeat for each table you want InsightX to query)
@@ -569,7 +609,28 @@ def _mssql_maybe_add_top(sql: str, max_rows: int) -> str:
 
 
 def _sync_run_mssql_query(conn: Any, sql: str, max_rows: int) -> dict:
-    """Runs on a worker thread via asyncio.to_thread — conn/cursor are pyodbc's sync API."""
+    """
+    Runs on a worker thread via asyncio.to_thread — conn/cursor are pyodbc's sync API.
+
+    The rollback in the finally does TWO jobs, and both matter:
+
+    1. WRITE PROTECTION. T-SQL has no `SET TRANSACTION READ ONLY`, and
+       `ApplicationIntent=ReadOnly` is NOT a security control — it only
+       triggers read-only routing in an Always On availability group, and
+       writes still succeed on a standalone instance. Rolling back is the
+       only in-process guard available. SQL Server DDL *is* transactional
+       (unlike Oracle's), so this covers DROP/TRUNCATE as well as DML.
+       It does not stop non-transactional side effects such as xp_cmdshell
+       or linked-server calls — for those, the read-only DB user is the
+       answer, not this.
+    2. CONNECTION HYGIENE. pyodbc defaults autocommit=False, so every
+       execute opened an implicit transaction that was never committed or
+       rolled back — and _MssqlThreadPool.release puts the connection
+       straight back on the idle queue. Every query was leaving an open
+       transaction holding locks, indefinitely. asyncpg and oracledb both
+       roll back on release; this hand-rolled pool does not, so it has to
+       happen here.
+    """
     cursor = conn.cursor()
     try:
         cursor.execute(sql)
@@ -582,6 +643,12 @@ def _sync_run_mssql_query(conn: Any, sql: str, max_rows: int) -> dict:
             cursor.close()
         except Exception:
             pass
+        try:
+            conn.rollback()
+        except Exception:
+            # A rollback failure means the connection is in a bad state;
+            # log it rather than masking the query's own exception.
+            logger.warning("MSSQL rollback after query failed", exc_info=True)
 
 
 async def _execute_mssql(config: dict, sql: str, max_rows: int) -> dict:

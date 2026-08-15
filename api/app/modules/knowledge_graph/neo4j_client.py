@@ -92,3 +92,50 @@ async def run_write(cypher: str, **params: Any) -> None:
     driver = get_driver()
     async with driver.session() as session:
         await session.run(cypher, **params)
+
+
+async def purge_datasource_columns(datasource_id: str) -> int:
+    """
+    Delete every Column node (and its SIMILAR_TO edges, via DETACH) for one
+    datasource.
+
+    Called when a datasource is repointed at a different database
+    (datasources.service._purge_stale_graphs). The discovery pipeline is
+    MERGE-only and has no other delete path, so without this the nodes keep:
+
+      - embeddings generated from the OLD database's column annotations, and
+      - containment ratios that were measured by sampling the OLD database's
+        actual data (containment_verifier queries live rows).
+
+    That second one matters most: a reviewer would see "97% containment,
+    exact" on a candidate whose numbers came from a database this datasource
+    no longer points at. Stale is one thing; confidently wrong is worse.
+
+    Returns the number of nodes deleted. Never raises — Neo4j is optional
+    infrastructure and a deployment without it must not fail a datasource
+    update.
+    """
+    try:
+        driver = get_driver()
+        async with driver.session() as session:
+            result = await session.run(
+                "MATCH (c:Column {datasource_id: $ds_id}) "
+                "DETACH DELETE c "
+                "RETURN count(c) AS deleted",
+                ds_id=str(datasource_id),
+            )
+            record = await result.single()
+            deleted = int(record["deleted"]) if record else 0
+
+        if deleted:
+            logger.info(
+                "Neo4j: purged %d Column node(s) for datasource=%s",
+                deleted, datasource_id,
+            )
+        return deleted
+    except Exception:
+        logger.warning(
+            "Neo4j: column purge failed for datasource=%s (non-fatal)",
+            datasource_id, exc_info=True,
+        )
+        return 0

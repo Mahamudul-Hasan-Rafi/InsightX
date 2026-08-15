@@ -34,6 +34,18 @@ def _parse_uuid(value: str) -> uuid.UUID:
         raise ValueError(f"Invalid UUID: {value!r}")
 
 
+class AnnotationNotStaleError(Exception):
+    """
+    Raised by delete_stale_table_annotation()/delete_stale_column_annotation()
+    when asked to hard-delete a row that isn't is_stale — i.e. it still
+    exists in the live schema. Deleting annotation metadata is only ever
+    offered in the UI for dropped tables/columns (US 116892); a live row's
+    annotation is edited via the normal PUT save flow instead, never deleted
+    outright. Router maps this to 409 Conflict, distinct from the plain
+    ValueError -> 404 "not found" case.
+    """
+
+
 async def get_table_annotations(
     datasource_id: str,
     schema_name:   str,
@@ -64,15 +76,139 @@ async def get_table_annotations(
         "schema_name":        schema_name,
         "table_name":         table_name,
         "description":        tbl_row.description if tbl_row else None,
+        "needs_review":       bool(tbl_row.needs_review) if tbl_row else False,
+        "is_stale":           bool(tbl_row.is_stale) if tbl_row else False,
         "column_annotations": [
             {
-                "column_name":     r.column_name,
-                "annotation":      r.annotation,
-                "pii_flag":        bool(r.pii_flag),
-                "sensitivity_tag": r.sensitivity_tag,
+                "column_name":      r.column_name,
+                "annotation":       r.annotation,
+                "pii_flag":         bool(r.pii_flag),
+                "sensitivity_tag":  r.sensitivity_tag,
+                # Schema deviation tracking (US 116892) — deliberately NOT
+                # filtered by is_stale here: stale rows must keep appearing
+                # so the UI can render them greyed out/struck through
+                # instead of disappearing.
+                "data_type":        r.data_type,
+                "last_verified_at": r.last_verified_at.isoformat() if r.last_verified_at else None,
+                "needs_review":     bool(r.needs_review),
+                "is_stale":         bool(r.is_stale),
             }
             for r in col_rows
         ],
+    }
+
+
+async def get_schema_drift_summary(
+    datasource_id: str,
+    schema_name:   str,
+    tenant_id:     str,
+    db:            AsyncSession,
+) -> dict:
+    """
+    Per-table drift flags for a whole schema, in two queries (US 116892).
+
+    Exists because the Data Source page's table grid is built from a LIVE
+    schema browse. That has two consequences the story's acceptance criteria
+    care about:
+
+      1. A table marked is_stale no longer exists live, so it is absent from
+         the browse and would vanish from the dictionary entirely — but the AC
+         says stale items must be "shown greyed out / struck through rather
+         than disappearing". The grid has to learn about them from somewhere,
+         and this is that somewhere.
+
+      2. The AC wants a drift banner "on any table with pending deviations".
+         Opening all N tables to discover which ones need review is not a
+         thing anyone will do, so the grid needs the flags up front.
+
+    Column counts are aggregated in SQL rather than by fetching every column
+    row: a wide banking schema has thousands of columns and the grid only ever
+    renders the counts.
+    """
+    from sqlalchemy import func as sa_func
+
+    ds_uuid = _parse_uuid(datasource_id)
+
+    tbl_rows = (
+        await db.execute(
+            select(
+                TableAnnotation.table_name,
+                TableAnnotation.needs_review,
+                TableAnnotation.is_stale,
+                TableAnnotation.description,
+            ).where(
+                TableAnnotation.datasource_id == ds_uuid,
+                TableAnnotation.schema_name   == schema_name,
+                TableAnnotation.tenant_id     == tenant_id,
+            )
+        )
+    ).all()
+
+    col_rows = (
+        await db.execute(
+            select(
+                ColumnAnnotation.table_name,
+                sa_func.count().filter(ColumnAnnotation.is_stale.is_(True)).label("stale_count"),
+                sa_func.count().filter(ColumnAnnotation.needs_review.is_(True)).label("review_count"),
+                sa_func.count().filter(ColumnAnnotation.is_stale.is_(False)).label("live_count"),
+            )
+            .where(
+                ColumnAnnotation.datasource_id == ds_uuid,
+                ColumnAnnotation.schema_name   == schema_name,
+                ColumnAnnotation.tenant_id     == tenant_id,
+            )
+            .group_by(ColumnAnnotation.table_name)
+        )
+    ).all()
+
+    summary: dict[str, dict] = {}
+    for name, needs_review, is_stale, description in tbl_rows:
+        summary[name] = {
+            "table_name":                name,
+            "needs_review":              bool(needs_review),
+            "is_stale":                  bool(is_stale),
+            "stale_column_count":        0,
+            "needs_review_column_count": 0,
+            # US 116892 follow-up: distinct from needs_review, which is
+            # reserved for GENUINE drift (dropped/retyped/revived items).
+            # put_table_annotations() never creates a TableAnnotation row
+            # without a description (see its own comment), so a row with
+            # description IS NULL is reliably a stub reconcile just created
+            # for a table nobody has ever annotated — a "go describe me"
+            # nudge, not a "something changed, re-verify" alert.
+            "is_undocumented":           not description or not description.strip(),
+        }
+
+    for name, stale_count, review_count, live_count in col_rows:
+        entry = summary.setdefault(name, {
+            "table_name":                name,
+            "needs_review":              False,
+            # A table with only ColumnAnnotation rows and no TableAnnotation
+            # row is reachable (put_table_annotations only creates the parent
+            # when a description is given). Treat it as stale when every one
+            # of its columns is, so the same orphan case the detector now
+            # handles is also visible here.
+            "is_stale":                  int(live_count or 0) == 0,
+            "stale_column_count":        0,
+            "needs_review_column_count": 0,
+            # No TableAnnotation row at all -> no description either.
+            "is_undocumented":           True,
+        })
+        entry["stale_column_count"]        = int(stale_count or 0)
+        entry["needs_review_column_count"] = int(review_count or 0)
+
+    tables = sorted(summary.values(), key=lambda t: t["table_name"])
+    drift_tables = [
+        t for t in tables
+        if t["is_stale"] or t["needs_review"]
+        or t["stale_column_count"] > 0 or t["needs_review_column_count"] > 0
+    ]
+
+    return {
+        "datasource_id":     datasource_id,
+        "schema_name":       schema_name,
+        "tables":            tables,
+        "drift_table_count": len(drift_tables),
     }
 
 
@@ -109,6 +245,10 @@ async def put_table_annotations(
             db.add(tbl_row)
     else:
         tbl_row.description = desc
+        # Hitting "Save annotations" is the admin's "I reviewed this" signal
+        # (US 116892) — is_stale is NEVER cleared here, only reconciliation
+        # reviving a live table does that.
+        tbl_row.needs_review = False
 
     # Upsert / delete column annotations
     for item in payload.annotations:
@@ -132,7 +272,23 @@ async def put_table_annotations(
         # compliance tag along with it.
         has_content = bool(text) or pii_flag or bool(sensitivity_tag)
 
-        if has_content:
+        # US 116892 — a row can ALSO be worth keeping purely for deviation
+        # tracking, with no human content at all: the deviation detector
+        # stubs in empty ColumnAnnotation rows (data_type + needs_review/
+        # is_stale set) for new/retyped/dropped columns. The frontend always
+        # resends every visible column on every save, even ones whose text
+        # is still empty — without this check, the very next manual save
+        # would silently delete that stub via the has_content branch below
+        # and destroy the tracking data. Checking all three tracking signals
+        # (not just data_type is not None) matters because the dropped_table
+        # cascade can mark is_stale=True on a row that a human annotated
+        # BEFORE this feature ever scanned that table (data_type still NULL
+        # on it) — that row must be protected too.
+        has_tracking = col_row is not None and (
+            col_row.data_type is not None or col_row.needs_review or col_row.is_stale
+        )
+
+        if has_content or has_tracking:
             if col_row is None:
                 db.add(ColumnAnnotation(
                     datasource_id=ds_uuid,
@@ -148,6 +304,10 @@ async def put_table_annotations(
                 col_row.annotation      = text
                 col_row.pii_flag        = pii_flag
                 col_row.sensitivity_tag = sensitivity_tag
+                # Manual save = "admin reviewed this" (US 116892). Never
+                # touch is_stale/data_type/last_verified_at here — those are
+                # owned exclusively by the deviation detector/reconcile flow.
+                col_row.needs_review    = False
         elif col_row is not None:
             await db.delete(col_row)
 
@@ -557,6 +717,90 @@ async def delete_datasource_annotations(
     await db.execute(sa_delete(TableAnnotation).where(TableAnnotation.datasource_id == ds_uuid))
     await db.execute(sa_delete(ColumnAnnotation).where(ColumnAnnotation.datasource_id == ds_uuid))
     await db.execute(sa_delete(TableRelationship).where(TableRelationship.datasource_id == ds_uuid))
+    await db.flush()
+
+
+async def delete_stale_column_annotation(
+    datasource_id: str,
+    schema_name:   str,
+    table_name:    str,
+    column_name:   str,
+    tenant_id:     str,
+    db:            AsyncSession,
+) -> None:
+    """
+    Hard-deletes ONE column's annotation row (US 116892 follow-up) — only
+    ever offered in the UI on a column the deviation detector already marked
+    is_stale=true (dropped from the live schema). Unlike reconcile's own
+    is_stale soft-delete, this permanently removes the row: an admin has
+    decided the tracking history for a column that no longer exists isn't
+    worth keeping around.
+    """
+    ds_uuid = _parse_uuid(datasource_id)
+    row = (await db.execute(
+        select(ColumnAnnotation).where(
+            ColumnAnnotation.datasource_id == ds_uuid,
+            ColumnAnnotation.schema_name   == schema_name,
+            ColumnAnnotation.table_name    == table_name,
+            ColumnAnnotation.column_name   == column_name,
+            ColumnAnnotation.tenant_id     == tenant_id,
+        )
+    )).scalar_one_or_none()
+    if row is None:
+        raise ValueError(f"Column annotation {table_name}.{column_name!r} not found")
+    if not row.is_stale:
+        raise AnnotationNotStaleError(
+            f"Column {table_name}.{column_name!r} still exists in the live schema"
+        )
+    await db.delete(row)
+    await db.flush()
+
+
+async def delete_stale_table_annotation(
+    datasource_id: str,
+    schema_name:   str,
+    table_name:    str,
+    tenant_id:     str,
+    db:            AsyncSession,
+) -> None:
+    """
+    Hard-deletes a whole table's annotation record — the TableAnnotation row
+    (if one exists; per deviation_detector.py's orphan-column case a dropped
+    table may only have ColumnAnnotation rows) plus every ColumnAnnotation
+    row for that table, regardless of each column's individual is_stale
+    value. Only ever offered in the UI once the table itself is is_stale, at
+    which point reconcile's own cascade has already marked every one of its
+    still-tracked columns is_stale too — this is a deliberate full purge of
+    that table's history, not a per-column soft-delete.
+    """
+    ds_uuid = _parse_uuid(datasource_id)
+    tbl_row = (await db.execute(
+        select(TableAnnotation).where(
+            TableAnnotation.datasource_id == ds_uuid,
+            TableAnnotation.schema_name   == schema_name,
+            TableAnnotation.table_name    == table_name,
+            TableAnnotation.tenant_id     == tenant_id,
+        )
+    )).scalar_one_or_none()
+
+    col_rows = (await db.execute(
+        select(ColumnAnnotation).where(
+            ColumnAnnotation.datasource_id == ds_uuid,
+            ColumnAnnotation.schema_name   == schema_name,
+            ColumnAnnotation.table_name    == table_name,
+            ColumnAnnotation.tenant_id     == tenant_id,
+        )
+    )).scalars().all()
+
+    if tbl_row is None and not col_rows:
+        raise ValueError(f"No annotation record found for table {table_name!r}")
+    if tbl_row is not None and not tbl_row.is_stale:
+        raise AnnotationNotStaleError(f"Table {table_name!r} still exists in the live schema")
+
+    if tbl_row is not None:
+        await db.delete(tbl_row)
+    for col_row in col_rows:
+        await db.delete(col_row)
     await db.flush()
 
 

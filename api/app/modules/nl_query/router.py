@@ -24,7 +24,7 @@ All endpoints follow the exact same auth pattern as datasources/ and annotations
 import logging
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 
 from app.core.guards import get_allowed_tables, require_role
 from app.db.session import get_db
@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.nl_query import service
 from app.modules.nl_query import llm_client
+from app.modules.notifications.activity_service import record_request_activity
 from app.modules.nl_query.schemas import (
     ExecuteSQLRequest,
     ExecuteSQLResponse,
@@ -110,10 +111,12 @@ async def ollama_health():
     ),
 )
 async def run_nl_query(
-    datasource_id: str,
-    payload:       NLQueryRequest,
-    db:            DB,
-    current_user:  dict = Depends(require_role("api:datasource:read")),
+    datasource_id:    str,
+    payload:          NLQueryRequest,
+    db:               DB,
+    background_tasks: BackgroundTasks,
+    request:          Request,
+    current_user:     dict = Depends(require_role("api:datasource:read")),
 ) -> NLQueryResponse:
     """Full NL-to-SQL pipeline in a single request."""
     try:
@@ -126,6 +129,26 @@ async def run_nl_query(
             db=db,
             allowed_tables=get_allowed_tables(current_user),
         )
+
+        # M7 Story 116900 — activity trail. NOTE: this covers the REST surface
+        # only. Chat-originated questions never reach run_query() — chat's
+        # pipeline writes its own NLQueryHistory row — so they are logged
+        # separately in chat/service.py. Both are needed for full coverage.
+        record_request_activity(
+            background_tasks,
+            current_user=current_user,
+            request=request,
+            action="query_executed",
+            resource_type="datasource",
+            resource_id=datasource_id,
+            details={
+                "schema_name": payload.schema_name,
+                "row_count":   result.get("row_count"),
+                "exec_ms":     result.get("exec_ms"),
+                "source":      "rest",
+            },
+        )
+
         return NLQueryResponse(**result)
 
     except ValueError as exc:

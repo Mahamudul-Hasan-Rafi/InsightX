@@ -30,16 +30,23 @@ from pathlib import Path
 from typing import Annotated, TypeAlias
 
 import aiofiles
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.guards import get_allowed_datasources, get_allowed_tables, require_role
 from app.db.session import get_db
 from app.modules.datasources import service
-from app.modules.datasources.service import DatasourceInactiveError
+from app.modules.notifications.activity_service import record_request_activity
+from app.modules.datasources.service import (
+    ConnectionUpdateBlockedError,
+    DatasourceInactiveError,
+    MissingCredentialFileError,
+)
 from app.modules.datasources.schemas import (
     ColumnMetaListResponse,
+    ConnectionPreviewResponse,
+    DatasourceConnectionUpdate,
     DatasourceListResponse,
     DatasourcePayload,
     DatasourceResponse,
@@ -214,6 +221,7 @@ async def create_datasource(
     payload:          DatasourcePayload,
     db:               DB,
     background_tasks: BackgroundTasks,
+    request:          Request,
     current_user:     dict = Depends(require_role("api:datasource:create")),
 ) -> DatasourceResponse:
     """
@@ -235,6 +243,18 @@ async def create_datasource(
         background_tasks.add_task(
             _sync_keycloak_roles_for_new_datasource,
             datasource_id=result["id"],
+        )
+
+        # M7 Story 116900 — activity trail. Also after the response; never
+        # raises (see notifications/activity_service.log_activity).
+        record_request_activity(
+            background_tasks,
+            current_user=current_user,
+            request=request,
+            action="datasource_created",
+            resource_type="datasource",
+            resource_id=result["id"],
+            details={"name": result.get("name"), "engine": result.get("engine")},
         )
 
         return DatasourceResponse(**result)
@@ -533,6 +553,203 @@ async def sync_relationships(
     return {"status": "accepted", "datasource_id": datasource_id, "schema_name": schema_name}
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Connection update — repoint an existing datasource (preview, then apply)
+#
+# Registered BEFORE the /{datasource_id} DELETE route is irrelevant here (the
+# paths don't collide), but note both routes carry a literal suffix so they
+# can never be mistaken for a path parameter.
+#
+# ROLE CHOICE: both use "api:datasource:create". There is no *:update role
+# anywhere in this codebase, and inventing one would need it provisioned in
+# Keycloak before anybody could use the feature. Repointing a datasource is
+# strictly more powerful than creating one, so reusing the create role is the
+# conservative reading rather than a loosening.
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.post(
+    "/{datasource_id}/connection-preview",
+    response_model=ConnectionPreviewResponse,
+    summary="Dry-run a connection change and report annotation overlap",
+    description=(
+        "Tests the supplied connection details against an EXISTING datasource "
+        "and reports how much of its current annotation work would survive "
+        "the change — without writing anything or disturbing the live "
+        "connection pool.\n\n"
+        "The `verdict` field drives the UI: `safe` to apply, `warn` to apply "
+        "with visible consequences, `blocked` to refuse. A blocked verdict is "
+        "re-checked independently by PUT /{id}/connection, so ignoring it "
+        "client-side achieves nothing.\n\n"
+        "Always HTTP 200 for a reachable datasource — a failed database "
+        "connection is a valid result reported in the body, not an HTTP error."
+    ),
+)
+async def preview_connection_update(
+    datasource_id: str,
+    payload:       DatasourceConnectionUpdate,
+    db:            DB,
+    current_user:  dict = Depends(require_role("api:datasource:create")),
+) -> ConnectionPreviewResponse:
+    try:
+        result = await service.preview_connection_update(
+            datasource_id = datasource_id,
+            payload       = payload,
+            tenant_id     = current_user["tenant_id"],
+            db            = db,
+        )
+        return ConnectionPreviewResponse(**result)
+
+    # Before ValueError — MissingCredentialFileError subclasses it, and a
+    # missing wallet upload is a 400 the caller can act on, not a 404.
+    except MissingCredentialFileError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to preview connection change: {exc}",
+        )
+
+
+@router.put(
+    "/{datasource_id}/connection",
+    response_model=DatasourceResponse,
+    summary="Repoint a datasource at a different database, keeping its annotations",
+    description=(
+        "Applies new connection details to an existing datasource. Existing "
+        "table/column annotations are PRESERVED (they are keyed by datasource "
+        "and schema, not by host), and are re-keyed automatically if the "
+        "schema name changed.\n\n"
+        "Re-runs the preview server-side and returns 409 if the change would "
+        "orphan every annotation — in that case the data source should be "
+        "onboarded fresh instead.\n\n"
+        "After applying, run schema-drift detection "
+        "(POST /api/v1/annotations/{ds}/{schema}/detect-deviations) to see "
+        "exactly what changed in the new database."
+    ),
+)
+async def apply_connection_update(
+    datasource_id:    str,
+    payload:          DatasourceConnectionUpdate,
+    db:               DB,
+    background_tasks: BackgroundTasks,
+    request:          Request,
+    current_user:     dict = Depends(require_role("api:datasource:create")),
+) -> DatasourceResponse:
+    try:
+        result = await service.apply_connection_update(
+            datasource_id = datasource_id,
+            payload       = payload,
+            tenant_id     = current_user["tenant_id"],
+            db            = db,
+        )
+
+    # ConnectionUpdateBlockedError subclasses ValueError, so it MUST be caught
+    # first or a blocked update would surface as a 404.
+    except ConnectionUpdateBlockedError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except MissingCredentialFileError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to update connection: {exc}",
+        )
+
+    datasource = result["datasource"]
+    preview    = result["preview"]
+    new_schema = datasource.get("default_schema")
+
+    # Roles are derived from the live table list, so a repoint can expose
+    # tables that have no table:{name}:read role yet. Same helper the create
+    # path uses; it already accepts only_datasource_id.
+    #
+    # Known limitation (pre-existing): the sync is create-only, so roles for
+    # tables that disappeared are left dangling. Harmless — they simply grant
+    # access to nothing — but worth knowing before auditing Keycloak.
+    background_tasks.add_task(
+        _sync_keycloak_roles_for_new_datasource,
+        datasource_id=datasource_id,
+    )
+
+    # Re-embed the NEW schema for M3. This is the same full-schema job
+    # /reconcile schedules, and it is what evicts embeddings describing the
+    # old database (context_builder deletes rows for tables not in the fresh
+    # keep-list) and rebuilds the AGE join graph that _purge_stale_graphs
+    # just cleared.
+    if new_schema:
+        background_tasks.add_task(
+            _reindex_schema_after_connection_update,
+            datasource_id=datasource_id,
+            schema_name=new_schema,
+            tenant_id=current_user["tenant_id"],
+        )
+
+    record_request_activity(
+        background_tasks,
+        current_user=current_user,
+        request=request,
+        action="datasource_updated",
+        resource_type="datasource",
+        resource_id=datasource_id,
+        details={
+            "name":                datasource.get("name"),
+            "engine":              datasource.get("engine"),
+            "host":                datasource.get("host"),
+            "database":            datasource.get("database_name"),
+            "schema":              new_schema,
+            "verdict":             preview.get("verdict"),
+            "matched_tables":      preview.get("overlap", {}).get("matched_count"),
+            "missing_tables":      preview.get("overlap", {}).get("missing_count"),
+            "annotations_rekeyed": result.get("annotations_rekeyed", 0),
+        },
+    )
+
+    return DatasourceResponse(**datasource)
+
+
+async def _reindex_schema_after_connection_update(
+    datasource_id: str,
+    schema_name:   str,
+    tenant_id:     str,
+) -> None:
+    """
+    Background re-embed of the whole schema after a repoint.
+
+    Own AsyncSessionLocal because background tasks run after the request's
+    session has committed and closed — the same pattern annotations' auto-
+    reindex and the M7 activity writer already use. Never raises: the
+    datasource row is already updated, and a failed reindex is recoverable by
+    the next explicit /index or /reconcile.
+    """
+    from app.db.session import AsyncSessionLocal
+    from app.modules.nl_query.context_builder import index_schema
+
+    async with AsyncSessionLocal() as db:
+        try:
+            result = await index_schema(
+                datasource_id = datasource_id,
+                schema_name   = schema_name,
+                tenant_id     = tenant_id,
+                db            = db,
+            )
+            await db.commit()
+            logger.info(
+                "Reindexed after connection update: datasource=%s schema=%s result=%s",
+                datasource_id, schema_name, result,
+            )
+        except Exception as exc:
+            await db.rollback()
+            logger.warning(
+                "Reindex after connection update failed (non-fatal): "
+                "datasource=%s schema=%s err=%s",
+                datasource_id, schema_name, exc,
+            )
+
+
 @router.patch(
     "/{datasource_id}/deactivate",
     response_model=DatasourceResponse,
@@ -571,18 +788,32 @@ async def deactivate_datasource(
     ),
 )
 async def delete_datasource(
-    datasource_id: str,
-    db:            DB,
-    current_user:  dict = Depends(require_role("api:datasource:delete")),
+    datasource_id:    str,
+    db:               DB,
+    background_tasks: BackgroundTasks,
+    request:          Request,
+    current_user:     dict = Depends(require_role("api:datasource:delete")),
 ) -> None:
     """
     Deletes a saved datasource. Returns 204 No Content on success.
     """
     try:
-        await service.delete_datasource(
+        deleted_name = await service.delete_datasource(
             datasource_id = datasource_id,
             tenant_id     = current_user["tenant_id"],
             db            = db,
+        )
+
+        # M7 Story 116900 — activity trail. The name is carried in details
+        # because the id points at a row that no longer exists.
+        record_request_activity(
+            background_tasks,
+            current_user=current_user,
+            request=request,
+            action="datasource_deleted",
+            resource_type="datasource",
+            resource_id=datasource_id,
+            details={"name": deleted_name},
         )
 
     except ValueError as exc:

@@ -26,6 +26,11 @@ export interface ConversationSummary {
   updated_at: string;
 }
 
+/** Body for PATCH /chat/conversations/{id} — rename only. */
+export interface ConversationRenamePayload {
+  title: string;
+}
+
 export interface ChatMessageRecord {
   id: string;
   role: "user" | "assistant";

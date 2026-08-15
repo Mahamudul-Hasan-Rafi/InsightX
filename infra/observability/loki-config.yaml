@@ -1,0 +1,46 @@
+# infra/observability/loki-config.yaml
+#
+# Minimal single-binary Loki for local/staging log storage (Story 116917).
+# Logs arrive from the OTel Collector's otlphttp exporter and carry the
+# trace_id emitted by app/core/logging_config.py's formatter, which is what
+# makes Grafana's logs↔traces correlation work.
+
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+  grpc_listen_port: 9096
+  log_level: warn
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: /loki
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+
+schema_config:
+  configs:
+    - from: 2024-01-01
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+limits_config:
+  # Accepting out-of-order writes matters here: spans and logs from the same
+  # request can arrive interleaved after batching, and rejecting them would
+  # silently lose exactly the lines you want next to a trace.
+  reject_old_samples: false
+  allow_structured_metadata: true
+
+# Enables Grafana's "logs → trace" jump by promoting the OTLP trace id.
+tracing:
+  enabled: false

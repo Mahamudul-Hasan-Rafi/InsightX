@@ -476,7 +476,9 @@ body {
    (appended; do not remove welcome/redux-test styles above)
    ───────────────────────────────────────────────────────────────────────────── */
 
-/* Spinner: used in Test Connection / Save buttons */
+/* Spinner: the app-wide loading indicator (component/common/Spinner.tsx).
+   Colors go through the semantic aliases (--border/--accent), not the raw
+   gray/blue tokens, so it re-themes automatically with the rest of the UI. */
 @keyframes ix-spin {
   to {
     transform: rotate(360deg);
@@ -486,10 +488,11 @@ body {
   display: inline-block;
   width: 0.85em;
   height: 0.85em;
-  border: 2px solid var(--gray-300);
-  border-top-color: var(--blue-600);
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
   border-radius: 50%;
   animation: ix-spin 0.65s linear infinite;
   vertical-align: text-bottom;
   margin-right: 0.4rem;
+  flex-shrink: 0;
 }

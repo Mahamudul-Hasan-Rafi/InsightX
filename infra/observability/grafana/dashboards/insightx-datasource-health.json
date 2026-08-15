@@ -1,0 +1,189 @@
+{
+  "uid": "insightx-datasource-health",
+  "title": "InsightX \u2014 Datasource Health",
+  "tags": [
+    "insightx",
+    "datasource",
+    "pool"
+  ],
+  "description": "Target-datasource connection pools. Requires the instruments added to app/core/datasource_pool.py.",
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "### Is the target database reachable, saturated, or fine?\n**Read the timeout-cause panel first.** An acquire timeout has two completely different causes and they look identical in a bare error:\n\n- `unreachable` \u2014 the pool holds **zero** connections, so nothing can be exhausted. The host/port is not answering: firewall, VPN, listener down.\n- `exhausted` \u2014 connections exist but none came free. Raise `DATASOURCE_POOL_MAX_SIZE`, or find the query holding one too long.\n\nDiagnosing this took days once, because none of these signals existed."
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Acquire timeouts by CAUSE \u2014 unreachable vs exhausted",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Any non-zero 'unreachable' means a network/host problem, not a tuning problem.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (insightx_cause, insightx_engine) (rate(insightx_datasource_acquire_timeouts_total[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "{{insightx_engine}} \u2014 {{insightx_cause}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8
+          },
+          "unit": "reqps"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Connections checked out (busy) by engine",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Approaching DATASOURCE_POOL_MAX_SIZE (default 10) means real saturation.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (insightx_engine) (insightx_datasource_pool_connections)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "{{insightx_engine}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Time waiting for a pooled connection (p95 / p99)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Healthy is sub-millisecond \u2014 a pooled connection should be instant.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 14
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, insightx_engine) (rate(insightx_datasource_acquire_duration_milliseconds_bucket[$__rate_interval])))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "p95 {{insightx_engine}}"
+        },
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.99, sum by (le, insightx_engine) (rate(insightx_datasource_acquire_duration_milliseconds_bucket[$__rate_interval])))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "p99 {{insightx_engine}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8
+          },
+          "unit": "ms"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Target-database query duration (p95) \u2014 the actual SQL",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Includes acquire time \u2014 compare against the panel to its left to separate 'slow query' from 'slow to get a connection'.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 14
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(insightx_nl_query_node_duration_milliseconds_bucket{insightx_node=\"sql_executor\"}[$__rate_interval])))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "p95 sql_executor"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8
+          },
+          "unit": "ms"
+        },
+        "overrides": []
+      }
+    }
+  ],
+  "templating": {
+    "list": []
+  }
+}

@@ -1,0 +1,169 @@
+{
+  "uid": "insightx-llm-db",
+  "title": "InsightX — LLM & Database",
+  "description": "LLM latency and metadata-DB pool usage. NOTE: there is no DB query-duration metric — this SQLAlchemy instrumentor emits db.client.connections.usage and NOTHING else, so a 'query duration' panel here queried a metric that is never produced and always read 'No data'. Metadata-DB latency is available from Tempo spans; TARGET-datasource latency is on the Datasource Health dashboard.",
+  "tags": [
+    "insightx",
+    "llm",
+    "database"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "purpose",
+        "label": "Purpose",
+        "type": "custom",
+        "query": "sql,narrative,annotation",
+        "includeAll": true,
+        "multi": true,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "LLM latency p95 by purpose",
+      "description": "sql / narrative / annotation are the three purposes llm_factory routes on, each independently switchable between Ollama and OpenRouter (M9) — so a jump in one line usually means a provider or model changed under it.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, insightx_llm_purpose) (rate(insightx_llm_duration_milliseconds_bucket{insightx_llm_purpose=~\"$purpose\"}[5m])))",
+          "legendFormat": "{{insightx_llm_purpose}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "LLM latency p95 by provider / model",
+      "description": "The comparison that makes M9's provider switch measurable: Ollama vs OpenRouter, per model, on the same axis.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, insightx_llm_provider, insightx_llm_model) (rate(insightx_llm_duration_milliseconds_bucket[5m])))",
+          "legendFormat": "{{insightx_llm_provider}} / {{insightx_llm_model}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "LLM call rate by purpose",
+      "description": "Volume alongside latency — a p95 that improves because traffic collapsed is not an improvement.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (insightx_llm_purpose) (rate(insightx_llm_duration_milliseconds_count[5m]))",
+          "legendFormat": "{{insightx_llm_purpose}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Metadata DB — connection pool usage",
+      "description": "From SQLAlchemyInstrumentor on the metadata engine. Pool size and overflow are DATABASE_POOL_SIZE / DATABASE_MAX_OVERFLOW; sustained saturation here means requests are queueing on a connection, which surfaces as latency on every route at once.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (pool_name, state) (db_client_connections_usage)",
+          "legendFormat": "{{pool_name}} — {{state}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ]
+    }
+  ]
+}

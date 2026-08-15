@@ -30,6 +30,7 @@ import useSWR from "swr";
 import useSWRMutation from "swr/mutation";
 
 import Icon from "@/app/component/common/Icon";
+import Spinner from "@/app/component/common/Spinner";
 import ConfirmModal from "@/app/component/modal/ConfirmModal";
 import {
   getInsightVersions,
@@ -182,7 +183,10 @@ export default function VersionTimeline({
   if (isLoading) {
     return (
       <div style={{ padding: 24 }}>
-        <span className="pill pill-blue">Loading history…</span>
+        <span className="pill pill-blue">
+          <Spinner size={11} style={{ margin: 0 }} />
+          Loading history…
+        </span>
       </div>
     );
   }

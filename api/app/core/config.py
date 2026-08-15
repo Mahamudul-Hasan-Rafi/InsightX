@@ -90,8 +90,8 @@ class Settings(BaseSettings):
 
     # --- BFF OAuth / session cookies ---
     # redirect_uri must be registered in Keycloak as a valid Redirect URI.
-    redirect_uri: str = "http://localhost:8091/api/auth/callback"
-    frontend_url: str = "http://localhost:5500"
+    redirect_uri: str = "http://10.11.200.109:8091/api/auth/callback"
+    frontend_url: str = "http://10.11.200.109:5500"
 
     # Set cookie_secure=True in production (requires HTTPS).
     # SameSite=lax allows the Keycloak redirect (GET) to carry the state cookie.
@@ -252,6 +252,94 @@ class Settings(BaseSettings):
     # --workers), not a hard global limit if that ever changes.
     public_share_rate_limit_max_requests: int = 30
     public_share_rate_limit_window_seconds: int = 60
+
+    # ── M7 — Notifications & Alerts (Feature 107131) ─────────────────────────
+    # Story 116899: a chat turn whose END-TO-END wall time (LLM + SQL +
+    # narrative, NOT just the SQL exec_ms the executors already measure)
+    # exceeds this raises an insight_ready / insight_failed notification so the
+    # user can navigate away and come back to it. The story specifies a simple
+    # config value, deliberately not a per-user preference.
+    notification_long_running_query_seconds: int = 10
+
+    # Story 116900 — suspicious-activity rule thresholds. See
+    # app/modules/notifications/suspicious_activity.py; each rule is
+    # "more than N of this action within W minutes".
+    suspicious_failed_login_threshold: int = 5
+    suspicious_failed_login_window_minutes: int = 10
+    suspicious_export_threshold: int = 10
+    suspicious_export_window_minutes: int = 5
+    # Business hours (inclusive start, exclusive end) IN
+    # suspicious_business_timezone. Activity outside this window raises an
+    # off-hours alert. Defaults span 07:00–21:00, wide enough that ordinary
+    # late work doesn't trip it. Set both to 0 to disable the rule entirely.
+    suspicious_business_hours_start: int = 7
+    suspicious_business_hours_end: int = 21
+    # The timezone those hours are expressed in — an IANA name, e.g.
+    # "Asia/Dhaka". MUST be set for a non-UTC deployment.
+    #
+    # This rule used to read the SERVER's local time on the reasoning that an
+    # on-prem server sits in the same timezone as the branch staff. Containers
+    # break that assumption: neither the Dockerfile nor docker-compose sets
+    # TZ, so the container runs UTC and the window silently shifts by the
+    # deployment's offset. On UTC+6 that inverted the rule outright — alerting
+    # through the whole local morning while missing genuine late-evening
+    # activity. Naming the timezone explicitly is the only way this can be
+    # correct in a container.
+    suspicious_business_timezone: str = "UTC"
+    # Don't re-raise the same rule for the same subject more often than this.
+    # Without it, one burst of activity produces one alert per logged event.
+    suspicious_alert_cooldown_minutes: int = 60
+
+    # ── M11 — External API (Feature 107135, Story 116901) ────────────────────
+    # Per-API-KEY limit on /api/v1/external/nl-query (not per-IP — see
+    # app/core/rate_limiter.py's key_func note for why). The story specifies
+    # "e.g. 60 requests/min"; full quota-management tooling is out of scope.
+    # Same single-process caveat as the public_share limiter above.
+    external_api_rate_limit_max_requests: int = 60
+    external_api_rate_limit_window_seconds: int = 60
+
+    # ── Observability — OpenTelemetry (Story 116917) ─────────────────────────
+    # DEFAULT OFF, deliberately. When otel_enabled is false, app/core/
+    # observability.py::setup_observability() is a no-op: no providers are
+    # installed, no exporter is created, and get_tracer() hands back the SDK's
+    # no-op tracer — so the instrumentation scattered through graph.py,
+    # llm_factory.py and socket_handlers.py costs nothing and, critically,
+    # never tries to reach a collector that isn't running. `docker compose up`
+    # without the observability profile therefore behaves exactly as before.
+    #
+    # Turn it on with the profile: `docker compose --profile observability up`
+    # (see docker-compose.yml, which sets these vars for the app service).
+    otel_enabled: bool = False
+    otel_service_name: str = "insightx-api"
+    # Export traces? Set false for a METRICS-ONLY deployment — i.e. you have a
+    # Prometheus but no Tempo/Jaeger. Spans are still created and timed locally
+    # (that's what the LLM/node duration histograms measure), they're just
+    # never shipped anywhere, so there's no exporter retrying against a
+    # trace endpoint that doesn't exist. Metrics are unaffected.
+    otel_traces_enabled: bool = True
+    # OTLP over HTTP (port 4318), not gRPC (4317) — see requirements.txt for
+    # why the HTTP exporter is the one pinned.
+    otel_exporter_otlp_endpoint: str = "http://otel-collector:4318"
+    # 1.0 = sample everything (the story's "100% in staging"). Lower it in
+    # production; ParentBased means a sampled trace stays sampled end-to-end
+    # rather than producing half-recorded traces.
+    otel_traces_sampler_ratio: float = 1.0
+    # Whether to attach generated SQL text to spans. OFF by default: the story
+    # requires spans record STRUCTURE (durations, table names, row counts) and
+    # never literal data. Even without parameter values, a WHERE clause can
+    # embed a literal, so this stays an explicit debugging opt-in.
+    # Ship application logs over OTLP to the collector (→ Loki). Separate
+    # from otel_traces_enabled because the metrics-only deployment has no
+    # Loki either — see infra/observability/otel-collector-metrics-only.yaml,
+    # whose pipeline accepts metrics ONLY. Leaving this on there would make
+    # every batch retry against a /v1/logs endpoint that isn't listening.
+    otel_logs_enabled: bool = True
+    otel_capture_sql: bool = False
+    # Comma-separated URL substrings excluded from HTTP tracing. /docs is here
+    # because the compose healthcheck hits it every 5 seconds — otherwise the
+    # trace backend fills with healthcheck spans and nothing else.
+    otel_excluded_urls: str = "docs,openapi.json,external/docs,external/openapi.json"
+
 
 @lru_cache()
 def get_settings() -> Settings:

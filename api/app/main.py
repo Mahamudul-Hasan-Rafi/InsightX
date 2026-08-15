@@ -20,6 +20,9 @@ from contextlib import asynccontextmanager
 import socketio
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.docs import get_swagger_ui_html
+from fastapi.openapi.utils import get_openapi
+from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import text
 
 from app.db.session import engine
@@ -28,7 +31,14 @@ from app.core.config import settings
 from app.core.engines_config import ENGINES
 from app.core.keycloak_roles import sync_keycloak_roles
 from app.core.datasource_pool import pool_manager, start_idle_reaper
+from app.core.logging_config import configure_logging
 from app.core.object_storage import ensure_bucket
+from app.core.observability import (
+    instrument_fastapi,
+    instrument_sqlalchemy,
+    setup_observability,
+    shutdown_observability,
+)
 from app.modules.auth.router import router as auth_router
 from app.modules.datasources.router import router as datasources_router
 from app.modules.datasources.schemas import EngineType
@@ -42,6 +52,11 @@ from app.modules.glossary.router import router as glossary_router
 from app.modules.model_config.router import router as model_config_router
 from app.modules.knowledge_graph.router import router as knowledge_graph_router
 from app.modules.public_share.router import router as public_share_router
+from app.modules.notifications.router import router as notifications_router
+from app.modules.notifications.router import activity_router as activity_log_router
+from app.modules.users.router import router as users_router
+from app.modules.external_api.router import router as external_api_router
+from app.modules.external_api.router import admin_router as api_keys_router
 
 # Register all ORM models with Base.metadata (import side-effects)
 import app.db.models.annotation  # noqa: F401 — registers models with Base.metadata
@@ -55,6 +70,9 @@ import app.db.models.insight_share    # noqa: F401  ← M6 share/embed tokens
 import app.db.models.glossary    # noqa: F401  ← M8 tools glossary
 import app.db.models.model_config  # noqa: F401  ← M9 tenant model configuration
 import app.db.models.token_usage   # noqa: F401  ← M9 Story 115263 per-call token log
+import app.db.models.notification  # noqa: F401  ← M7 in-app notifications
+import app.db.models.activity_log  # noqa: F401  ← M7 Story 116900 system-wide activity trail
+import app.db.models.api_key       # noqa: F401  ← M11 Story 116901 external API keys
 
 logger = logging.getLogger(__name__)
 
@@ -115,6 +133,17 @@ async def lifespan(app: FastAPI):
       Disposes of the connection pool cleanly so no connections are leaked.
     """
     # --- Startup ---
+    # Logging first, and HERE rather than at import time: uvicorn installs its
+    # own logging config during startup and would overwrite a dictConfig
+    # applied any earlier. See app/core/logging_config.py.
+    configure_logging()
+
+    # Instrument the metadata-DB engine before the DDL below runs. Note the
+    # migration shims further down each fail-and-pass inside their own
+    # transaction by design, so a few errored DB spans per boot are expected
+    # and are not a signal of anything wrong.
+    instrument_sqlalchemy(engine)
+
     assert set(e.value for e in EngineType) == set(ENGINES), (
         "EngineType enum and ENGINES config are out of sync"
     )
@@ -142,6 +171,23 @@ async def lifespan(app: FastAPI):
         # this shim does not attempt to add).
         "ALTER TABLE column_annotations ADD COLUMN pii_flag BOOLEAN NOT NULL DEFAULT FALSE",
         "ALTER TABLE column_annotations ADD COLUMN sensitivity_tag VARCHAR(20)",
+        # M2 additions — Data Deviation Detection tracking columns (User
+        # Story 116892). See database/migrations/019_add_deviation_tracking.sql
+        # for the fully idempotent version, including the indexes this shim
+        # does not attempt to add.
+        "ALTER TABLE column_annotations ADD COLUMN data_type VARCHAR(255)",
+        "ALTER TABLE column_annotations ADD COLUMN last_verified_at TIMESTAMPTZ",
+        "ALTER TABLE column_annotations ADD COLUMN needs_review BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE column_annotations ADD COLUMN is_stale BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE table_annotations ADD COLUMN needs_review BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE table_annotations ADD COLUMN is_stale BOOLEAN NOT NULL DEFAULT FALSE",
+        # M9 additions — token-usage cost accuracy. See
+        # database/migrations/024_token_usage_cost_accuracy.sql. Without
+        # these the ORM INSERT names columns the table doesn't have, and
+        # record_usage_safe swallows the error — so usage logging would stop
+        # silently and the dashboard would just quietly flatline.
+        "ALTER TABLE token_usage_log ADD COLUMN cached_tokens INTEGER",
+        "ALTER TABLE token_usage_log ADD COLUMN is_estimated BOOLEAN NOT NULL DEFAULT TRUE",
     ]
     for stmt in _new_columns:
         try:
@@ -149,6 +195,34 @@ async def lifespan(app: FastAPI):
                 await conn.execute(text(stmt))
         except Exception:
             pass  # Column already exists — expected on every run after the first
+
+    # Constraint shims. Separate from _new_columns because these are DROP+ADD
+    # pairs, not ADD COLUMN, and both statements must land in the SAME
+    # transaction or a failure between them leaves the table unconstrained.
+    #
+    # activity_log.chk_al_action gains 'datasource_updated' for the
+    # connection-update feature. This one matters more than a missing column
+    # would: log_activity() writes best-effort in its own session and swallows
+    # errors, so on an unmigrated database the audit row for every datasource
+    # update would be silently rejected rather than surfacing as an error.
+    # See database/migrations/023_add_datasource_updated_action.sql.
+    _constraint_shims = [
+        """
+        ALTER TABLE activity_log DROP CONSTRAINT IF EXISTS chk_al_action;
+        ALTER TABLE activity_log ADD CONSTRAINT chk_al_action CHECK (action IN (
+            'login', 'login_failed', 'logout',
+            'query_executed',
+            'datasource_created', 'datasource_updated', 'datasource_deleted',
+            'insight_created', 'insight_shared', 'export_downloaded'
+        ));
+        """,
+    ]
+    for stmt in _constraint_shims:
+        try:
+            async with engine.begin() as conn:
+                await conn.exec_driver_sql(stmt)
+        except Exception:
+            pass  # Table not created yet, or already in the desired shape
 
     # M3: ensure pgvector and AGE extensions + M3 tables exist.
     # The migration SQL handles this properly, but we add a safety net here
@@ -194,6 +268,9 @@ async def lifespan(app: FastAPI):
     except Exception:
         logger.exception("Neo4j driver shutdown failed (non-fatal).")
     await engine.dispose()
+    # Flush buffered spans/metrics — without this the last batch is dropped
+    # when the process exits, which is exactly the window a crash lives in.
+    shutdown_observability()
 
 
 def create_app() -> FastAPI:
@@ -249,11 +326,83 @@ def create_app() -> FastAPI:
     # a loud docstring is much safer than interleaving public and private
     # endpoints in the otherwise uniformly-authed insights router.
     app.include_router(public_share_router, prefix="/api/v1/public", tags=["M6 — Public Share"])
+    app.include_router(notifications_router, prefix="/api/v1/notifications", tags=["M7 — Notifications & Alerts"])
+    # Same module as the notifications router above — the activity trail is what
+    # the suspicious-activity rules read to decide whether to raise a
+    # security_alert notification, so the two ship together. Separate router
+    # object only because it needs its own URL prefix.
+    app.include_router(activity_log_router, prefix="/api/v1/activity-log", tags=["M7 — Activity Log"])
+    app.include_router(users_router, prefix="/api/v1/users", tags=["M10 — User Directory"])
     app.include_router(glossary_router, prefix="/api/v1/glossary", tags=["M8 — Tools Glossary"])
     app.include_router(model_config_router, prefix="/api/v1/model-config", tags=["M9 — Model Configuration"])
     app.include_router(knowledge_graph_router, prefix="/api/v1/knowledge-graph", tags=["Knowledge Graph — Schema Matching"])
+    # M11 — key management is internal/admin; the external surface it issues
+    # credentials for is mounted separately below and authenticates on an
+    # X-API-Key header instead of a Keycloak session.
+    app.include_router(api_keys_router, prefix="/api/v1/admin/api-keys", tags=["M11 — API Keys"])
+    app.include_router(external_api_router, prefix="/api/v1/external/nl-query", tags=["M11 — External API"])
+
+    # Public-friendly docs for JUST the external surface (Story 116901).
+    _mount_external_docs(app)
 
     return app
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# M11 — dedicated OpenAPI surface for the external API
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _mount_external_docs(app: FastAPI) -> None:
+    """
+    Serve Swagger UI at /external/docs covering ONLY /api/v1/external/**.
+
+    Why not a mounted sub-application: mounting a second FastAPI at /external
+    would make every external route reachable at a SECOND live URL
+    (/external/nl-query/...) alongside its real one, and a mounted app does not
+    inherit this app's CORS middleware — two behaviour differences to explain
+    forever, for a docs page. Filtering this app's own route table instead
+    means the published spec describes exactly the paths that actually serve
+    traffic, because they ARE those route objects.
+
+    The main /docs still lists these routes too. That is intentional — an
+    InsightX admin looking at the full API should see what they are exposing;
+    /external/docs simply omits everything an integrator has no access to.
+    """
+    external_routes = [
+        route for route in app.routes
+        if getattr(route, "path", "").startswith("/api/v1/external/")
+    ]
+
+    @app.get("/external/openapi.json", include_in_schema=False)
+    async def external_openapi() -> JSONResponse:  # noqa: D401
+        return JSONResponse(
+            get_openapi(
+                title="InsightX External API",
+                version="1.0.0",
+                description=(
+                    "Natural-language querying for third-party applications.\n\n"
+                    "**Authentication** — send your secret key in an `X-API-Key` "
+                    "header. Keys are minted by an InsightX administrator on the "
+                    "Developers page and are shown exactly once; there is no way "
+                    "to recover one afterwards.\n\n"
+                    "**Scopes** — `nl_query:execute` to run queries, "
+                    "`datasource:read` to list the datasources a key can reach.\n\n"
+                    "**Rate limit** — requests are limited per key; exceeding the "
+                    "limit returns `429`.\n\n"
+                    "Generated SQL is always read-only: the same safety validator "
+                    "the in-app pipeline uses rejects anything that is not a plain "
+                    "SELECT before it reaches your database."
+                ),
+                routes=external_routes,
+            )
+        )
+
+    @app.get("/external/docs", include_in_schema=False)
+    async def external_docs() -> HTMLResponse:  # noqa: D401
+        return get_swagger_ui_html(
+            openapi_url="/external/openapi.json",
+            title="InsightX External API — Reference",
+        )
 
 
 # -------------------------------------------------------------------------
@@ -273,7 +422,19 @@ sio = socketio.AsyncServer(
 )
 register_chat_socket_handlers(sio)
 
+# Story 116917 — install the tracer/meter providers BEFORE anything that
+# creates spans. No-op unless OTEL_ENABLED=true, so this line changes nothing
+# for a default deployment. See app/core/observability.py.
+setup_observability()
+
 fastapi_app = create_app()
+
+# Auto-instrument every route (all M1-M11 routers) with request/response
+# spans. Applied to the FastAPI instance, NOT the socketio.ASGIApp below —
+# that wrapper is not a FastAPI object and instrumenting it would raise.
+# Socket.IO traffic never reaches FastAPI, which is why the chat pipeline
+# starts its own root span in chat/socket_handlers.py.
+instrument_fastapi(fastapi_app)
 
 # Module-level app instance — uvicorn points at `app.main:app`
 app = socketio.ASGIApp(sio, other_asgi_app=fastapi_app)

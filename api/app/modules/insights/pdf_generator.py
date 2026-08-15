@@ -26,6 +26,7 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import cm
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+from app.core.richtext import markdown_to_flowables
 from app.db.models.chat import ChatMessage
 
 # Keeps the PDF a reasonable size for a "report", not a data export — the
@@ -74,7 +75,9 @@ def render_conversation_pdf(
             continue
 
         if msg.content:
-            story.append(Paragraph(_escape(msg.content), _narrative_style))
+            # Assistant narratives are Markdown (see app/core/richtext.py) —
+            # convert rather than escape, or '**' prints literally.
+            story.extend(markdown_to_flowables(msg.content, _narrative_style))
 
         if msg.sql:
             story.append(Paragraph(_escape(msg.sql), _sql_style))

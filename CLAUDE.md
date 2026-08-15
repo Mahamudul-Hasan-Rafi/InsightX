@@ -20,22 +20,22 @@ Heavily comment the generated code for explainability.
 
 Only `web/` and `api/` are active today. `infra/`, `job/`, and `mcp/` are placeholders.
 
-**Module status at a glance** (`M5`–`M11` are effectively unstarted beyond what's noted; see
-`CLAUDE.local.md` for the full gap analysis against `docs/local/requirements.md`):
+**Module status at a glance** (see `CLAUDE.local.md` for the full gap analysis against
+`docs/local/requirements.md`):
 
 | Module                             | Status             | Notes                                                                                                                                                                                                                                                  |
 | ---------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | M1 — Datasource Onboarding         | ✅ Complete        | Kerberos is wired but non-functional today — needs Oracle Thick Mode init, not called anywhere; always returns `UNSUPPORTED_CONFIG`                                                                                                                    |
-| M2 — Data Dictionary / Annotations | ✅ Complete        | Includes AI-assisted description generation (SSE)                                                                                                                                                                                                      |
+| M2 — Data Dictionary / Annotations | ✅ Complete        | Includes AI-assisted description generation (SSE) **and Data Deviation Detection** (US 116892 — schema-drift detect/reconcile; see Module 2 section below)                                                                                            |
 | M3 — NL-to-SQL + Chat              | ✅ Complete        | 9 of 12 `VISUALIZATION_SPEC.md` vizTypes are auto-detected; `waterfall_chart`/`sankey_diagram`/`gauge_chart` have frontend components but no backend producer yet                                                                                      |
 | M4 — Insights & Shared Artifacts   | ✅ Complete        | An insight = a whole-conversation PDF REPORT. "Save as insight" from chat either creates a new report (v1) or bumps an existing report to a new version (v2, v3, …) by regenerating its PDF from the current conversation state                        |
 | M5 — Insight History & Versioning  | ✅ Complete        | `insight_versions` + `insight_audit_log`; per-version PDF, timeline + narrative-diff UI, non-destructive restore (~50 ms)                                                                                                                              |
 | M6 — Export Insight                | 🟡 Mostly complete | PDF-only export with the AC's filename pattern, public/private share links, embed widget with watermark. **No scheduled email export** (no scheduler/SMTP in the repo, and no user story written for it)                                               |
-| M7 — Notifications & Alerts        | ⬜ Not started     | `NotificationsDrawer` in the frontend is a static mock fed from dummy data, no backend                                                                                                                                                                 |
+| M7 — Notifications & Alerts        | ✅ Complete        | Real `activity_log` + `notifications` tables, suspicious-activity detection rules, admin-only Activity Log page, `NotificationsDrawer` wired to live SWR-polled data (see Module 7 section below)                                                     |
 | M8 — Tools Glossary                | 🟡 Partial         | CRUD + datasource scoping + chat "@" mention integration done; no full-text search, CSV/JSON import-export, or term versioning                                                                                                                         |
 | M9 — Model Configuration           | 🟡 Partial         | Per-tenant Ollama + OpenRouter provider selection, encrypted OpenRouter API key, live re-config (no restart). Settings modal in the frontend is real. No LM Studio, no other cloud providers, no token usage tracking, no per-provider benchmarking UI |
 | M10 — Auth & RBAC/ABAC             | 🟡 Partial         | Real Keycloak OIDC/PKCE + coarse RBAC + per-resource (datasource/table) scoping; no true ABAC (PII/sensitivity tags are captured but never enforced), no SAML, no MFA, no permission-matrix UI, no auth audit log                                      |
-| M11 — API/SDK/Widgets              | ⬜ Not started     | Only FastAPI's default `/docs`; no SDK, GraphQL, widgets, rate limiting, or webhooks. `developers/page.tsx` is a non-functional mock                                                                                                                   |
+| M11 — API/SDK/Widgets              | 🟡 Partial         | Real external NL-to-SQL API (`/api/v1/external/nl-query`) gated by hashed API keys, admin key-management UI on the Developers page, per-key rate limiting, filtered Swagger docs at `/external/docs`. No SDK package, no GraphQL, no webhooks (see Module 11 section below) |
 
 ---
 
@@ -172,6 +172,32 @@ Docker Compose maps the frontend to host port `5500` (container listens on `5500
   - **The one deliberate exception:** `component/visualization/theme.ts`'s `FALLBACK` map. Canvas cannot read CSS variables, so charts resolve tokens at runtime via `resolveThemeColors()` (a probe element + 1×1 canvas that normalises `oklch`/`color-mix` to `rgb()`); `FALLBACK` is a flattened snapshot used only for the SSR/first-paint frame, overwritten on mount. Refresh it if you change a brand seed — a stale entry costs one frame, never a permanently off-brand chart.
   - Tailwind utilities (`bg-brand`, `text-ink`, `border-line`, …) come from the `@theme inline` bridge at the bottom of `globals.css` and resolve to the same tokens, so class-based and CSS-based styling can't drift apart.
 - **HTTP layer** — all API calls go through `web/lib/utils/fetch.utils.ts` (`get`, `post`, `put`, `del`, `patch`). It wraps `authFetch` from `web/lib/utils/auth-fetch.utils.ts`, which adds `credentials: 'include'` (sends HttpOnly auth cookies) and redirects to `/api/auth/login` on 401.
+- **One fetcher per SWR key — this is a correctness rule, not style.** SWR
+  caches by the SERIALIZED KEY ALONE; the fetcher is not part of cache
+  identity. Two components subscribing to the same URL with different fetchers
+  therefore FIGHT over one entry, and whichever fetched last decides the shape
+  the other reads. This shipped as a real crash: `/datasource` unwrapped the
+  `{data, count}` envelope while `/insight` and the glossary modal did not, so
+  navigating insight → datasource handed the page an object where it expected
+  an array and `datasources.find(...)` threw, taking down the whole page (note
+  `.length` on an object is `undefined`, so the list silently rendered nothing
+  rather than erroring — only `.find()` actually required an array). Any
+  endpoint read from more than one component gets a shared hook that owns the
+  key AND the fetcher — see `web/lib/hooks/useDatasources.ts`.
+- **Drill-down / tab state belongs in the URL, not `useState`.** `/insight`
+  (`?chat=`, `?insight=`), `/datasource` (`?ds=`, `?table=`, `?tab=`, `?sub=`),
+  `/developers` and `/users` (`?tab=`) all derive their view from search params
+  rather than mirroring them into state, so refresh and Back/Forward behave and
+  any view is linkable. Derive, don't mirror — an effect copying the param into
+  state creates a window where the URL and the view disagree. Entering a level
+  uses `router.push`; flipping a tab uses `router.replace` (pushing would make
+  Back walk every tab you glanced at). `useSearchParams()` needs a Suspense
+  boundary, which is why these pages are split into an inner component plus a
+  wrapper default export.
+- **`app/error.tsx`** is the app-wide error boundary (Next 16: the recovery
+  prop is `unstable_retry`, NOT the `reset` of Next 13-15 — `reset` only
+  re-renders, `unstable_retry` re-fetches). It does not cover `app/layout.tsx`
+  itself; that would need `global-error.tsx`, deliberately not added.
 - **Data fetching is SWR-only.** Every wired page (`datasource`, `glossary`, `insight`, sidebar conversation/insight lists) uses `useSWR`/`useSWRMutation` exclusively — there is no separate "getter/fetcher" abstraction layer beyond `fetch.utils.ts`. When adding a new module's frontend, follow this same pattern: add URLs to `url.config.ts`, call `get`/`post`/`del` as the SWR fetcher, don't write a bespoke `useEffect` fetch.
 - **Redux Toolkit is present but effectively unused for product state.** `lib/redux/store.ts` only registers the leftover demo `counterSlice`, and `useAppSelector`/`useAppDispatch` appear nowhere outside `component/dev/ReduxTest.tsx`. Real app state lives in React Context (auth — `AuthProvider.tsx`), SWR caches (almost everything else), or local `useState`/`useRef` (chat state in `insight/page.tsx`). Don't reach for Redux for a new feature unless explicitly asked — it isn't the established pattern despite being in `package.json`.
 - **TypeScript types** live in `web/lib/types/interface/features/` (e.g. `datasource.interface.ts`, `auth.interface.ts`, `annotation.interface.ts`, `glossary.interface.ts`, `chat.interface.ts`, `insight.interface.ts`, `artifact.interface.ts`, `visualization.interface.ts`). These mirror the backend Pydantic models — keep them in sync when changing schemas. (NL-query response types are the one exception — they're currently inlined in `insight/page.tsx` rather than a dedicated interface file.)
@@ -195,7 +221,7 @@ api/app/modules/<module>/
   drivers/       ← per-engine adapters (datasources only)
 ```
 
-Active modules today: `datasources`, `annotations`, `nl_query` (+ `agent/` LangGraph subpackage), `chat`, `insights`, `artifacts`, `glossary`, `auth`.
+Active modules today: `datasources`, `annotations`, `nl_query` (+ `agent/` LangGraph subpackage), `chat`, `insights`, `artifacts`, `glossary`, `auth`, `notifications` (M7), `external_api` (M11).
 
 **Authentication:** `get_current_user()` in `api/app/core/security.py` resolves the caller from the `access_token` HttpOnly cookie (BFF flow) or an `Authorization: Bearer` header (service-to-service), verifying the JWT against Keycloak's JWKS (cached ~1h, 300s clock leeway, forces one refresh on an unrecognized `kid`). When `KEYCLOAK_URL` is empty it returns a hardcoded dev user so all endpoints work locally without Keycloak.
 
@@ -236,6 +262,18 @@ Key files: `api/app/modules/auth/router.py`, `api/app/core/security.py`, `api/ap
 
 **Keycloak registration requirement:** `REDIRECT_URI` must be added to the Keycloak client's valid Redirect URIs. Default dev value: `http://localhost:8091/api/auth/callback`.
 
+**User directory (`GET /api/v1/users`, admin-only).** Backs the Users page's
+Directory tab by listing realm users through Keycloak's Admin REST API, reusing
+`_get_admin_token()` from `api/app/core/keycloak_roles.py` so there is exactly
+one place that knows how this app authenticates to that API. There is **no
+`users` table** — Keycloak is the source of truth for identity, and mirroring
+it into Postgres would go stale the moment someone is added or disabled there.
+Deliberately READ-ONLY (no create/disable/role-assign — those stay in
+Keycloak's console, which has the audit trail and permission model for them).
+Always returns HTTP 200: an absent or unreachable Keycloak comes back as
+`directory_available: false` with a reason, so the page explains itself instead
+of showing an empty table that reads as "no users exist".
+
 **What's not here (M10 gaps):** no SAML 2.0, no local username/password + MFA (auth is exclusively Keycloak OIDC), no permission-matrix admin UI (role assignment happens only in Keycloak's own admin console or via the auto-sync script above), no persisted auth audit log (only `print()` statements in `auth/router.py`), no API-key management for service accounts. `users/page.tsx` in the frontend is a placeholder for what a permission-matrix UI would eventually need to become.
 
 ---
@@ -256,10 +294,50 @@ Ten distinct operations under `/api/v1/datasources` (twelve route decorators cou
 | GET    | `/{id}/search`             | Table name search within `default_schema`                 |
 | GET    | `/{id}/columns`            | Column metadata for a single table                        |
 | POST   | `/{id}/sync-relationships` | Trigger background FK discovery for a schema (202)        |
+| POST   | `/{id}/connection-preview` | Dry-run a connection change; reports annotation overlap   |
+| PUT    | `/{id}/connection`         | Repoint at a different database, keeping annotations      |
 | PATCH  | `/{id}/deactivate`         | Soft-deactivate (`is_active=false`) without deleting      |
 | DELETE | `/{id}`                    | Permanently delete a datasource + cascade its annotations |
 
 The frontend is a single consolidated page at `web/app/datasource/page.tsx` using SWR.
+
+### Connection update — repointing a datasource (test → live cutover)
+
+`PUT /{id}/connection` changes a saved datasource's engine/host/port/database/schema/credentials **in place**. Before this existed, the only way to repoint was DELETE + re-create, and `delete_datasource()` cascades into `delete_datasource_annotations()` — so moving from an annotated sample database to the live one threw away every annotation.
+
+It works because **every downstream artifact is keyed on `(datasource_id, schema_name, table_name[, column_name])` and nothing is keyed on host/database** — `uq_table_annotation`, `uq_column_annotation`, `uq_m3_table_embeddings` and the Neo4j `Column` MERGE key all agree. Keep `datasource_id` fixed and the annotations survive; M2's drift detector then reports what actually changed.
+
+**Two-step by design.** `POST /{id}/connection-preview` is a dry run returning a `verdict`:
+`blocked` (connection failed, schema absent, or **zero** annotated tables exist in the new database), `warn` (under half survive, or the engine changed — every stored `data_type` is dialect-specific text), `safe` otherwise. `PUT` re-runs the same check server-side and 409s on `blocked`, so a client that skips the UI still cannot orphan an annotation set.
+
+**Four things this had to get right — each is a silent failure if missed:**
+
+1. **The connection pool must be invalidated.** `DatasourcePoolManager` caches one pool per `datasource_id` and `_get_pool()` never compares it against the config it was built from, so without `pool_manager.invalidate()` every subsequent read — schema browse, drift detect, live NL-to-SQL — keeps hitting the OLD database. It runs in a `finally` so a half-applied update can't leave a pool disagreeing with the row, and **before** the background tasks, which introspect the live database.
+
+   **`invalidate()` itself had to be fixed before this was safe, and the bug it had is worth knowing.** It used to pop the registry entry FIRST, then call `pool.close()` — which for python-oracledb defaults to `force=False` and **raises when the pool still has busy connections** — then swallow that failure and log success regardless. The result was an unreachable pool with up to `max` Oracle sessions still open and nothing able to close them; the next request built a fresh pool, and the sessions accumulated against the server's `SESSIONS_PER_USER` until it refused new ones. Every datasource read then timed out and only a process restart recovered it. Before the connection-update feature, `invalidate()` was only reachable from deactivate/delete/idle-reap — all of which act on non-busy pools — so the defect was unreachable; repointing a live datasource is what first exercised it. It now closes forcefully and pops only after a successful close, logging a LEAK (not a success) otherwise.
+
+   **The pool now emits telemetry**, which it never did before —
+`insightx.datasource.pool.connections` (busy gauge), `.acquire.duration`, and
+`.acquire.timeouts` split by `cause` (`unreachable` vs `exhausted`). That last label is the
+whole point: those two have opposite remedies and were previously indistinguishable in a
+bare timeout. See the Datasource Health dashboard.
+
+   **Reading an acquire timeout correctly.** `_acquire_message()` branches on
+`pool.opened`: **zero means the pool never established a single session, so the failure
+is CONNECTIVITY, not exhaustion** — nothing is held, therefore nothing can be exhausted.
+The old message advised checking pool sizing and `SESSIONS_PER_USER` in both cases,
+which sends an operator hunting for a leak that cannot exist when the real cause is an
+unreachable host, a closed port, or a VPN that dropped. `opened > 0` is the only case
+that is genuinely contention.
+
+   Two related hardening changes in `datasource_pool.py`: Oracle pools are built with `getmode=POOL_GETMODE_TIMEDWAIT` + `wait_timeout` (the driver default `POOL_GETMODE_WAIT` blocks **forever**, so a server-side `ORA-02391` was never raised or logged and surfaced only as our own client-side timeout pointing at the wrong layer), and `_acquire` no longer wraps `pool.acquire()` in `asyncio.wait_for` for either engine — both drivers take a native timeout, and cancelling an in-flight acquire can strand a slot the pool has already committed to the cancelled waiter.
+2. **The preview must not touch the live pool.** `schema_inspector._connect_pooled()` *requires* a `datasource_id`, and passing the real one would read through the stale pool. The dry run therefore introspects under a synthetic key (`{id}::preview`) and drops it in a `finally`, so a cancelled preview is a complete no-op.
+3. **Annotations are re-keyed when the schema name changes.** A test→live cutover often renames the schema (`EKYC_TEST` → `EKYC`); without rewriting `schema_name` on the three annotation tables the work strands under a name nobody browses and `_scan()` 404s. The preview compares old-schema annotations against new-schema live tables, so a pure rename reads as ~100% matched.
+4. **The AGE join graph is purged.** `build_schema_graph_sync` is MERGE-only with no delete path, so the old database's `JOINS_ON` edges would feed wrong join hints to NL-to-SQL forever. `purge_schema_graph_sync` (new) DETACH-DELETEs the datasource+schema's vertices before the background reindex rebuilds. Neo4j `Column` nodes are purged best-effort for the same reason — their containment ratios were measured against the old database's actual rows.
+
+**`name` is deliberately immutable.** Keycloak derives `feat:{name}:read` from it and the role sync is create-only (never renames), so a rename would silently orphan every user's grant. The update payload (`DatasourceConnectionUpdate`) simply omits it.
+
+**Frontend**: `web/app/component/datasource/ConnectionModal.tsx` — one form serving both create and edit, extracted from the old inline create-only `CredentialModal`. Edit mode swaps "Test connection → Connect" for "Check impact → Apply update", renders the overlap report, and keeps an already-uploaded wallet/keytab unless a new file is chosen. On success it clears the drift tab's `insightx.deviation.lastRun.{id}.{schema}` localStorage entry for both old and new schema names, which would otherwise render the previous database's diff as current.
 
 **Auth methods per engine** (`api/app/core/engines_config.py`, mirrored in `web/config/engines.ts`): PostgreSQL → password/LDAP (+ mTLS via client cert/key); Oracle → password/wallet/Kerberos; MSSQL → password/Windows/Azure AD. All drivers implement their listed methods **except Kerberos**, which requires Oracle Thick Mode (`oracledb.init_oracle_client()`) — that init call does not exist anywhere in `main.py` today, so any Kerberos attempt deterministically returns `UNSUPPORTED_CONFIG`. Wiring Thick Mode init is the only remaining gap in this module.
 
@@ -284,7 +362,51 @@ Seven REST endpoints under `/api/v1/annotations`:
 
 **AI-assisted generation (`POST /generate`):** streams SSE events (`table_description`, `column`, `skipped`, `error`, then a final `done` carrying `{generated_count, skipped_count}`) while an LLM generates descriptions for all columns in a table, skipping any that already have a manual description unless `overwrite` is requested. Reuses the same upsert path as manual `PUT`, then re-indexes. Requires the `feat:annotation:generate` client role — **not** auto-provisioned by `keycloak_roles.py` like the `feat:`/`table:` roles are, so it must be created manually in Keycloak today.
 
-**PII / sensitivity governance:** each column annotation carries a `pii_flag` (boolean) and a `sensitivity_tag` (`public` / `internal` / `confidential` / `restricted`, nullable — unset means "not yet classified"). These are independent: a column can be `confidential` business data without being PII. **These are captured and displayed correctly (satisfying M2's own acceptance criteria), but are not yet consumed anywhere in the M3 pipeline** — grepping `nl_query/` turns up zero references to `pii_flag`/`sensitivity_tag`. No column is currently excluded or masked based on these tags when building LLM context or returning query results. Treat this as a known compliance gap (M10/ABAC territory), not a bug in M2 itself — see `CLAUDE.local.md`.
+**PII / sensitivity governance — NOW ENFORCED AT RUNTIME.** Each column annotation carries a `pii_flag` (boolean) and a `sensitivity_tag` (`public` / `internal` / `confidential` / `restricted`, nullable — unset means "not yet classified"). These are independent: a column can be `confidential` business data without being PII.
+
+The policy lives in ONE place — `api/app/modules/nl_query/column_governance.py`:
+
+| Tag | Model sees it? | Can SQL name it? | Values returned? |
+| --- | --- | --- | --- |
+| `sensitivity_tag='restricted'` | no | no — rejected | never |
+| `pii_flag=true` | yes | yes | **masked** (`•••`) |
+
+The split is deliberate: PII usually needs to be COUNTED and GROUPED without being READ ("how many customers per district"), so blocking it outright would break ordinary analysis for no gain. `restricted` is the hard boundary.
+
+**Three enforcement layers, because no one of them is sufficient:**
+1. **Context filtering** (`context_builder.py`, 4 queries) — restricted columns are excluded from the embedding documents, from the DDL shown to the LLM, AND from `get_known_columns`. That last one is not an oversight: `find_hallucinated_columns` compares generated SQL against what the model was *shown*, so excluding them there means a model that somehow names one gets flagged.
+2. **Reference rejection** (`sql_validator.find_restricted_columns`) — a sqlglot AST walk over EVERY `Column` node, not just the projection (a restricted column in a `WHERE` leaks it just as effectively). This closes the `/execute` hole, where a user submits hand-edited SQL that never passed through a prompt, and it is the only layer that survives aliasing (`SELECT ssn AS x`). **Fails CLOSED on unparseable SQL** — unlike `find_unauthorized_tables`, because it may be called from paths that don't run `validate_sql` first.
+3. **Output masking** (`column_governance.mask_rows`, at the executor boundary) — for `pii_flag` columns and as the backstop for `SELECT *`, which sqlglot cannot expand without the real schema. Applied before the narrative/visualization are built, so masked values reach charts and PDF exports for free.
+
+Names are compared **case-insensitively** — Oracle folds unquoted identifiers to uppercase, so a case-sensitive match would silently fail to mask exactly the rows that most need it.
+
+**Residual gap, stated honestly:** layer 3 matches on returned column *names*, so a computed expression could still surface a restricted value; layer 2 is what actually prevents that. **Changing a classification requires a reindex** — existing `m3_table_embeddings` rows were built before the filter existed.
+
+### Data Deviation Detection (US 116892 — schema drift detect & reconcile)
+
+Three more endpoints under `/api/v1/annotations`, registered (like `/relationships`) **before** the `/{table_name}` catch-all:
+
+| Method | Path                                   | Purpose                                                              |
+| ------ | -------------------------------------- | ---------------------------------------------------------------------- |
+| POST   | `/{ds_id}/{schema}/detect-deviations`  | Read-only diff of live schema vs. stored annotations                  |
+| POST   | `/{ds_id}/{schema}/reconcile`          | Re-detect fresh and apply every deviation in one commit                |
+| GET    | `/{ds_id}/{schema}/drift-summary`      | Lightweight per-table stale/needs-review counts for the Tables grid    |
+
+`table_annotations`/`column_annotations` are written once and never re-validated against the live source schema by default — a DDL change on the target database (new/dropped column, retyped column, dropped table) would otherwise silently desync M3's context from reality. `deviation_detector.py` diffs the live schema (via the same `schema_inspector` Strategy-pattern drivers M1 uses) against stored annotation rows and classifies five deviation types: `new_table`, `dropped_table`, `new_column`, `dropped_column`, `type_changed`.
+
+**Detect is read-only; reconcile is one atomic apply, not a review queue** — unlike the Knowledge Graph's per-candidate approve/reject flow (relationship *inference* is genuinely uncertain), schema drift is a structural fact. `reconcile_deviations` re-detects fresh and applies every deviation in a single `flush()`: new tables/columns get stub `TableAnnotation`/`ColumnAnnotation` rows (`needs_review=true`, empty `annotation` text); dropped tables/columns get `is_stale=true` (never hard-deleted — annotation history and any prior manual text/PII tagging survive); retyped columns get `data_type` refreshed and `needs_review=true`. A dropped table cascades `is_stale=true` to all of its still-tracked columns too.
+
+**First scan is not silent by design.** Since annotation rows only exist once a human gave them content, there's no pre-existing baseline on a never-scanned table — the first `detect-deviations` run flags every live table/column without a row as `new_table`/`new_column`. This doubles as an "here's what's undocumented" nudge and is a one-time event per table, not a bug.
+
+**`needs_review` clears on the next manual "Save annotations"** (that's the admin's "I reviewed this" signal) — `is_stale` never clears there; only a reconcile that finds the table/column live again revives it. `service.put_table_annotations()` was extended with a `has_tracking` check so a column stub with tracking metadata but empty text (freshly created by reconcile) survives being resent with blank content on the next manual save — previously any "empty" column row was unconditionally deleted, which would have destroyed the stub before anyone reviewed it.
+
+**Reconcile reindexes the WHOLE schema, not just one table** — `POST .../reconcile` fires a `BackgroundTasks` job calling `context_builder.index_schema()` (the same full-schema reindex `/nl-query/{ds_id}/index` uses), since a single reconcile can touch many tables at once. This is deliberately different from the existing manual-PUT-save flow, which still only reindexes the one saved table via `index_single_table()` — that path is untouched.
+
+**Stale eviction, not just skip-on-reindex.** `context_builder.index_schema`/`index_single_table` filter `WHERE is_stale = false` when building the M3 embedding set, AND actively `DELETE FROM m3_table_embeddings` for anything that just became stale — skipping re-embedding alone would leave the OLD embedding row in place, so a dropped table would keep surfacing to NL-to-SQL indefinitely. `IndexSchemaResponse.evicted_tables` reports how many rows were purged.
+
+**Frontend**: a third peer tab, "Schema Drift" (alongside "Tables"/"Schema Discovery"), in `TableBrowserView` — `web/app/component/datasource/SchemaDriftTab.tsx` (detect button, five-category diff view, reconcile button, `localStorage`-persisted last-run summary, modeled on `SchemaDiscoveryTab.tsx`'s conventions). `TableCard`/`TableBrowserView` render a page-level "schema drift detected" banner plus per-table Stale/Needs-review pill badges from a schema-wide `drift-summary` SWR fetch — a stale table has no live row to browse, so it's greyed out and not clickable, but stays visible (its annotations are still readable, satisfying "never hidden"). `TableAnnotationView`'s column table renders live columns as normal plus one extra struck-through/disabled row per stale-only tracked column, and an amber "needs review" badge on any live column flagged by the detector.
+
+Migration: `019_add_deviation_tracking.sql` (`data_type`, `last_verified_at`, `needs_review`, `is_stale` on `column_annotations`; `needs_review`, `is_stale` on `table_annotations`; all idempotent `ADD COLUMN IF NOT EXISTS`).
 
 ---
 
@@ -309,6 +431,26 @@ Seven REST endpoints under `/api/v1/annotations`:
 
 **Visualization payload:** `visualization_node` calls `visualization_builder.build_visualization()`, which returns the exact `{vizType, title, data}` envelope `VISUALIZATION_SPEC.md` defines. **Only 9 of the spec's 12 `vizType` values are auto-detected today** — `kpi_card, pie_chart, bar_chart, stacked_bar_chart, line_chart, scatter_plot, pivot_table, map, data_table` (see `_detect_candidates` in `visualization_builder.py`). `waterfall_chart`, `sankey_diagram`, and `gauge_chart` are deliberately excluded from auto-detection (per that module's own docstring) — the frontend has full renderer components for all 12 (`web/app/component/visualization/`, demoed on `/viz-demo`), but nothing in the backend pipeline currently produces those 3 payload shapes from a live query. `app/core/chart_renderer.py` (used only to rasterize a static PNG into PDF exports) has the same 9/12 coverage and gracefully falls back to a plain table for the other 3.
 
+**Write protection is FOUR layers, and only the last one is a real guarantee.**
+`_DML_RE` regex (in `safety_validator` and again in `validate_sql`) → sqlglot AST
+write-node walk in `validate_sql` (fails CLOSED on a parse error) → a
+**database-enforced read-only transaction** → and, independent of both the model and the
+parser, **a read-only DB user on the datasource**.
+
+That third layer used to exist for PostgreSQL only (`conn.transaction(readonly=True)`).
+Oracle now issues `SET TRANSACTION READ ONLY` per borrow — which matters more there than
+anywhere else, because **Oracle DDL implicitly commits**, so the incidental "nothing calls
+commit()" mitigation is worth nothing against a `DROP` or `TRUNCATE`. A violation raises
+`ORA-01456`, deliberately kept OUT of `_ORA_PERMISSION_CODES` so it isn't mis-reported as a
+missing grant. MSSQL has no `SET TRANSACTION READ ONLY` and `ApplicationIntent=ReadOnly` is
+**not a security control** (it only affects Always On routing); the guard there is
+`conn.rollback()` in the `finally`, which also fixes a real leak — pyodbc defaults
+`autocommit=False` and nothing ever committed or rolled back, so every query left an open
+transaction holding locks when the connection returned to the pool.
+
+**Register NL-to-SQL datasources with a read-only database user.** It is the only
+protection that holds if the parser or the model is wrong.
+
 **Prerequisite:** run `POST /{ds_id}/index` at least once per schema before using `/query`. Re-run after bulk annotation changes (single-table saves auto-reindex via M2 background task).
 
 **Ollama models required** (pull before using M3):
@@ -328,7 +470,14 @@ Session/message CRUD is plain REST; actually _sending_ a message and streaming t
 | POST   | `/conversations`      | Create a new chat session                                                  |
 | GET    | `/conversations`      | List the caller's conversations                                            |
 | GET    | `/conversations/{id}` | Fetch conversation + all messages (optional `?limit=` for tail-only fetch) |
+| PATCH  | `/conversations/{id}` | Rename a conversation (title only; does not touch messages)                |
 | DELETE | `/conversations/{id}` | Delete a conversation                                                      |
+
+**Ownership is tenant AND user on every `{id}` route** — `chat/service.py::_owns` is the single predicate, and `socket_handlers.py` wraps it for its own `user` dict shape. A conversation is a personal resource: `list_conversations` has always filtered on both, but read/delete/send/cancel previously checked only `tenant_id`, so a caller who knew another user's conversation UUID could read, delete, or post into it within the same tenant. All five paths were corrected; a miss reports the same generic "Conversation not found." as a nonexistent id so a probe can't confirm existence. Insights (`_get_owned_insight`) and artifacts were already scoped correctly and were not touched.
+
+**Rename semantics:** empty or unchanged titles are a no-op (no write, no `updated_at` bump). A successful rename *does* bump `updated_at`, which re-sorts the sidebar — renaming an old conversation moves it to "Today". Auto-titling (`run_message_pipeline` overwrites a title still equal to the literal `"New conversation"`) is naturally suppressed once a user renames to anything else.
+
+**Retry** is frontend-only — `insight/page.tsx` re-sends the same question through the existing `send()`, appending a NEW turn rather than replacing the old one. It appears on successful, failed, and cancelled turns, gated behind a `ConfirmModal` (`variant="primary"`). No backend change was needed: `send_message` is stateless and `run_message_pipeline` always appends. Two consequences worth knowing: the retry re-runs with whatever glossary terms are attached to the composer *now* (the original turn's `glossary_term_ids` aren't stored client-side), and conversation history is fed back into the pipeline, so the model sees the previous answer as context — which is useful after a thumbs-down (`is_correct=False` surfaces to the model as "MARKED INCORRECT") but means a retry is not a clean-room re-run.
 
 **Realtime messaging:** `api/app/modules/chat/socket_handlers.py` registers Socket.IO event handlers on the `sio` server created in `main.py`. The client (`web/lib/utils/socket.utils.ts`) authenticates via the same `access_token` HttpOnly cookie (parsed out of the raw ASGI `environ` on `connect`), tries WebSocket first and falls back to HTTP long-polling. The client emits `send_message {conversation_id, question, glossary_term_ids?}` or `cancel_message {conversation_id}`; the server validates conversation ownership, applies `get_allowed_tables` scoping, runs the LangGraph pipeline as an independent `asyncio.Task` keyed by `conversation_id` (so `cancel_message` works across reconnects, and a client disconnect mid-run doesn't kill the in-flight query), and emits each event back to that socket as the pipeline progresses. The full event sequence a client should expect: `start, intent, tables, sql, result, visualization, narrative_chunk, narrative, error, done, cancelled`, plus `export_ready` (fires before `done` whenever the report-export tool loop above produced a file). `glossary_term_ids` lets the frontend inject selected M8 glossary terms as extra context for that message. On the frontend, the socket is treated as "a notification hint, not the source of truth" — `insight/page.tsx` has its own reconnect-reconciliation and stall-timeout logic that re-fetches conversation state via REST rather than trusting the socket alone.
 
@@ -358,6 +507,8 @@ Session/message CRUD is plain REST; actually _sending_ a message and streaming t
 | DELETE   | `/{insight_id}/share/{token}`         | **M6** — soft-revoke a share link                                          |
 
 An insight is a whole-conversation PDF REPORT. Versioning applies to reports: saving from chat either creates a NEW report (v1) or bumps an EXISTING one to v{n+1} by regenerating its PDF from the now-longer conversation. **`insights.pdf_object_key` always points at the CURRENT head version's PDF**; per-version PDFs live via their own `insight_versions.pdf_object_key`.
+
+**Markdown → PDF: `api/app/core/richtext.py` is the ONE converter.** Narratives reach every PDF generator as Markdown, deliberately — `result_analyzer.py`'s prompt permits `**bold**`, the chat UI renders it (`web/lib/utils/markdown.utils.tsx`), and those same `ChatMessage.content` values are re-read into reports. Every PDF site therefore calls `markdown_to_flowables(text, style)` instead of `Paragraph(_esc(text), style)`. **Escape order is load-bearing**: XML-escape first, then inject `<b>`/`<i>`/`<font>` — the reverse means the escape eats the tags. Fixing this at render time (rather than in the prompts) also repairs already-persisted `insight_versions.synthesis` rows, which `versioning_service.py` re-renders on restore. The synthesis prompt now carries an explicit formatting contract (prose, 4-6 paragraphs, `**bold**` for key figures only, no headings/bullets/tables); the per-turn chat prompt is unchanged so chat keeps its formatting.
 
 **The live PDF-rendering path is `api/app/core/report_generator.py::build_report_pdf`** (pairs up Q&A turns via `_pair_up_turns`, synthesizes one whole-conversation narrative, renders via ReportLab). `api/app/modules/insights/pdf_generator.py::render_conversation_pdf` is **dead code** — nothing calls it; don't extend it, and consider deleting it in a cleanup pass. See `api/database/migrations/011_insights_pdf_export.sql` for the migration that made the pivot from per-query to whole-conversation; `014_insight_query_snapshot.sql` now just adds `current_version` (an earlier draft added a `query_snapshot` insight kind that was scoped out on user review — the filename is kept for prefix stability, the header explains). **Note:** `011_insights_become_reports.sql` is a near-duplicate of `011_insights_pdf_export.sql`.
 
@@ -517,6 +668,34 @@ that also disables cloud in one step. Types live in
 `web/lib/types/interface/features/modelConfig.interface.ts`; endpoints in
 the "Model Configuration (M9)" block of `web/config/url.config.ts`.
 
+**Token-usage cost accuracy — four things that made the dashboard disagree
+with OpenRouter's own billing, all fixed:**
+
+1. **`stream_usage=True` is mandatory on the OpenRouter `ChatOpenAI`.**
+   `langchain-openai` only auto-enables it when NO custom `base_url` is set,
+   and this app always sets one — so `stream_options.include_usage` was never
+   sent and every STREAMED call (which is most of the pipeline:
+   `sql_generator`, `result_analyzer`, `chat_node`, `intent_classifier`,
+   `export_detector`, `visualization_builder`) recorded NULL tokens and $0.
+   Do not remove this flag; there is no test that would catch its absence,
+   only a silently flat cost tile.
+2. **`extra_body={"usage": {"include": True}}`** makes OpenRouter return its
+   own authoritative `usage.cost`. `token_usage_tap` PREFERS that over the
+   local estimate, and `token_usage_log.is_estimated` records which was used —
+   estimation cannot see per-request fees, BYOK fees, or which upstream
+   provider actually served the request.
+3. **Cached prompt tokens are a SUBSET of `prompt_tokens`, not an addition**,
+   and are billed at `pricing.input_cache_read`. Charging them at the full
+   prompt rate systematically over-estimated. Note the same count arrives via
+   BOTH `prompt_tokens_details.cached_tokens` and LangChain's normalised
+   `input_token_details.cache_read` — take the max, never the sum.
+4. **A catalog miss now warns instead of silently costing $0.**
+
+Embeddings are tapped for call count and an ESTIMATED token count only:
+`langchain-ollama` returns `response["embeddings"]` and discards Ollama's
+`prompt_eval_count`, so the real number is unreachable without bypassing the
+factory seam. Cost is unaffected — embeddings are local-only and free.
+
 **What's still missing (Feature 107133 scope):** LM Studio provider, Azure
 OpenAI / direct Anthropic / direct Gemini providers, token usage tracking
 & budget alerts, fallback-model configuration, and a model-performance
@@ -561,10 +740,123 @@ Five REST endpoints under `/api/v1/knowledge-graph`:
 
 ---
 
-## Adding a New Module (M9+)
+## Module 7 — Notifications & Alerts (complete)
+
+Real backend replacing the old static mock drawer. Two new tables (`020_create_activity_log.sql`, `021_create_notifications.sql`) plus a new module, `api/app/modules/notifications/` (`router.py`, `service.py`, `schemas.py`, `activity_service.py`, `suspicious_activity.py`).
+
+**Activity log** — `activity_service.log_activity(...)` is the write path; `client_ip()`/`actor_name()`/`record_request_activity()` are helper wrappers called from the modules whose actions are worth auditing: `auth/router.py` (login/logout), `chat/service.py` (queries), `datasources/router.py`+`service.py` (create/test/delete), `insights/router.py` (export/share), `nl_query/router.py` (long-running queries). Every write goes through the same best-effort, isolated-`AsyncSessionLocal()` pattern M2's auto-reindex and M4's `save_report_artifact()` already established — a logging failure never fails the parent request. `GET /activity-log` (admin-only, `insightx-admin`) backs the new `web/app/activity-log/page.tsx` viewer.
+
+**Two audiences, one table (activity log vs access log).** `activity_log` is
+read through two pages, split by a `category` query param on
+`GET /api/v1/activity-log`: `user` (the default) returns product actions —
+queries, reports, datasource changes, exports — and backs `/activity-log`;
+`access` returns `login`/`login_failed`/`logout` and backs the Users page's
+Access log tab. The classification lives beside the vocabulary in
+`api/app/db/models/activity_log.py` as `ACCESS_ACTIONS` (explicit) and
+`USER_ACTIONS` (everything else, so a newly added action defaults to the
+activity log rather than disappearing from both). **This is a READ-side filter
+only** — one table, one write path, one CHECK constraint, no migration — so
+historical rows classify correctly and `suspicious_activity.py`'s
+failed-login rules are untouched. `GET /activity-log/actions` takes the same
+param so a page's filter dropdown can't offer actions that page never shows.
+
+**Notifications** — `notifications` table + CRUD-ish endpoints (list, unread count, mark-read, mark-all-read) under `/api/v1/notifications`. `suspicious_activity.py` is a small rule engine evaluated alongside `log_activity()` writes: repeated failed logins within a window, an unusual volume of exports within a window, and activity outside configured business hours all raise a `notification` row, each independently cooldown-gated (`suspicious_alert_cooldown_minutes`) so one burst of bad behavior doesn't spam the drawer. Thresholds/windows/cooldown are all `api/app/core/config.py` settings (`suspicious_failed_login_threshold`, `suspicious_export_threshold`, `suspicious_business_hours_start/end`, etc.) — tune per-deployment, not hardcoded.
+
+**Long-running query notifications** (US 116899): the NL-to-SQL pipeline fires a notification when a query exceeds `notification_long_running_query_seconds`.
+
+**Frontend**: `NotificationsDrawer` in `component/modal/Modals.tsx` is now real — SWR-polled (`getNotifications`, `NOTIFICATION_POLL_MS` from `lib/utils/notification-poll.ts`), `notificationHref()` routes a click to the relevant page, optimistic mark-read on open, admin-gated "Activity log" link. `Sidebar.tsx`'s bell icon shows a live unread-count badge (`sb-badge`) via `useSWR(getNotificationsUnreadCount, ..., {refreshInterval: NOTIFICATION_POLL_MS})`. Types: `web/lib/types/interface/features/notification.interface.ts`. The old `AppNotification` mock interface in `lib/types.ts` and the `NOTIFICATIONS` mock array in `lib/dummy-data.ts` were both removed — don't reintroduce either.
+
+---
+
+## Module 11 — API Specifications, SDK & Widgets (partial)
+
+External, API-key-gated NL-to-SQL surface plus a real API-key management UI, replacing the old hardcoded-mock Developers page.
+
+**API keys** — `api_keys` table (migration `022_create_api_keys.sql`; SHA-256 `key_hash`, never stores the raw key) + `api/app/modules/external_api/` (`schemas.py`, `service.py`, `guard.py`, `router.py`, `activity_bridge.py`). SHA-256, not AES, on purpose: an API key is a high-entropy secret meant to be *compared*, not *decrypted back out* — hashing is the correct primitive here, distinct from the AES-256-GCM `credential_encryptor.py` uses for datasource passwords and the M9 OpenRouter key (both of which genuinely need to be recovered in plaintext at use time).
+
+| Method | Path                                | Auth              | Purpose                                                     |
+| ------ | ------------------------------------ | ----------------- | ------------------------------------------------------------- |
+| POST   | `/api/v1/admin/api-keys`            | `insightx-admin`  | Create a key — raw value returned exactly once                |
+| GET    | `/api/v1/admin/api-keys`            | `insightx-admin`  | List keys (hash never returned)                                |
+| GET    | `/api/v1/admin/api-keys/scopes`     | `insightx-admin`  | List available scopes for the create-key form                 |
+| DELETE | `/api/v1/admin/api-keys/{id}`       | `insightx-admin`  | Revoke a key                                                    |
+| POST   | `/api/v1/external/nl-query/{ds_id}` | `X-API-Key` header | Run an NL question against a datasource via API key, not a user session |
+
+`guard.py`'s `require_api_key(scope)` is a `Depends`-based factory (mirrors `guards.py`'s `require_role` shape) that resolves the key from the `X-API-Key` header, checks it's active and carries the requested scope, and calls `touch_last_used()` (best-effort, same isolated-session pattern as the rest of this list). The external endpoint reuses `nl_query.service.run_query` directly — the LangGraph pipeline is NOT duplicated for the external surface.
+
+**Rate limiting** — `api/app/core/rate_limiter.py`'s in-process sliding-window limiter was extended with a `key_func: Callable[[Request], str]` parameter (default `client_ip_key`, preserving old per-IP behavior everywhere else it's used); the external API surface passes a `key_func` that rate-limits per-API-key instead of per-IP (`external_api_rate_limit_max_requests`/`_window_seconds` in `config.py`).
+
+**Docs** — `main.py`'s `_mount_external_docs(app)` serves a filtered OpenAPI surface at `/external/openapi.json` (via `get_openapi(routes=...)` scoped to just the external router) and a matching Swagger UI at `/external/docs`, so external API consumers don't see the internal BFF/admin surface.
+
+**Activity bridge** — `external_api/activity_bridge.py` writes a best-effort `activity_log` row per external call, but checks the table's existence via `information_schema` first rather than importing M7's `notifications` module directly — this module was built on a branch that didn't have M7's `activity_log` table yet, and the check keeps it from hard-depending on M7 being present.
+
+**Frontend** — `web/app/developers/page.tsx` is now real: SWR-driven key list, `component/developers/CreateKeyModal.tsx` (two-step: pick scopes → show the raw key exactly once, since it can never be retrieved again), revoke flow. Types: `web/lib/types/interface/features/apiKey.interface.ts`.
+
+**What's still missing (Feature 107135 scope):** no SDK package (Python/JS client wrapping the external API), no GraphQL surface, no webhooks, no widget embed beyond what M6 already built for report sharing (`/embed/{token}`) — a genuinely separate, non-report widget system was not requested by the story text and wasn't built.
+
+---
+
+## Observability — OpenTelemetry + Grafana (Story 116917)
+
+Traces, metrics and logs from the FastAPI backend, exported over OTLP/HTTP to an OpenTelemetry Collector that fans out to Tempo (traces), Prometheus (metrics) and Loki (logs), visualized in Grafana.
+
+**OFF BY DEFAULT, and that is the load-bearing design decision.** `settings.otel_enabled` defaults to `False`, and when it is false `setup_observability()` installs nothing — no providers, no exporter, no background export thread, no connection attempts. `get_tracer()` returns the OTel API's **no-op tracer**, whose `start_as_current_span()` is a do-nothing context manager. That is what lets every call site (the 12 graph-node wrappers, the LLM callback, the socket root span) be written **without** `if enabled:` guards, and why a plain `docker compose up` behaves exactly as it did before this story.
+
+**The compose stack is profile-gated**, with two mutually exclusive setups:
+
+```bash
+docker compose up                                            # app + web only — unchanged
+docker compose --profile observability up -d                 # SELF-CONTAINED: + collector/tempo/prometheus/loki/grafana
+docker compose --profile observability-metrics up -d         # METRICS-ONLY: just otel-collector-metrics
+```
+
+- **Self-contained** (`observability`) — runs its own Tempo/Prometheus/Loki/Grafana. Grafana lands on host port **3001** (3000 is the Next.js dev port). Datasources and dashboards are provisioned from committed files.
+- **Metrics-only** (`observability-metrics`) — for a deployment that ALREADY has Prometheus + Grafana elsewhere. One container; that existing Prometheus scrapes it on `:8889`. Requires `OTEL_TRACES_ENABLED=false` in `api/.env`, or the app keeps POSTing spans to a `/v1/traces` endpoint this config doesn't accept and logs a retry warning per batch. `infra/observability/external-grafana-datasource.yaml` is the drop-in for the external Grafana — **it sets `uid: prometheus` explicitly, which is load-bearing**: the committed dashboards reference that literal UID, and a hand-added datasource gets a random one, so the panels would render "Datasource prometheus was not found".
+
+**`OTEL_TRACES_ENABLED=false` keeps the TracerProvider and sampler installed and only drops the exporter** — deliberately. Spans must stay *recording* so their timestamps survive, because the LLM-latency and pipeline-stage histograms are derived from them. Switching to an `ALWAYS_OFF` sampler instead would make spans non-recording, strip the timestamps, and silently kill exactly the metrics that mode exists to serve.
+
+**Dashboards** (`infra/observability/grafana/dashboards/`): `insightx-red.json` (RED per route), `insightx-llm-db.json` (LLM latency + DB pool), `insightx-nlsql-stages.json` (per-stage durations **from metrics** — works without Tempo), and `insightx-nlsql-pipeline.json` (the trace waterfall — **needs Tempo**, so skip it in metrics-only mode). The stage durations are recorded both as spans and as an `insightx.nl_query.node.duration` histogram, which is why the breakdown survives a metrics-only deployment and additionally gives aggregate p95-per-stage that a waterfall can't.
+
+**Dashboards: see `infra/observability/DASHBOARDS.md`** — 11 provisioned dashboards and,
+more importantly, the three traps that account for every broken panel found here: the
+OTel→Prometheus name transformation (dots→underscores, unit appended as a suffix), span
+attributes are NOT metric labels (`http.route` is span-only — this is what broke
+`insightx-red`), and datasource UIDs are literal. Verify any new metric name with
+`curl /api/v1/label/__name__/values` before writing the query.
+
+Three dashboards (cost, governance, audit) read the metadata database through a `postgres`
+datasource — that data is naturally per-tenant/per-user, which would be unbounded
+cardinality as Prometheus labels but is just a column in SQL. Requires a read-only role and
+the `GRAFANA_PG_*` variables.
+
+| Concern | Where |
+| ------- | ----- |
+| Provider setup / shutdown / `get_tracer` | `api/app/core/observability.py` |
+| Log formatter with `trace_id` | `api/app/core/logging_config.py` |
+| FastAPI auto-instrumentation | `main.py`, on `fastapi_app` **before** the `socketio.ASGIApp` wrap |
+| Metadata-DB spans | `instrument_sqlalchemy(engine)` in `lifespan()` — uses `engine.sync_engine` |
+| NL-to-SQL stage spans | `_traced()` in `agent/graph.py` — 12 uniform `add_node` edits, **zero node files touched** |
+| LLM latency span + histogram | `api/app/core/llm_span_tap.py`, attached in `llm_factory.get_chat` |
+| Socket.IO root span | `chat/socket_handlers.py` |
+| Collector / Tempo / Prometheus / Loki / Grafana config | `infra/observability/` |
+| Dashboards (committed JSON) | `infra/observability/grafana/dashboards/` |
+
+**Three things that are easy to get wrong here:**
+
+1. **Never hand `FastAPIInstrumentor` the module-level `app`** — that's the `socketio.ASGIApp` wrapper, not a `FastAPI` instance, and it will raise. Instrument `fastapi_app`. (`create_app()` also has a *local* variable named `app`; only the module-level one at the bottom of `main.py` is the wrapper.)
+2. **Socket.IO traffic never reaches FastAPI**, so `FastAPIInstrumentor` cannot see it — and the NL-to-SQL pipeline's primary entry point is the socket path, not an HTTP route. Hence the manual root span in `socket_handlers.py`; without it every graph-node span would be a parentless orphan and the AC's end-to-end trace would be impossible.
+3. **`configure_logging()` runs from `lifespan()` startup, not at import time** — uvicorn installs its own logging config during startup and silently overwrites anything applied earlier. Relatedly, `LoggingInstrumentor` is called with `set_logging_format=False` so it injects `otelTraceID`/`otelSpanID` onto records while `logging_config.py` owns the format; enabling both would have them fight over the root formatter.
+
+**Sensitive data (explicit AC).** Spans record STRUCTURE only — durations, table names, row counts, model/provider/purpose, retry counts. Never SQL parameter values, credentials, PII-flagged column values, or result rows. Generated SQL text is gated behind `otel_capture_sql` (default `False`), and the Collector deletes `db.statement`, auth headers and `x-api-key` as a second line of defence. Sampling is `ParentBased(TraceIdRatioBased(ratio))` from `otel_traces_sampler_ratio` (1.0 in staging, lower in production); `/docs` is excluded because the compose healthcheck hits it every 5 s.
+
+**Not instrumented:** `mcp/server.py` is a separate process (`observability.py` is importable from it, but wiring that was out of scope), and target-datasource queries run through raw asyncpg/oracledb/pyodbc pools in `datasource_pool.py` that `SQLAlchemyInstrumentor` cannot see — `sql_executor`'s existing `exec_ms` is recorded as a span attribute instead.
+
+---
+
+## Adding a New Module (M12+)
 
 1. Create `api/app/modules/<name>/` with `router.py`, `schemas.py`, `service.py`.
 2. Register the router in `api/app/main.py`.
-3. Add a migration under `api/database/migrations/` — pick the next unused numeric prefix and check the directory listing first (see the Module 4 note above about the `011` duplicate; don't repeat that mistake). **Next unused prefix as of M5/M6: `018`.**
+3. Add a migration under `api/database/migrations/` — pick the next unused numeric prefix and check the directory listing first (see the Module 4 note above about the `011` duplicate; don't repeat that mistake). **Next unused prefix as of the token-usage cost-accuracy pass: `025`.**
 4. Add frontend types in `web/lib/types/interface/features/<name>.interface.ts`, add all endpoint URLs to `web/config/url.config.ts`, and create the route under `web/app/<name>/`. Use `get`/`post`/`del` from `web/lib/utils/fetch.utils.ts` for all API calls, and `useSWR`/`useSWRMutation` for data fetching — not Redux, not a bespoke `useEffect` fetch (see Frontend patterns above).
 5. Update `docs/local/requirements.md` and `CLAUDE.local.md`'s status table (both gitignored) with the new module's progress — that's where progress tracking belongs, not here.

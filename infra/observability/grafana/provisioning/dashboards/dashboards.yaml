@@ -1,0 +1,23 @@
+# infra/observability/grafana/provisioning/dashboards/dashboards.yaml
+#
+# Story 116917 — "Grafana dashboards provisioned as code (JSON definitions
+# committed to the repo)". This file tells Grafana where to find them; the
+# dashboards themselves are the .json files in ../../dashboards, mounted
+# read-only by docker-compose.
+
+apiVersion: 1
+
+providers:
+  - name: InsightX
+    orgId: 1
+    folder: InsightX
+    type: file
+    # Read-only mount — edits made in the Grafana UI are not persisted back to
+    # the repo. Change the committed JSON instead, so the dashboards stay
+    # reviewable in version control.
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

@@ -1,0 +1,175 @@
+{
+  "uid": "insightx-lifecycle",
+  "title": "InsightX \u2014 Question Lifecycle (end to end)",
+  "tags": [
+    "insightx",
+    "traces",
+    "traceability"
+  ],
+  "description": "End-to-end traceability for a single question. Tempo/TraceQL only.",
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "### Trace one user question from message to rows\nEvery chat turn is one trace:\n\n`chat.send_message` (root) \u2192 `nl_query.<stage>` \u00d7 12 \u2192 `llm.<purpose>` \u2192 `db.query <engine>`\n\n**Requires Tempo** (`OTEL_ENABLED=true`, `OTEL_TRACES_ENABLED=true`). It will be empty on the metrics-only deployment \u2014 use the Query Funnel dashboard there instead.\n\nStart with a conversation id (visible in the app URL as `?chat=`), or just open the slowest recent turn. Click any row for the waterfall.\n\n_Socket.IO never reaches FastAPI, so there is no HTTP span above the root \u2014 `chat.send_message` IS the top of the trace._"
+      }
+    },
+    {
+      "type": "traces",
+      "title": "Find a conversation's turns",
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 7
+      },
+      "description": "Replace the id with the one from ?chat= in the app URL. Each turn in a conversation is a separate sibling trace.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "queryType": "traceql",
+          "query": "{ span.insightx.conversation_id = \"PASTE-CONVERSATION-ID\" }",
+          "limit": 50,
+          "tableType": "traces"
+        }
+      ]
+    },
+    {
+      "type": "traces",
+      "title": "Slowest turns (> 10s)",
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "description": "The entry point when you don't have an id \u2014 open one and read the waterfall.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "queryType": "traceql",
+          "query": "{ name = \"chat.send_message\" && duration > 10s }",
+          "limit": 50,
+          "tableType": "traces"
+        }
+      ]
+    },
+    {
+      "type": "traces",
+      "title": "Failed turns",
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "queryType": "traceql",
+          "query": "{ name =~ \"nl_query.*\" && status = error }",
+          "limit": 50,
+          "tableType": "traces"
+        }
+      ]
+    },
+    {
+      "type": "traces",
+      "title": "Slow target-database execution (> 5s)",
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "description": "db.query spans \u2014 previously an unexplained GAP in the waterfall, since target-datasource queries have no auto-instrumentation.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "queryType": "traceql",
+          "query": "{ name =~ \"db.query.*\" && duration > 5s }",
+          "limit": 50,
+          "tableType": "traces"
+        }
+      ]
+    },
+    {
+      "type": "traces",
+      "title": "Slow LLM calls (> 20s)",
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "queryType": "traceql",
+          "query": "{ name =~ \"llm.*\" && duration > 20s }",
+          "limit": 50,
+          "tableType": "traces"
+        }
+      ]
+    }
+  ],
+  "templating": {
+    "list": []
+  }
+}

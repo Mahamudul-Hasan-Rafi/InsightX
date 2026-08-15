@@ -294,11 +294,17 @@ async def index_schema(
     # annotations endpoint writes table + column annotations together, so there
     # is no valid state where column_annotations has rows for a table that
     # table_annotations doesn't.  No UNION or GROUP BY needed.
+    # is_stale filter (US 116892): a table/column soft-deleted by schema
+    # deviation reconciliation must stop appearing in the M3 embedding
+    # context — otherwise NL-to-SQL would keep referencing a dropped table
+    # or column. Every schema today has zero is_stale=true rows (the column
+    # defaults false), so this is purely additive/backward-compatible.
     tbl_result = await db.execute(
         text("""
             SELECT table_name, description AS table_description
             FROM table_annotations
             WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
+              AND (is_stale = false OR is_stale IS NULL)
             ORDER BY table_name
         """),
         params,
@@ -310,7 +316,38 @@ async def index_schema(
             "index_schema: no annotated tables for ds=%s schema=%s.",
             datasource_id, schema_name,
         )
-        return {"indexed_tables": 0, "age_graph": "skipped (no annotations found)"}
+        # US 116892 — the degenerate case of the eviction below: EVERY table in
+        # the schema is now stale (or its annotations were removed), so nothing
+        # should remain indexed. Returning early without this would leave every
+        # embedding row orphaned and still retrievable — the same bug the
+        # eviction exists to fix, in its worst form.
+        evicted = 0
+        try:
+            evict = await db.execute(
+                text("""
+                    DELETE FROM m3_table_embeddings
+                    WHERE datasource_id = :ds_id
+                      AND tenant_id     = :tid
+                      AND schema_name   = :schema
+                """),
+                params,
+            )
+            evicted = evict.rowcount or 0
+            if evicted:
+                await db.flush()
+                logger.info(
+                    "Evicted all %d embedding row(s) for %s — nothing left to index.",
+                    evicted, schema_name,
+                )
+        except Exception as exc:
+            logger.warning(
+                "Failed to evict embeddings for %s (non-fatal): %s", schema_name, exc,
+            )
+        return {
+            "indexed_tables": 0,
+            "evicted_tables": evicted,
+            "age_graph": "skipped (no annotations found)",
+        }
 
     # ── 2. Fetch ALL column annotations for the schema in one query ───────────
     col_result = await db.execute(
@@ -318,6 +355,14 @@ async def index_schema(
             SELECT table_name, column_name, annotation
             FROM column_annotations
             WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
+              AND (is_stale = false OR is_stale IS NULL)
+              -- Governance: a column classified 'restricted' must never be
+              -- embedded. The vector index is read straight into the LLM's
+              -- schema context, so indexing it here is equivalent to showing
+              -- it to the model. See column_governance.py for the policy and
+              -- why this is only one of three layers.
+              -- IS DISTINCT FROM (not <>) so NULL — unclassified — is kept.
+              AND sensitivity_tag IS DISTINCT FROM 'restricted'
             ORDER BY table_name, column_name
         """),
         params,
@@ -397,6 +442,49 @@ async def index_schema(
         except Exception as exc:
             logger.warning("Upsert failed for %s.%s: %s", schema_name, tname, exc)
 
+    # ── 7. Evict embeddings for tables that are no longer indexable ───────────
+    #
+    # US 116892. The is_stale filter above stops a soft-deleted table being
+    # RE-embedded, but this is an upsert-only routine — nothing ever removed
+    # rows. So a table marked stale by reconciliation kept its existing row in
+    # m3_table_embeddings, with its old text and vector, and pgvector retrieval
+    # went on offering it to the SQL generator forever. That defeats the whole
+    # point of the story: NL-to-SQL would keep writing queries against a table
+    # that no longer exists in the source database.
+    #
+    # Deleting whatever is NOT in the freshly-built set is deliberately broader
+    # than "delete where is_stale" — it also cleans up rows for tables whose
+    # annotations were removed outright, which had the same invisible problem.
+    #
+    # Dropped COLUMNS never needed this: their text lives inside the surviving
+    # table's document, which is re-embedded on this same pass.
+    try:
+        evict = await db.execute(
+            text("""
+                DELETE FROM m3_table_embeddings
+                WHERE datasource_id = :ds_id
+                  AND tenant_id     = :tid
+                  AND schema_name   = :schema
+                  AND table_name <> ALL(:keep)
+            """),
+            {**params, "keep": table_names},
+        )
+        evicted = evict.rowcount or 0
+        if evicted:
+            logger.info(
+                "Evicted %d stale embedding row(s) — ds=%s schema=%s.",
+                evicted, datasource_id, schema_name,
+            )
+    except Exception as exc:
+        # Non-fatal: the fresh embeddings are already written, so retrieval is
+        # correct for everything that still exists. A leftover row is a
+        # correctness problem worth logging loudly, not worth failing an
+        # otherwise-successful reindex over.
+        evicted = 0
+        logger.warning(
+            "Failed to evict stale embeddings for %s (non-fatal): %s", schema_name, exc,
+        )
+
     await db.flush()
     logger.info(
         "Schema index complete — ds=%s schema=%s: %d/%d tables indexed.",
@@ -404,7 +492,7 @@ async def index_schema(
     )
 
     age_status = await _build_age_graph(ds_uuid, tenant_id, schema_name, db)
-    return {"indexed_tables": indexed, "age_graph": age_status}
+    return {"indexed_tables": indexed, "evicted_tables": evicted, "age_graph": age_status}
 
 
 async def index_single_table(
@@ -431,11 +519,15 @@ async def index_single_table(
     }
 
     # Table description
+    # is_stale filter (US 116892) — see index_schema()'s equivalent comment
+    # above: a soft-deleted table/column must stop appearing in the M3
+    # embedding context.
     ta_result = await db.execute(
         text("""
             SELECT description FROM table_annotations
             WHERE datasource_id = :ds_id AND tenant_id = :tid
               AND schema_name = :schema AND table_name = :tname
+              AND (is_stale = false OR is_stale IS NULL)
             LIMIT 1
         """),
         params,
@@ -443,13 +535,16 @@ async def index_single_table(
     row   = ta_result.fetchone()
     tdesc = (row[0] or "") if row else ""
 
-    # Column annotations (ALL columns, not just annotated)
+    # Column annotations (ALL non-stale columns, not just annotated)
     col_result = await db.execute(
         text("""
             SELECT column_name, annotation
             FROM column_annotations
             WHERE datasource_id = :ds_id AND tenant_id = :tid
               AND schema_name = :schema AND table_name = :tname
+              AND (is_stale = false OR is_stale IS NULL)
+              -- Governance — see index_schema's equivalent filter.
+              AND sensitivity_tag IS DISTINCT FROM 'restricted'
             ORDER BY column_name
         """),
         params,
@@ -469,6 +564,39 @@ async def index_single_table(
     rels = [dict(r) for r in rel_result.mappings().all()]
 
     if not tdesc and not cols:
+        # US 116892 — reached when this table is now stale (the is_stale
+        # filters above matched nothing) or its annotations were deleted.
+        # Either way it must not stay in the vector index: the row would keep
+        # being retrieved for NL-to-SQL with its old, now-wrong content. Same
+        # eviction index_schema does in bulk, applied to one table so the
+        # single-table path can't reintroduce the leak.
+        try:
+            evict = await db.execute(
+                text("""
+                    DELETE FROM m3_table_embeddings
+                    WHERE datasource_id = :ds_id AND tenant_id = :tid
+                      AND schema_name = :schema AND table_name = :tname
+                """),
+                params,
+            )
+            if evict.rowcount:
+                await db.flush()
+                logger.info(
+                    "Evicted embedding for %s.%s — no longer indexable.",
+                    schema_name, table_name,
+                )
+                # Return True specifically so the caller COMMITS. The
+                # background task in annotations/router.py commits only on a
+                # truthy result, so returning False here would roll the
+                # DELETE straight back and the stale row would survive.
+                # "True" reads correctly either way: the index really was
+                # changed by this call.
+                return True
+        except Exception as exc:
+            logger.warning(
+                "Failed to evict embedding for %s.%s (non-fatal): %s",
+                schema_name, table_name, exc,
+            )
         return False
 
     doc_text = _build_table_document(schema_name, table_name, tdesc, cols, rels)
@@ -721,6 +849,13 @@ async def get_known_columns(
             FROM column_annotations
             WHERE datasource_id = :ds_id AND tenant_id = :tid
               AND schema_name = :schema AND table_name = ANY(:tables)
+              -- Governance: excluded here TOO, and that is not an oversight.
+              -- find_hallucinated_columns() checks generated SQL against what
+              -- the model was actually SHOWN. Since restricted columns are
+              -- withheld from the DDL, leaving them in this set would make a
+              -- model that somehow named one look legitimate. Excluding them
+              -- means such a reference is flagged — the filtering reinforces
+              -- itself rather than depending on a single check.
         """),
         {"ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name, "tables": table_names},
     )
@@ -789,6 +924,12 @@ async def build_schema_context(
             FROM column_annotations
             WHERE datasource_id = :ds_id AND tenant_id = :tid
               AND schema_name = :schema AND table_name = ANY(:tables)
+              -- Governance: restricted columns are omitted from the DDL, so
+              -- the model is never told they exist. This is the live-path
+              -- twin of the index-time filter above — both are needed,
+              -- because an index built before a column was classified would
+              -- otherwise keep leaking it until someone reindexed.
+              AND sensitivity_tag IS DISTINCT FROM 'restricted'
             ORDER BY table_name, column_name
         """),
         {"ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name, "tables": table_names},

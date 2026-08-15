@@ -5,15 +5,18 @@ import useSWR, { mutate } from "swr";
 import useSWRMutation from "swr/mutation";
 import { Bar } from "react-chartjs-2";
 import type { ChartOptions, TooltipItem } from "chart.js";
+import { useRouter } from "next/navigation";
 import Icon from "@/app/component/common/Icon";
+import Spinner from "@/app/component/common/Spinner";
 import SearchableSelect from "@/app/component/common/SearchableSelect";
 import type { SearchableSelectOption } from "@/app/component/common/SearchableSelect";
 import ConfirmModal from "@/app/component/modal/ConfirmModal";
-import { NOTIFICATIONS } from "@/lib/dummy-data";
 import { useAuth } from "@/app/component/auth/AuthProvider";
 import { hasRole } from "@/lib/utils/roles.utils";
-import { get, del, put, post } from "@/lib/utils/fetch.utils";
+import { get, del, put, post, patch } from "@/lib/utils/fetch.utils";
+import { NOTIFICATION_POLL_MS } from "@/lib/utils/notification-poll";
 import { toast } from "@/lib/utils/toast.utils";
+import { useActiveConversationId } from "@/lib/utils/use-active-conversation";
 // Chart.js requires an explicit register call before the first render.
 // Reuse the one-shot registration the visualization components already do.
 import { ensureChartsRegistered } from "@/app/component/visualization/chart-setup";
@@ -26,9 +29,19 @@ import {
   getModelConfigAvailableCloud,
   getModelConfigAvailableLocal,
   getModelConfigUsage,
+  getNotifications,
+  getNotificationsUnreadCount,
+  patchNotificationRead,
   postModelConfigTestOpenrouter,
+  postNotificationsReadAll,
   putModelConfig,
 } from "@/config/url.config";
+import type {
+  AppNotification,
+  MarkReadResult,
+  NotificationListResult,
+  NotificationType,
+} from "@/lib/types/interface/features/notification.interface";
 import type {
   ArtifactDownloadResult,
   ArtifactListResult,
@@ -389,7 +402,12 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
              budget is unset ('disabled') or below 80% ('ok'). */}
           <BudgetAlertBanner status={view?.budget_status ?? null} />
 
-          {isLoading && <p className="muted">Loading current configuration…</p>}
+          {isLoading && (
+            <p className="muted" style={{ display: "flex", alignItems: "center" }}>
+              <Spinner size={13} />
+              Loading current configuration…
+            </p>
+          )}
           {error && (
             <div
               className="card card-pad"
@@ -785,8 +803,121 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 }
 
 /* ─── Notifications Drawer ─── */
+
+/**
+ * Per-type presentation. Same shape as ARTIFACT_ICON_CLASS/_NAME below, and
+ * the single place a notification type maps to a look — the backend sends
+ * only a `type` string, never an icon or colour.
+ */
+const NOTIF_ICON_CLASS: Record<NotificationType, string> = {
+  schema_drift:   "amber",
+  insight_ready:  "green",
+  insight_failed: "red",
+  security_alert: "red",
+};
+const NOTIF_ICON_NAME: Record<NotificationType, string> = {
+  schema_drift:   "database",
+  insight_ready:  "insight",
+  insight_failed: "bolt",
+  security_alert: "shield",
+};
+
+/**
+ * Where clicking a notification takes you. Returns null for types with no
+ * meaningful destination, and those rows render as plain non-clickable divs.
+ *
+ * Reads the payload keys documented in notification.interface.ts — this is the
+ * consumer that contract exists for.
+ */
+function notificationHref(n: AppNotification): string | null {
+  const payload = n.payload ?? {};
+  switch (n.type) {
+    case "insight_ready":
+    case "insight_failed": {
+      const conversationId = payload.conversation_id;
+      return typeof conversationId === "string" && conversationId
+        ? `/insight?chat=${encodeURIComponent(conversationId)}`
+        : null;
+    }
+    case "schema_drift": {
+      // The data dictionary is a view inside the Data Source page (there is no
+      // standalone /dictionary route in this app — see web/app/datasource).
+      // notify_schema_drift's payload is schema-scoped (a single reconcile
+      // can touch many tables), not table-scoped, so the accurate deep link
+      // is that datasource's "Schema Drift" tab, not a single table.
+      const dsId = payload.datasource_id;
+      return typeof dsId === "string" && dsId
+        ? `/datasource?ds=${encodeURIComponent(dsId)}&tab=drift`
+        : "/datasource";
+    }
+    case "security_alert":
+      return "/activity-log";
+    default:
+      return null;
+  }
+}
+
 export function NotificationsDrawer({ onClose }: { onClose: () => void }) {
-  const unreadCount = NOTIFICATIONS.filter((n) => n.unread).length;
+  const router = useRouter();
+  const { user } = useAuth();
+  // The activity log is admin-only (backend gates it with
+  // require_role("insightx-admin")), so don't offer a shortcut that would
+  // just land a regular analyst on a "not for you" screen.
+  const isAdmin = hasRole(user.roles, "insightx-admin");
+  const [markingAll, setMarkingAll] = useState(false);
+
+  // Poll while the drawer is open so a notification raised by a background
+  // job (a long-running query finishing, a rule firing) appears without the
+  // user reopening the drawer. The sidebar badge polls on the same interval
+  // via its own hook — SWR dedupes the two by key, so this is not two
+  // requests. NOTIFICATION_POLL_MS comfortably satisfies M7's "alerts trigger
+  // within 2 minutes of threshold breach" acceptance criterion.
+  const { data, error, isLoading, mutate: mutateList } =
+    useSWR<NotificationListResult>(getNotifications(30, 0), get, {
+      refreshInterval: NOTIFICATION_POLL_MS,
+    });
+
+  const items = data?.items ?? [];
+  const unreadCount = data?.unread ?? 0;
+
+  /** Refresh both this list and the sidebar badge after any read-state change. */
+  async function refreshAll() {
+    await Promise.all([
+      mutateList(),
+      mutate(getNotificationsUnreadCount),
+    ]);
+  }
+
+  async function handleMarkAll() {
+    setMarkingAll(true);
+    try {
+      await post<MarkReadResult>(postNotificationsReadAll);
+      await refreshAll();
+    } catch (exc) {
+      toast.error(exc instanceof Error ? exc.message : "Could not mark all as read.");
+    } finally {
+      setMarkingAll(false);
+    }
+  }
+
+  async function handleOpen(n: AppNotification) {
+    const href = notificationHref(n);
+    // Mark read optimistically — a navigation is a strictly stronger "I saw
+    // this" signal than opening the drawer, and waiting on the round trip
+    // before navigating would make the click feel laggy.
+    if (!n.is_read) {
+      try {
+        await patch<MarkReadResult>(patchNotificationRead(n.id));
+      } catch {
+        /* Non-fatal: the row stays unread and the next poll re-reports it. */
+      }
+      void refreshAll();
+    }
+    if (href) {
+      onClose();
+      router.push(href);
+    }
+  }
 
   return (
     <div className="drawer-wrap">
@@ -809,38 +940,97 @@ export function NotificationsDrawer({ onClose }: { onClose: () => void }) {
           </button>
         </div>
         <div style={{ overflowY: "auto", flex: 1 }}>
-          {NOTIFICATIONS.map((n, i) => (
-            <div className={"notif-item" + (n.unread ? " unread" : "")} key={i}>
-              <div className={"notif-ic " + n.tint}>
-                <Icon name={n.icon} />
-              </div>
-              <div className="notif-body" style={{ flex: 1 }}>
-                <b>{n.title}</b>
-                <p>{n.body}</p>
-                <span className="t">{n.time} ago</span>
-              </div>
-              {n.unread && (
-                <span
-                  style={{
-                    width: 8,
-                    height: 8,
-                    borderRadius: 99,
-                    background: "var(--accent)",
-                    flexShrink: 0,
-                    marginTop: 4,
-                  }}
-                />
-              )}
+          {/* Loading / empty / error all use the same plain treatment the
+              ArtifactsDrawer uses — .empty-state is sized for a full page. */}
+          {isLoading && !data && (
+            <div
+              className="faint"
+              style={{ padding: 20, fontSize: 13, display: "flex", alignItems: "center" }}
+            >
+              <Spinner size={13} />
+              Loading notifications…
             </div>
-          ))}
+          )}
+          {error && !isLoading && (
+            <div style={{ padding: 20, fontSize: 13, color: "var(--danger)" }}>
+              ⚠ Could not load notifications.
+            </div>
+          )}
+          {!isLoading && !error && items.length === 0 && (
+            <div className="faint" style={{ padding: 20, fontSize: 13 }}>
+              You&apos;re all caught up — no notifications yet.
+            </div>
+          )}
+
+          {items.map((n) => {
+            const href = notificationHref(n);
+            const body = (
+              <>
+                <div className={"notif-ic " + (NOTIF_ICON_CLASS[n.type] ?? "blue")}>
+                  <Icon name={NOTIF_ICON_NAME[n.type] ?? "bell"} />
+                </div>
+                <div className="notif-body" style={{ flex: 1 }}>
+                  <b>{n.title}</b>
+                  {n.message && <p>{n.message}</p>}
+                  <span className="t" title={new Date(n.created_at).toLocaleString()}>
+                    {timeAgo(n.created_at)}
+                    {/* Broadcasts are shared across admins, so marking one read
+                        affects everyone — say so rather than surprising them. */}
+                    {n.is_broadcast && " · sent to all admins"}
+                  </span>
+                </div>
+                {!n.is_read && (
+                  <span
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: 99,
+                      background: "var(--accent)",
+                      flexShrink: 0,
+                      marginTop: 4,
+                    }}
+                  />
+                )}
+              </>
+            );
+
+            const className = "notif-item" + (n.is_read ? "" : " unread");
+            return href ? (
+              <button
+                type="button"
+                className={className}
+                key={n.id}
+                onClick={() => handleOpen(n)}
+              >
+                {body}
+              </button>
+            ) : (
+              <div className={className} key={n.id}>
+                {body}
+              </div>
+            );
+          })}
         </div>
         <div className="modal-foot" style={{ justifyContent: "space-between" }}>
-          <button className="btn btn-subtle btn-sm">
-            <Icon name="check" size={13} /> Mark all read
+          <button
+            className="btn btn-subtle btn-sm"
+            onClick={handleMarkAll}
+            disabled={markingAll || unreadCount === 0}
+          >
+            <Icon name="check" size={13} />{" "}
+            {markingAll ? "Marking…" : "Mark all read"}
           </button>
-          <button className="btn btn-ghost btn-sm">
-            Notification settings
-          </button>
+          {isAdmin && (
+            <button
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                onClose();
+                router.push("/activity-log");
+              }}
+            >
+              Activity log
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -1146,16 +1336,21 @@ function BudgetAndUsagePanel({
           marginBottom: 14,
         }}
       >
+        {/* The three tiles do NOT share a denominator, and saying so is the
+            whole point of these labels: cost is cloud-only (local Ollama is
+            always $0), while tokens and calls count every provider. Read
+            without that context, a large token count next to a small cost
+            looks like a bug in the cost figure. */}
         <StatTile
-          label="Estimated cost"
+          label="Cloud cost"
           value={totals ? formatUsd(totals.total_cost_usd) : "—"}
         />
         <StatTile
-          label="Tokens"
+          label="Tokens (all providers)"
           value={totals ? formatCompactNumber(totals.total_tokens) : "—"}
         />
         <StatTile
-          label="LLM calls"
+          label="LLM calls (all providers)"
           value={totals ? formatCompactNumber(totals.call_count) : "—"}
         />
       </div>
@@ -1179,12 +1374,16 @@ function BudgetAndUsagePanel({
           <div
             className="muted"
             style={{
-              display: "grid",
-              placeItems: "center",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 8,
               height: "100%",
               fontSize: 12,
             }}
           >
+            <Spinner size={16} style={{ margin: 0 }} />
             Loading usage…
           </div>
         )}
@@ -1316,39 +1515,13 @@ export function ArtifactsDrawer({ onClose }: { onClose: () => void }) {
     null,
   );
 
-  // Scope the listing to the currently active chat, when there is one.
-  // The Insight page publishes its `conversationId` to sessionStorage
-  // whenever it changes (see the effect near its state declaration),
-  // and dispatches a custom "insightx:activeConversationChange" event
-  // so this drawer picks up a chat switch even if it was already open.
-  // On non-Insight pages or before a chat is selected, this stays null
-  // and the drawer falls back to a global "all my artifacts" listing.
-  const [activeConversationId, setActiveConversationId] = useState<
-    string | null
-  >(() => {
-    if (typeof window === "undefined") return null;
-    try {
-      return window.sessionStorage.getItem("insightx.activeConversationId");
-    } catch {
-      return null;
-    }
-  });
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const handler = () => {
-      try {
-        setActiveConversationId(
-          window.sessionStorage.getItem("insightx.activeConversationId"),
-        );
-      } catch {
-        setActiveConversationId(null);
-      }
-    };
-    window.addEventListener("insightx:activeConversationChange", handler);
-    return () =>
-      window.removeEventListener("insightx:activeConversationChange", handler);
-  }, []);
+  // Scope the listing to the currently active chat — the Topbar only opens
+  // this drawer once a chat is active (see Topbar.tsx), but this component
+  // enforces the same scoping independently rather than trusting the
+  // caller: when there is no active conversation, the SWR key is null
+  // (skips the fetch entirely) instead of falling back to an unscoped
+  // "every artifact this user ever saved, across every chat" listing.
+  const activeConversationId = useActiveConversationId();
 
   // SWR (not a one-shot useEffect fetch) so a fresh chat-turn's artifacts —
   // revalidated via mutate(getArtifacts(50, 0, conversationId)) from
@@ -1361,7 +1534,7 @@ export function ArtifactsDrawer({ onClose }: { onClose: () => void }) {
     isLoading: loading,
     error,
   } = useSWR<ArtifactListResult>(
-    getArtifacts(50, 0, activeConversationId),
+    activeConversationId ? getArtifacts(50, 0, activeConversationId) : null,
     get,
   );
   const items = data?.items ?? [];
@@ -1456,14 +1629,23 @@ export function ArtifactsDrawer({ onClose }: { onClose: () => void }) {
         </div>
         <div style={{ overflowY: "auto", flex: 1 }}>
           {loading && (
-            <div className="faint" style={{ padding: 20, fontSize: 13 }}>
+            <div
+              className="faint"
+              style={{ padding: 20, fontSize: 13, display: "flex", alignItems: "center" }}
+            >
+              <Spinner size={13} />
               Loading…
             </div>
           )}
-          {!loading && items.length === 0 && (
+          {!activeConversationId && (
             <div className="faint" style={{ padding: 20, fontSize: 13 }}>
-              Files you generate in chat — result exports and charts — will show
-              up here.
+              Start or open a chat to see the files shared in it here.
+            </div>
+          )}
+          {activeConversationId && !loading && items.length === 0 && (
+            <div className="faint" style={{ padding: 20, fontSize: 13 }}>
+              Files you generate in this chat — result exports and charts —
+              will show up here.
             </div>
           )}
           {items.map((a) => (

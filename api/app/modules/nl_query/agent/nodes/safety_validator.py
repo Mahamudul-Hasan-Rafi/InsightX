@@ -3,10 +3,23 @@ agent/nodes/safety_validator.py
 ────────────────────────────────
 First validation gate — guards against write operations (DML).
 
-Checks (in order)
-──────────────────
-1. Fast regex pre-check for DML keywords (INSERT / UPDATE / DELETE / DROP …)
-2. sqlglot AST walk for write-operation expression nodes (defence-in-depth)
+What this node actually does
+────────────────────────────
+A single fast regex pre-check for DML keywords (INSERT / UPDATE / DELETE /
+DROP …), reusing `_DML_RE` from sql_validator so there is one definition of
+"what counts as a write".
+
+This docstring previously claimed a second step — "sqlglot AST walk for
+write-operation expression nodes (defence-in-depth)". That was never true of
+THIS node: it has no parser and no AST walk. The AST walk is real, but it
+lives downstream in `syntax_validator_node` → `sql_validator.validate_sql`.
+Corrected because a security docstring that overstates its coverage is worse
+than none — it invites the next reader to assume a layer that isn't there.
+
+So the real defence stack is: this regex → validate_sql's regex + sqlglot AST
+walk → the database-enforced read-only transaction in executor.py (all three
+engines) → and, the only guarantee independent of all of the above, a
+read-only database user on the datasource itself.
 
 If the SQL contains any write operation, safety_passed is set to False and
 error_message is populated.  The conditional edge in edges.py routes to END,

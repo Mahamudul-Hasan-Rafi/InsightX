@@ -522,3 +522,68 @@ def find_unauthorized_tables(
             unauthorized.add(tbl.name)
 
     return sorted(unauthorized)
+
+def find_restricted_columns(
+    sql: str,
+    is_restricted,
+    engine: str = "postgresql",
+) -> list[str]:
+    """
+    Column references in `sql` that name a `sensitivity_tag='restricted'`
+    column — layer 2 of the governance stack (see column_governance.py).
+
+    WHY THIS IS NEEDED WHEN THE CONTEXT IS ALREADY FILTERED
+    ────────────────────────────────────────────────────────
+    Filtering the LLM's context stops the MODEL naming a restricted column.
+    It does nothing about POST /nl-query/{ds}/execute, which takes SQL the
+    user typed or edited by hand and never passed through a prompt. That is a
+    supported feature, not an abuse case, so the guard has to live at the SQL
+    layer rather than the prompt layer.
+
+    It is also the ONLY layer that survives aliasing. Output masking matches
+    on returned column NAMES, so `SELECT ssn AS x` defeats it entirely — but
+    the underlying column still appears as a Column node in the AST, so this
+    catches it.
+
+    `is_restricted(column, table)` is passed in rather than a set so the
+    caller owns the case-folding and table-qualification rules — Oracle folds
+    unquoted identifiers to uppercase, and getting that comparison wrong
+    silently disables the check.
+
+    Scans EVERY Column node, not just the projection: a restricted column in a
+    WHERE clause leaks it just as effectively through row selection
+    (`WHERE ssn = '...'` confirms whether a value exists), and one in a
+    GROUP BY leaks it through the grouping.
+
+    FAILS CLOSED on an unparseable statement — unlike find_unauthorized_tables
+    above, which returns [] and relies on validate_sql having already
+    rejected. The difference is deliberate: this function may be called from
+    paths that do not run validate_sql first, and "we could not read the SQL"
+    must never mean "there is nothing restricted in it".
+    """
+    dialect = _DIALECT_MAP.get(engine, "postgres")
+    try:
+        parsed = sqlglot.parse_one(sql, dialect=dialect)
+    except Exception:
+        raise ValueError(
+            "Could not parse this SQL well enough to check it against the "
+            "restricted-column policy, so it was refused."
+        )
+
+    if parsed is None:
+        raise ValueError("Empty SQL — nothing to check.")
+
+    found: set[str] = set()
+    for col in parsed.find_all(exp.Column):
+        name = col.name
+        if not name:
+            continue
+        # col.table is the qualifier when written as `t.col` or `alias.col`;
+        # empty for a bare reference. Both are checked — the bare form is why
+        # governance keys on the column name alone as well as table.column.
+        if is_restricted(name, col.table or None):
+            found.add(name)
+
+    # A bare `SELECT *` cannot be expanded without the real schema, so it is
+    # NOT caught here — output masking (layer 3) is what covers it.
+    return sorted(found)

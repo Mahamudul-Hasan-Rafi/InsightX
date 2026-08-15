@@ -137,6 +137,7 @@ async def get_chat(
     # sits in a module that imports the ORM model, which imports Base,
     # which is imported by the app factory that imports this file.
     from app.modules.model_config import service as model_cfg_service
+    from app.core.llm_span_tap import LlmSpanTap
     from app.core.token_usage_tap import TokenUsageTap
 
     cfg = await model_cfg_service.get_effective_config(tenant_id=tenant_id, db=db)
@@ -161,11 +162,23 @@ async def get_chat(
         use_case=purpose,
         model_name=logged_model,
     )
-    # Fold the tap into extra_kwargs so both _build_* branches see it —
+    # Story 116917 — LLM call latency, as a span + histogram. A SECOND
+    # callback rather than a wrapper, for exactly the reason token_usage_tap's
+    # docstring gives: wrapping changes the return type from BaseChatModel to
+    # Runnable and breaks .bind_tools(), which export_tool_node's ReAct
+    # sub-agent depends on. Appending a callback here covers every LLM call
+    # site in the backend, since this factory is the single seam they all go
+    # through.
+    span_tap = LlmSpanTap(
+        provider_name=logged_provider,
+        use_case=purpose,
+        model_name=logged_model,
+    )
+    # Fold the taps into extra_kwargs so both _build_* branches see them —
     # LangChain's chat models accept `callbacks=[handler]` at construction.
     # Merge with anything the caller passed rather than overwrite.
     existing_callbacks = list(kwargs.get("callbacks") or [])
-    kwargs["callbacks"] = existing_callbacks + [tap]
+    kwargs["callbacks"] = existing_callbacks + [tap, span_tap]
 
     if use_openrouter:
         return _build_openrouter_chat(
@@ -328,6 +341,29 @@ def _build_openrouter_chat(
         "api_key":     plaintext_key,
         "base_url":    base_url,
         "temperature": temperature,
+        # ── stream_usage: LOAD-BEARING for cost tracking ─────────────────
+        # langchain-openai only turns this on BY ITSELF when no custom
+        # base_url/client is set (see its ChatOpenAI.validate_environment:
+        # the auto-enable is guarded on base_url, openai_api_base, client,
+        # http_client et al all being None). We always pass base_url for
+        # OpenRouter, so it stayed off — meaning `stream_options:
+        # {"include_usage": true}` was never sent and every STREAMED call
+        # came back with no token counts at all.
+        #
+        # Most of the pipeline streams (sql_generator, result_analyzer,
+        # chat_node, intent_classifier, export_detector,
+        # visualization_builder all use .astream()), so the majority of
+        # cloud calls were being logged with NULL tokens and $0 cost. That
+        # is the single largest source of drift between this app's
+        # "estimated cost" and OpenRouter's actual billed spend.
+        "stream_usage": True,
+        # OpenRouter returns its OWN authoritative `usage.cost` (in credits,
+        # i.e. USD) only when the request asks for it. Without this we can
+        # merely ESTIMATE from the catalog's per-token prices, which cannot
+        # see per-request fees, BYOK fees, provider-routing price variance
+        # within one model slug, or cache discounts. token_usage_tap prefers
+        # this reported figure and falls back to the estimate.
+        "extra_body": {"usage": {"include": True}},
         # OpenRouter honors these two X-headers for attribution / rate-limit
         # tier assignment. Non-load-bearing but nice-to-have.
         "default_headers": {

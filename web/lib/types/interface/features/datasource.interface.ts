@@ -171,3 +171,50 @@ export interface TLSState {
   clientCertPath?:  string | null;
   clientKeyPath?:   string | null;
 }
+
+// ---------------------------------------------------------------------------
+// Connection update (repoint an existing datasource at a different database)
+// ---------------------------------------------------------------------------
+
+/** Body for both the preview and the apply call — DatasourcePayload minus `name`. */
+export type DatasourceConnectionUpdate = Omit<DatasourcePayload, "name">;
+
+/**
+ * How much of the CURRENT annotation set survives the repoint.
+ * `matched` compares existing annotations (stored under the OLD schema name)
+ * against live tables in the NEW schema, so a pure schema rename reports a
+ * high match rather than zero.
+ */
+export interface ConnectionOverlap {
+  matched: string[];
+  missing: string[];
+  added: string[];
+  matched_count: number;
+  missing_count: number;
+  added_count: number;
+  /** matched / annotated_total; 0 when nothing is annotated yet. */
+  matched_pct: number;
+}
+
+export interface ConnectionSchemaInfo {
+  schema_name: string;
+  annotated_table_count: number;
+  live_table_count: number;
+}
+
+/**
+ * Result of POST /datasources/{id}/connection-preview — a dry run.
+ *
+ * `verdict` drives the UI: `blocked` disables Apply (and the server refuses it
+ * independently with a 409, so the client cannot route around it).
+ */
+export interface ConnectionPreviewResult {
+  verdict: "safe" | "warn" | "blocked";
+  reason: string;
+  connection: TestConnectionResult;
+  current: ConnectionSchemaInfo;
+  incoming: ConnectionSchemaInfo;
+  overlap: ConnectionOverlap;
+  schema_renamed: boolean;
+  engine_changed: boolean;
+}

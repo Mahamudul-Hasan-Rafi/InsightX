@@ -1,0 +1,255 @@
+{
+  "uid": "insightx-query-funnel",
+  "title": "InsightX \u2014 Query Funnel",
+  "tags": [
+    "insightx",
+    "nl-to-sql",
+    "funnel"
+  ],
+  "description": "Attrition through the 12-stage NL-to-SQL pipeline. Prometheus only \u2014 works without Tempo, so it is valid on the metrics-only deployment too.",
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "h": 4,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "### Where do questions die?\nEach stage runs only if the previous one passed, so the drop between bars is real attrition, not sampling. A cliff at **safety_validator** means the model is writing DML; at **syntax_validator**, invalid SQL; at **sql_executor**, the SQL was valid but the database rejected it.\n\n`sql_generator` can exceed `intent_classifier` \u2014 it is a retry target from two loops. That is what the Retry dashboard measures."
+      }
+    },
+    {
+      "type": "bargauge",
+      "title": "Stage throughput (calls/s, ordered by pipeline position)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 4
+      },
+      "description": "Reading left to right IS the funnel.",
+      "options": {
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(insightx_nl_query_node_duration_milliseconds_count{insightx_node=\"intent_classifier\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "intent_classifier"
+        },
+        {
+          "refId": "A",
+          "expr": "sum(rate(insightx_nl_query_node_duration_milliseconds_count{insightx_node=\"export_detector\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "export_detector"
+        },
+        {
+          "refId": "A",
+          "expr": "sum(rate(insightx_nl_query_node_duration_milliseconds_count{insightx_node=\"context_loader\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "context_loader"
+        },
+        {
+          "refId": "A",
+          "expr": "sum(rate(insightx_nl_query_node_duration_milliseconds_count{insightx_node=\"table_selector\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "table_selector"
+        },
+        {
+          "refId": "A",
+          "expr": "sum(rate(insightx_nl_query_node_duration_milliseconds_count{insightx_node=\"sql_generator\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "sql_generator"
+        },
+        {
+          "refId": "A",
+          "expr": "sum(rate(insightx_nl_query_node_duration_milliseconds_count{insightx_node=\"safety_validator\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "safety_validator"
+        },
+        {
+          "refId": "A",
+          "expr": "sum(rate(insightx_nl_query_node_duration_milliseconds_count{insightx_node=\"syntax_validator\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "syntax_validator"
+        },
+        {
+          "refId": "A",
+          "expr": "sum(rate(insightx_nl_query_node_duration_milliseconds_count{insightx_node=\"sql_executor\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "sql_executor"
+        },
+        {
+          "refId": "A",
+          "expr": "sum(rate(insightx_nl_query_node_duration_milliseconds_count{insightx_node=\"visualization\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "visualization"
+        },
+        {
+          "refId": "A",
+          "expr": "sum(rate(insightx_nl_query_node_duration_milliseconds_count{insightx_node=\"result_analyzer\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "result_analyzer"
+        },
+        {
+          "refId": "A",
+          "expr": "sum(rate(insightx_nl_query_node_duration_milliseconds_count{insightx_node=\"chat_node\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "chat_node"
+        },
+        {
+          "refId": "A",
+          "expr": "sum(rate(insightx_nl_query_node_duration_milliseconds_count{insightx_node=\"export_tool\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "export_tool"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Successful executions vs failures",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "The bottom line: how many questions actually reached data.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 14
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(insightx_nl_query_node_duration_milliseconds_count{insightx_node=\"sql_executor\",insightx_failed=\"false\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "succeeded"
+        },
+        {
+          "refId": "A",
+          "expr": "sum(rate(insightx_nl_query_node_duration_milliseconds_count{insightx_failed=\"true\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "failed (any stage)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8
+          },
+          "unit": "reqps"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Failure share by stage",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Which stage is responsible when a question fails.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 14
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (insightx_node) (rate(insightx_nl_query_node_duration_milliseconds_count{insightx_failed=\"true\"}[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "legendFormat": "{{insightx_node}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "stacking": {
+              "mode": "normal"
+            }
+          },
+          "unit": "reqps"
+        },
+        "overrides": []
+      }
+    }
+  ],
+  "templating": {
+    "list": []
+  }
+}

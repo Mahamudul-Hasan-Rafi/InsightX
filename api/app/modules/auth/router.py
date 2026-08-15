@@ -15,6 +15,7 @@
 import base64
 import hashlib
 import json
+import logging
 import os
 import secrets
 from urllib.parse import urlencode
@@ -24,6 +25,8 @@ from fastapi import APIRouter, Cookie, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -124,6 +127,85 @@ def _decode_jwt_payload(token: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# M7 — activity-trail helpers (Story 116900)
+#
+# This module is otherwise database-free, so these are the only DB touchpoints
+# in the auth router. All three are best-effort: log_activity() opens its own
+# session and swallows every exception, so an audit failure can never block a
+# sign-in or sign-out.
+# ---------------------------------------------------------------------------
+
+async def _log_login_failed(
+    request: Request, *, reason: str, detail: str | None = None
+) -> None:
+    """
+    Record a failed OAuth callback.
+
+    activity_log.user_id is NOT NULL but no identity exists on these paths (see
+    the callback docstring), so the actor is the literal 'anonymous'. The IP is
+    the only correlatable field, which is exactly what the failed-login rule in
+    suspicious_activity.py keys on.
+    """
+    from app.modules.notifications.activity_service import client_ip, log_activity
+
+    await log_activity(
+        tenant_id=settings.keycloak_realm,
+        user_id="anonymous",
+        user_name=None,
+        action="login_failed",
+        ip_address=client_ip(request),
+        details={"reason": reason, **({"detail": detail} if detail else {})},
+    )
+
+
+async def _log_login_success(request: Request, tokens: dict) -> None:
+    """Record a successful sign-in, resolving identity from the fresh tokens."""
+    from app.core.security import resolve_user
+    from app.modules.notifications.activity_service import (
+        actor_name, client_ip, log_activity,
+    )
+
+    try:
+        user = await resolve_user(tokens["access_token"])
+    except Exception:
+        # A token we cannot resolve is not worth failing the login over — the
+        # exchange already succeeded, so the user is legitimately signed in.
+        logger.warning("Could not resolve user for login audit (non-fatal).", exc_info=True)
+        return
+
+    await log_activity(
+        tenant_id=user["tenant_id"],
+        user_id=user["id"],
+        user_name=actor_name(user),
+        action="login",
+        ip_address=client_ip(request),
+    )
+
+
+async def _log_logout(request: Request) -> None:
+    """Record a sign-out, resolving identity from the id_token cookie."""
+    from app.modules.notifications.activity_service import client_ip, log_activity
+
+    id_token_val = request.cookies.get(_ID_COOKIE)
+    if not id_token_val:
+        # Nothing to attribute the event to — a cookie-less logout is a no-op
+        # for the trail rather than an 'anonymous' row that says nothing.
+        return
+    try:
+        claims = _decode_jwt_payload(id_token_val)
+    except Exception:
+        return
+
+    await log_activity(
+        tenant_id=claims.get("tenant_id") or settings.keycloak_realm,
+        user_id=claims.get("sub", ""),
+        user_name=(claims.get("name") or claims.get("preferred_username") or None),
+        action="logout",
+        ip_address=client_ip(request),
+    )
+
+
+# ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
 
@@ -190,6 +272,7 @@ async def login() -> RedirectResponse:
 
 @router.get("/callback", summary="OAuth2 callback — exchange code + PKCE verifier for tokens")
 async def callback(
+    request:       Request,
     code:          str       = Query(..., description="Authorization code from Keycloak"),
     state:         str       = Query(..., description="State parameter for CSRF validation"),
     error:         str | None = Query(default=None),
@@ -207,25 +290,35 @@ async def callback(
     4. Stores access_token, id_token, and refresh_token in HttpOnly cookies.
     5. Clears the temporary state and PKCE cookies.
     6. Redirects to the frontend application.
+
+    M7 Story 116900 note — every failure branch below logs 'login_failed', and
+    all of them are OAuth-PROTOCOL failures (CSRF, PKCE, token exchange). A
+    wrong password never reaches this endpoint: Keycloak hosts the login form
+    and re-renders it itself, so the browser never gets redirected back here.
+    That is why the failed-login rule in suspicious_activity.py is keyed on IP
+    rather than user — there is no user identity available on these paths.
     """
     if error:
+        await _log_login_failed(request, reason="keycloak_error", detail=error)
         raise HTTPException(
             status_code=400,
             detail=f"Keycloak error: {error} — {error_description}",
         )
 
     if not stored_state or stored_state != state:
+        await _log_login_failed(request, reason="state_mismatch")
         raise HTTPException(
             status_code=400,
             detail="Invalid or missing OAuth state — possible CSRF attempt",
         )
 
     if not code_verifier:
+        await _log_login_failed(request, reason="pkce_missing")
         raise HTTPException(
             status_code=400,
             detail="PKCE verifier missing — please try logging in again",
         )
-    
+
     print(f"Exchanging code for tokens with Keycloak (code={code}, state={state})")
 
     data = {
@@ -245,12 +338,21 @@ async def callback(
         )
 
     if resp.status_code != 200:
+        await _log_login_failed(request, reason="token_exchange_failed")
         raise HTTPException(
             status_code=502,
             detail=f"Keycloak token exchange failed: {resp.text}",
         )
 
     tokens   = resp.json()
+
+    # M7 Story 116900 — successful sign-in. Awaited rather than deferred to a
+    # BackgroundTask because this handler returns a RedirectResponse built by
+    # hand; there is no BackgroundTasks instance attached to it, and the error
+    # branches above raise, where background tasks would not run at all.
+    # log_activity() swallows its own failures, so this can never block a login.
+    await _log_login_success(request, tokens)
+
     response = RedirectResponse(settings.frontend_url, status_code=302)
     response.delete_cookie(_STATE_COOKIE, path="/api/auth")
     response.delete_cookie(_PKCE_COOKIE,  path="/api/auth")
@@ -371,6 +473,10 @@ async def logout(request: Request) -> RedirectResponse:
     """
     refresh_token_val = request.cookies.get(_REFRESH_COOKIE)
     id_token_val      = request.cookies.get(_ID_COOKIE)
+
+    # M7 Story 116900 — logged BEFORE the cookies are cleared, since the
+    # id_token cookie is where the actor's identity comes from.
+    await _log_logout(request)
 
     if refresh_token_val and settings.keycloak_url:
         logout_data: dict = {

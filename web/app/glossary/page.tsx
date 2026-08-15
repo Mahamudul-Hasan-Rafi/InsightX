@@ -12,6 +12,7 @@ import { useState } from "react";
 import useSWR, { mutate } from "swr";
 import useSWRMutation from "swr/mutation";
 import Icon from "@/app/component/common/Icon";
+import Spinner from "@/app/component/common/Spinner";
 import GlossaryTermModal from "@/app/component/glossary/GlossaryTermModal";
 import ConfirmModal from "@/app/component/modal/ConfirmModal";
 import { del, get } from "@/lib/utils/fetch.utils";
@@ -137,7 +138,11 @@ export default function GlossaryPage() {
       </p>
 
       {isLoading ? (
-        <div className="muted" style={{ padding: 20, fontSize: 13 }}>
+        <div
+          className="muted"
+          style={{ padding: 20, fontSize: 13, display: "flex", alignItems: "center" }}
+        >
+          <Spinner size={13} />
           Loading…
         </div>
       ) : terms.length === 0 ? (

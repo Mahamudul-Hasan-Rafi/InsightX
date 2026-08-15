@@ -1,0 +1,45 @@
+# infra/observability/external-grafana-datasource.yaml
+#
+# DROP-IN datasource for an EXISTING Grafana that is NOT part of this
+# compose stack — e.g. the binary Grafana on the DGX Spark box
+# (~/apps/grafana/grafana-12.4.0), which serves on :8182.
+#
+# Copy this file to that Grafana's provisioning directory and restart it:
+#
+#   cp external-grafana-datasource.yaml \
+#      ~/apps/grafana/grafana-12.4.0/conf/provisioning/datasources/insightx.yaml
+#
+# WHY THIS FILE EXISTS AT ALL — the UID is the whole point.
+# The committed dashboards reference their datasource by the literal UID
+# "prometheus". A Prometheus datasource you added by hand through the Grafana
+# UI gets a RANDOM uid, so importing the dashboards against it yields panels
+# that render "Datasource prometheus was not found". Provisioning with an
+# explicit uid is what makes the committed JSON work unmodified.
+#
+# This creates a SECOND datasource pointing at the same Prometheus server
+# rather than editing your existing one, so your current dashboards (Doris
+# etc.) keep working against whatever UID they already use. Two datasources
+# pointing at one Prometheus is fine and costs nothing.
+
+apiVersion: 1
+
+datasources:
+  - name: InsightX Prometheus
+    type: prometheus
+    # Load-bearing — the dashboards look this up by name. Do not change it
+    # without also editing the three dashboard JSON files.
+    uid: prometheus
+    access: proxy
+    # Grafana and Prometheus are on the SAME host here, so localhost is
+    # correct. This URL is resolved by the Grafana SERVER (access: proxy),
+    # not the browser.
+    url: http://localhost:9090
+    # Leave your existing datasource as the default; this one is additive.
+    isDefault: false
+    editable: false
+    jsonData:
+      httpMethod: POST
+      # Must be >= the scrape_interval in prometheus.yml (15s there), or
+      # Grafana asks for a finer resolution than the data actually has and
+      # graphs come out gappy.
+      timeInterval: 15s

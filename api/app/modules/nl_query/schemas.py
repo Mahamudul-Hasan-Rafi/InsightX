@@ -149,6 +149,11 @@ class IndexSchemaResponse(BaseModel):
     datasource_id:  str
     schema_name:    str
     indexed_tables: int
+    # US 116892 — embedding rows removed because their table is no longer
+    # indexable (soft-deleted by schema-drift reconciliation, or its
+    # annotations were deleted). Surfaced so a reindex that CLEANED UP is
+    # distinguishable from one that merely found nothing new.
+    evicted_tables: int = 0
     age_graph:      str   # "ok (N edges)" | "skipped (...)" | error message
 
 

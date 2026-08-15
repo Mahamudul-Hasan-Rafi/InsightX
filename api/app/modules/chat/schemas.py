@@ -25,6 +25,15 @@ class SendMessageRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=4000)
 
 
+class ConversationRenameRequest(BaseModel):
+    """
+    Body for PATCH /conversations/{id} — currently only supports renaming.
+    Mirrors insights/schemas.py::InsightRenameRequest; max_length matches the
+    Conversation.title String(255) column.
+    """
+    title: str = Field(..., min_length=1, max_length=255)
+
+
 # ── Responses ─────────────────────────────────────────────────────────────────
 
 class MessageResponse(BaseModel):

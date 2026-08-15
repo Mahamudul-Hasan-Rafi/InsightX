@@ -135,37 +135,82 @@ Credentials = Annotated[
 ]
 
 
+# ── Update-only credential variants ──────────────────────────────────────────
+#
+# WHY THESE EXIST — they fix a bug that silently blocked a shipped feature.
+#
+# Editing a Wallet- or Kerberos-authenticated datasource ALWAYS returned 422.
+# The file-backed credentials store only a server-side PATH, and the UI
+# deliberately lets you keep the stored file rather than re-uploading it when
+# you are only changing (say) a port — `credentialsReady()` in
+# ConnectionModal.tsx treats an already-stored file as sufficient, and
+# `resolveUploads()` only sets `wallet_location` when a NEW File was picked.
+# So the request body legitimately omits the path.
+#
+# But `WalletCredentials.wallet_location` is required with no default, and
+# FastAPI validates the body BEFORE the route body runs — so
+# `_merge_retained_file_credentials()`, which exists precisely to supply that
+# path from the stored credentials, never got the chance to execute.
+#
+# The path fields are genuinely optional ON UPDATE and genuinely required ON
+# CREATE (a brand-new wallet datasource must actually upload a wallet), which
+# is why this is a separate union rather than relaxing the models globally.
+# Presence is enforced AFTER the merge, in
+# service._merge_retained_file_credentials — the one place that knows whether
+# a stored path exists to fall back on.
+#
+# The `method` literals MUST stay identical to the strict models above:
+# DatasourceConnectionBase.validate_engine_and_auth asserts
+# `credentials.method == auth_method`.
+
+class WalletCredentialsUpdate(BaseModel):
+    method: Literal["wallet"]
+    # Optional ONLY here — omitted means "keep the wallet already stored".
+    wallet_location: Optional[str] = None
+    wallet_password: Optional[str] = None
+    username: Optional[str] = None
+
+
+class KerberosCredentialsUpdate(BaseModel):
+    method: Literal["kerberos"]
+    principal: str = Field(min_length=1)
+    # Optional ONLY here — omitted means "keep the keytab already stored".
+    keytab_path: Optional[str] = None
+
+
+CredentialsUpdate = Annotated[
+    Union[
+        PasswordCredentials,
+        LdapCredentials,
+        WalletCredentialsUpdate,
+        KerberosCredentialsUpdate,
+        WindowsCredentials,
+        AzureAdCredentials,
+    ],
+    Field(discriminator="method"),
+]
+
+
 # =============================================================================
 # Request Models
 # =============================================================================
-
-class DatasourcePayload(BaseModel):
+class DatasourceConnectionBase(BaseModel):
     """
-    Input model for:
-      POST /api/v1/datasources        (create and save)
-      POST /api/v1/datasources/test   (test without saving)
+    Every CONNECTION field of a datasource, minus its name.
 
-    The test endpoint uses the same payload shape — it just doesn't persist anything.
+    Split out of DatasourcePayload so the create path and the
+    update-connection path (PUT /{id}/connection) share ONE definition of the
+    fields and, more importantly, ONE copy of the two cross-field validators
+    below. Duplicating them would let create and update drift apart — e.g.
+    update silently accepting an auth method the engine doesn't support.
+
+    `name` deliberately lives on DatasourcePayload, not here: it is immutable
+    after creation because Keycloak roles are derived from it as
+    `feat:{name}:read` and the role sync is create-only (never renames), so a
+    rename would silently orphan every existing grant.
     """
 
-    model_config = ConfigDict(
-        json_schema_extra={
-            "example": {
-                "name":                   "Finance Oracle Prod",
-                "engine":                 "oracle",
-                "host":                   "oracle.company.com",
-                "port":                   1521,
-                "database":               "ORCL",
-                "oracle_connection_type": "service_name",
-                "default_schema":         "FINANCE",
-                "auth_method":            "password",
-                "credentials":            {"username": "analytics_user", "password": "secret"},
-                "tls":                    {"enabled": True, "mode": "ssl", "verify_server_cert": True},
-            }
-        }
-    )
 
-    name:     str       = Field(min_length=1, max_length=100, description="Human-readable connection name")
     engine:   EngineType
     host:     str       = Field(min_length=1, description="Hostname or IP address")
     port:     int       = Field(ge=1, le=65535, description="Database port number")
@@ -200,7 +245,7 @@ class DatasourcePayload(BaseModel):
         return data
 
     @model_validator(mode="after")
-    def validate_engine_and_auth(self) -> "DatasourcePayload":
+    def validate_engine_and_auth(self) -> "DatasourceConnectionBase":
         """
         Runs after all individual field validators succeed.
         Raises ValueError (→ HTTP 422) for rule violations.
@@ -230,6 +275,58 @@ class DatasourcePayload(BaseModel):
             raise ValueError("credentials.method must match auth_method")
 
         return self
+
+
+
+class DatasourcePayload(DatasourceConnectionBase):
+    """
+    Input model for:
+      POST /api/v1/datasources        (create and save)
+      POST /api/v1/datasources/test   (test without saving)
+
+    The test endpoint uses the same payload shape — it just doesn't persist anything.
+    Adds `name` on top of the shared connection fields.
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "name":                   "Finance Oracle Prod",
+                "engine":                 "oracle",
+                "host":                   "oracle.company.com",
+                "port":                   1521,
+                "database":               "ORCL",
+                "oracle_connection_type": "service_name",
+                "default_schema":         "FINANCE",
+                "auth_method":            "password",
+                "credentials":            {"username": "analytics_user", "password": "secret"},
+                "tls":                    {"enabled": True, "mode": "ssl", "verify_server_cert": True},
+            }
+        }
+    )
+
+    name: str = Field(min_length=1, max_length=100, description="Human-readable connection name")
+
+
+class DatasourceConnectionUpdate(DatasourceConnectionBase):
+    """
+    Body for POST /{id}/connection-preview and PUT /{id}/connection.
+
+    Identical to DatasourcePayload minus `name` — you are repointing an
+    EXISTING datasource at a different database (typically swapping a partial
+    test DB for the live one), not creating a new one.
+
+    File-backed credentials (Oracle wallet, Kerberos keytab) may omit their
+    path field to keep whatever is already stored; see
+    service._merge_retained_file_credentials.
+    """
+
+    # Narrows the inherited `credentials: Credentials` to the update variants,
+    # where the wallet/keytab PATH is optional. Without this override, editing
+    # a wallet datasource without re-uploading the .sso file was rejected with
+    # a 422 before any of the retention logic could run — see the
+    # CredentialsUpdate block above for the full explanation.
+    credentials: CredentialsUpdate
 
 
 # =============================================================================
@@ -291,6 +388,55 @@ class FileUploadResponse(BaseModel):
     path:     str   # Server-side absolute path — embed in datasource payload
     filename: str
     type:     str   # 'ca_cert' | 'client_cert' | 'client_key' | 'wallet' | 'keytab'
+
+
+# =============================================================================
+# Connection update — preview (dry run) then apply
+# =============================================================================
+
+class ConnectionOverlap(BaseModel):
+    """
+    How much of the CURRENT annotation set survives a repoint.
+
+    `matched` compares the existing annotations (stored under the OLD schema
+    name) against the live tables found in the NEW schema — so a pure schema
+    rename, e.g. EKYC_TEST -> EKYC, reports ~100% matched rather than 0%.
+    """
+    matched:       list[str] = Field(default_factory=list, description="Annotated tables present in the new database")
+    missing:       list[str] = Field(default_factory=list, description="Annotated tables absent from the new database")
+    added:         list[str] = Field(default_factory=list, description="Live tables with no annotation yet")
+    matched_count: int = 0
+    missing_count: int = 0
+    added_count:   int = 0
+    # matched / annotated_total, 0.0 when nothing is annotated yet.
+    matched_pct:   float = 0.0
+
+
+class ConnectionSchemaInfo(BaseModel):
+    schema_name:            str
+    annotated_table_count:  int = 0
+    live_table_count:       int = 0
+
+
+class ConnectionPreviewResponse(BaseModel):
+    """
+    Result of POST /{id}/connection-preview — a DRY RUN. Nothing is written,
+    no live connection pool is disturbed.
+
+    `verdict` drives the UI:
+      safe    — apply freely
+      warn    — apply allowed, but annotations will take a real hit; show why
+      blocked — apply is refused (the API re-checks and 409s independently,
+                so a client that ignores this gets rejected anyway)
+    """
+    verdict:         Literal["safe", "warn", "blocked"]
+    reason:          str
+    connection:      TestConnectionResponse
+    current:         ConnectionSchemaInfo
+    incoming:        ConnectionSchemaInfo
+    overlap:         ConnectionOverlap
+    schema_renamed:  bool = False
+    engine_changed:  bool = False
 
 
 # =============================================================================

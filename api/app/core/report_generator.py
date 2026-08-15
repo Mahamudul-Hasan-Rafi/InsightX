@@ -34,6 +34,7 @@ from xml.sax.saxutils import escape as _xml_escape
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.core.richtext import markdown_to_flowables
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
@@ -64,9 +65,9 @@ _MAX_PREVIEW_COLS_PER_TURN = 6   # wide result sets get truncated column-wise to
 _SYNTHESIS_SYSTEM_PROMPT = (
     "You are a senior financial analyst writing the executive summary of a "
     "bank management report. You will be given a sequence of questions and "
-    "the findings that answered each one. Write a concise, professional "
-    "synthesis (2-4 short paragraphs — NOT 4-8) that pulls the key findings "
-    "into a single coherent narrative for a busy executive reader.\n\n"
+    "the findings that answered each one. Write a substantive, professional "
+    "synthesis (4-6 developed paragraphs) that pulls the key findings into a "
+    "single coherent narrative for an executive reader.\n\n"
     "Hard rules:\n"
     "- STATE EACH FIGURE ONCE. Do not repeat the same number, percentage, or "
     "finding in more than one sentence or paragraph — say it, then move on.\n"
@@ -80,10 +81,29 @@ _SYNTHESIS_SYSTEM_PROMPT = (
     "forward' — every sentence should carry a fact.\n"
     "- GROUP, DON'T LIST. Combine related findings into one paragraph rather "
     "than restating each question-and-answer pair in sequence.\n"
+    "- DEVELOP EACH FINDING. Don't just restate a number — characterise it. "
+    "Give its magnitude, how it compares against the other figures in the "
+    "same set, how the distribution is shaped (concentrated in a few "
+    "categories vs. spread evenly), and what is notably absent or an "
+    "outlier. This is what makes the summary worth reading over the raw "
+    "tables, but it must stay strictly descriptive of the data — "
+    "characterising a distribution is not the same as speculating about its "
+    "cause, and the STAY GROUNDED rule still governs.\n"
+    "- Open with a paragraph that frames the overall scope of what was "
+    "analysed (the population size and the dimensions examined) before "
+    "moving into the specific findings.\n"
     "- Use precise, formal business language — plain declarative sentences, "
     "not marketing tone.\n\n"
-    "Respond with ONLY the narrative prose — no markdown headers, no "
-    "preamble, no bullet lists."
+    "FORMATTING CONTRACT — this text is rendered directly into a PDF, so "
+    "obey it exactly:\n"
+    "- Write flowing PROSE. No section headings, no bullet points, no "
+    "numbered lists, no tables, no code blocks.\n"
+    "- Separate paragraphs with a blank line.\n"
+    "- The ONLY markup permitted is **double asterisks around a key figure** "
+    "to bold it (for example: **266 accounts**). Use it sparingly — for the "
+    "handful of numbers that matter most, not every value you mention.\n"
+    "- Never use single asterisks, underscores, backticks, or '#' anywhere.\n\n"
+    "Respond with ONLY the narrative prose — no preamble, no sign-off."
 )
 
 
@@ -130,7 +150,13 @@ async def generate_synthesis(
         # Fallback: concatenate the per-turn narratives plainly rather than
         # failing the whole report — a less polished summary is still a
         # working report.
-        return "\n\n".join(f"• {t['narrative']}" for t in turns)
+        #
+        # Deliberately NOT bulleted. This used to prefix each turn with a
+        # literal "• ", which is what put raw bullet glyphs in the Executive
+        # Summary of every report generated while the LLM was unreachable —
+        # an executive summary reads as prose, and the reader has no way to
+        # tell they're looking at a degraded fallback anyway.
+        return "\n\n".join((t.get("narrative") or "").strip() for t in turns if t.get("narrative"))
 
 
 def _esc(text: Optional[str]) -> str:
@@ -203,8 +229,16 @@ def _kpi_card_flowable(viz: dict, styles) -> list:
         flowables.append(Paragraph(_esc(str(label)), styles["KpiLabel"]))
     delta = data.get("delta") or {}
     if delta.get("value") is not None:
+        # The arrow glyphs are our own literals, so they're safe unescaped;
+        # every value that came from the query result is escaped. `value` used
+        # to be interpolated raw here — the one call site in this file that
+        # skipped _esc — which would break the Paragraph parse on a delta
+        # value carrying '<' or '&'.
         direction = {"up": "▲", "down": "▼", "flat": "→"}.get(delta.get("direction"), "")
-        delta_text = f"{direction} {delta['value']}% {_esc(str(delta.get('label') or ''))}".strip()
+        delta_text = (
+            f"{direction} {_esc(str(delta['value']))}% "
+            f"{_esc(str(delta.get('label') or ''))}"
+        ).strip()
         flowables.append(Paragraph(delta_text, styles["KpiLabel"]))
     return flowables
 
@@ -297,10 +331,14 @@ def build_report_pdf(
         ),
         Paragraph("Executive Summary", styles["SectionHeading"]),
     ]
-    for para in synthesis.split("\n\n"):
-        para = para.strip()
-        if para:
-            story.append(Paragraph(_esc(para), styles["TurnNarrative"]))
+    # markdown_to_flowables, not split()+_esc: the narrative is Markdown (see
+    # app/core/richtext.py's module docstring for why that's by design), so
+    # escaping it wholesale printed literal '**' and '•' in the report.
+    story.extend(markdown_to_flowables(
+        synthesis,
+        styles["TurnNarrative"],
+        heading_style=styles["TurnQuestion"],
+    ))
     story.append(Spacer(1, 8))
 
     if turns:
@@ -308,8 +346,12 @@ def build_report_pdf(
         for i, turn in enumerate(turns, start=1):
             turn_block: list = [
                 Paragraph(f"{i}. {_esc(turn['question'])}", styles["TurnQuestion"]),
-                Paragraph(_esc(turn.get("narrative") or ""), styles["TurnNarrative"]),
             ]
+            # Per-turn narratives come straight from ChatMessage.content, whose
+            # own prompt permits **bold** — same conversion as the synthesis.
+            turn_block.extend(markdown_to_flowables(
+                turn.get("narrative") or "", styles["TurnNarrative"],
+            ))
             viz = turn.get("visualization")
             if viz and viz.get("vizType") == "kpi_card":
                 turn_block.extend(_kpi_card_flowable(viz, styles))

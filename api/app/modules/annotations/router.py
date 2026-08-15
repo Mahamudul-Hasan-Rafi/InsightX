@@ -29,9 +29,12 @@ from app.core.guards import get_allowed_tables, require_role
 # AsyncSessionLocal is defined in session.py as:
 #   AsyncSessionLocal = async_sessionmaker(bind=engine, class_=AsyncSession, ...)
 from app.db.session import AsyncSessionLocal, get_db
-from app.modules.annotations import service
+from app.modules.annotations import deviation_detector, service
 from app.modules.annotations.schemas import (
+    DeviationReport,
+    DriftSummaryResponse,
     GenerateAnnotationsRequest,
+    ReconcileResponse,
     RelationshipCreatePayload,
     RelationshipListResponse,
     RelationshipResponse,
@@ -113,6 +116,43 @@ async def _reindex_table_after_annotation_save(
             logger.warning(
                 "Background re-index FAILED for %s.%s (datasource=%s): %s",
                 schema_name, table_name, datasource_id, exc,
+            )
+
+
+async def _reindex_schema_after_reconcile(
+    datasource_id: str,
+    schema_name:   str,
+    tenant_id:     str,
+) -> None:
+    """
+    Background task: full schema-wide re-embed after /reconcile.
+
+    Unlike _reindex_table_after_annotation_save (single-table, used by the
+    manual "Save annotations" PUT flow above — left untouched), reconcile can
+    touch many tables at once (new/dropped tables, retyped columns across the
+    schema), so it triggers the full context_builder.index_schema() instead
+    of index_single_table(). Same session/failure-handling pattern as above.
+    """
+    from app.modules.nl_query.context_builder import index_schema
+
+    async with AsyncSessionLocal() as db:
+        try:
+            result = await index_schema(
+                datasource_id=datasource_id,
+                schema_name=schema_name,
+                tenant_id=tenant_id,
+                db=db,
+            )
+            await db.commit()
+            logger.info(
+                "Background full-schema re-index OK after reconcile: %s (datasource=%s): %s",
+                schema_name, datasource_id, result,
+            )
+        except Exception as exc:
+            await db.rollback()
+            logger.warning(
+                "Background full-schema re-index FAILED after reconcile for %s (datasource=%s): %s",
+                schema_name, datasource_id, exc,
             )
 
 
@@ -203,6 +243,125 @@ async def delete_relationship(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Schema deviation detection & reconciliation (US 116892)
+# Must come before /{table_name} routes — same reason as /relationships above:
+# FastAPI would otherwise match "detect-deviations"/"reconcile" as a table_name.
+# Both routes are schema-scoped (no single table_name), so — following the
+# /relationships precedent exactly — neither calls _require_table_access.
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.post(
+    "/{datasource_id}/{schema_name}/detect-deviations",
+    response_model=DeviationReport,
+    summary="Detect schema drift for a schema (read-only)",
+    description=(
+        "Diffs the live target-database schema against stored table/column "
+        "annotations and returns the deviations found (new_table, "
+        "dropped_table, new_column, dropped_column, type_changed), grouped "
+        "by type. Purely read-only — does not modify any annotation data."
+    ),
+)
+async def detect_deviations(
+    datasource_id: str,
+    schema_name:   str,
+    current_user:  CurrentUser,
+    db:            DB,
+) -> DeviationReport:
+    try:
+        result = await deviation_detector.detect_deviations(
+            datasource_id=datasource_id,
+            schema_name=schema_name,
+            tenant_id=current_user["tenant_id"],
+            db=db,
+        )
+        return DeviationReport(**result)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail=f"Failed to detect deviations: {exc}")
+
+
+@router.post(
+    "/{datasource_id}/{schema_name}/reconcile",
+    response_model=ReconcileResponse,
+    summary="Re-detect and apply all schema deviations for a schema",
+    description=(
+        "Re-detects schema drift fresh and applies every deviation found in "
+        "one commit: stubs in new tables/columns (needs_review=true), marks "
+        "dropped tables/columns is_stale=true (never hard-deleted), and "
+        "updates data_type + needs_review=true for retyped columns. Prior "
+        "annotation text/PII/sensitivity tags on revived rows are preserved "
+        "untouched. After applying, a background task re-embeds the WHOLE "
+        "schema for M3 (not just one table, since reconciliation can touch "
+        "many at once) so NL-to-SQL context stays in sync."
+    ),
+)
+async def reconcile_deviations(
+    datasource_id:    str,
+    schema_name:      str,
+    background_tasks: BackgroundTasks,
+    current_user:     CurrentUser,
+    db:               DB,
+) -> ReconcileResponse:
+    try:
+        result = await deviation_detector.reconcile_deviations(
+            datasource_id=datasource_id,
+            schema_name=schema_name,
+            tenant_id=current_user["tenant_id"],
+            db=db,
+        )
+
+        background_tasks.add_task(
+            _reindex_schema_after_reconcile,
+            datasource_id=datasource_id,
+            schema_name=schema_name,
+            tenant_id=current_user["tenant_id"],
+        )
+
+        return ReconcileResponse(**result)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail=f"Failed to reconcile deviations: {exc}")
+
+
+@router.get(
+    "/{datasource_id}/{schema_name}/drift-summary",
+    response_model=DriftSummaryResponse,
+    summary="Per-table drift flags for a schema (stale / needs-review)",
+    description=(
+        "Cheap, read-only per-table summary of schema-drift state, used by the "
+        "Data Source page's table grid.\n\n"
+        "The grid itself is built from a LIVE schema browse, so a table marked "
+        "stale is absent from it and would otherwise disappear from the "
+        "dictionary — this is how the UI learns those tables still exist as "
+        "annotations, and which live tables have review-pending changes."
+    ),
+)
+async def get_drift_summary(
+    datasource_id: str,
+    schema_name:   str,
+    current_user:  CurrentUser,
+    db:            DB,
+) -> DriftSummaryResponse:
+    try:
+        result = await service.get_schema_drift_summary(
+            datasource_id=datasource_id,
+            schema_name=schema_name,
+            tenant_id=current_user["tenant_id"],
+            db=db,
+        )
+        return DriftSummaryResponse(**result)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail=f"Failed to load drift summary: {exc}")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Table annotations  (after /relationships routes)
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -283,6 +442,75 @@ async def put_table_annotations(
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
                             detail=f"Failed to save annotations: {exc}")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Stale annotation metadata deletion (US 116892 follow-up) — hard-deletes a
+# dropped table's/column's annotation row entirely. Only ever valid on rows
+# the deviation detector already marked is_stale=true; service raises
+# AnnotationNotStaleError (-> 409) if the target is still live.
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.delete(
+    "/{datasource_id}/{schema_name}/{table_name}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Permanently delete a dropped table's annotation metadata",
+)
+async def delete_table_annotation(
+    datasource_id: str,
+    schema_name:   str,
+    table_name:    str,
+    current_user:  CurrentUser,
+    db:            DB,
+) -> None:
+    _require_table_access(current_user, table_name)
+    try:
+        await service.delete_stale_table_annotation(
+            datasource_id=datasource_id,
+            schema_name=schema_name,
+            table_name=table_name,
+            tenant_id=current_user["tenant_id"],
+            db=db,
+        )
+    except service.AnnotationNotStaleError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail=f"Failed to delete table annotation: {exc}")
+
+
+@router.delete(
+    "/{datasource_id}/{schema_name}/{table_name}/columns/{column_name}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Permanently delete a dropped column's annotation metadata",
+)
+async def delete_column_annotation(
+    datasource_id: str,
+    schema_name:   str,
+    table_name:    str,
+    column_name:   str,
+    current_user:  CurrentUser,
+    db:            DB,
+) -> None:
+    _require_table_access(current_user, table_name)
+    try:
+        await service.delete_stale_column_annotation(
+            datasource_id=datasource_id,
+            schema_name=schema_name,
+            table_name=table_name,
+            column_name=column_name,
+            tenant_id=current_user["tenant_id"],
+            db=db,
+        )
+    except service.AnnotationNotStaleError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail=f"Failed to delete column annotation: {exc}")
 
 
 # ─────────────────────────────────────────────────────────────────────────────

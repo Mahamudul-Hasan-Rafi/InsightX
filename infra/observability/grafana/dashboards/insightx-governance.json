@@ -1,0 +1,257 @@
+{
+  "uid": "insightx-governance",
+  "title": "InsightX \u2014 Governance & Annotation Coverage",
+  "tags": [
+    "insightx",
+    "governance",
+    "m2",
+    "postgres"
+  ],
+  "description": "M2 data-dictionary health and column classification. Needs the `postgres` datasource.",
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5m",
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "### Is the data dictionary trustworthy, and is it classified?\nAnnotation quality drives NL-to-SQL quality directly \u2014 an unannotated column is invisible to the model, and a wrong description is worse than none.\n\n**Restricted** columns are withheld from the model, refused in SQL and masked on output. **PII** columns stay queryable but their values are redacted. **Unclassified** is the number to drive down: it means nobody has decided yet, and the pipeline currently treats those columns as ordinary business data."
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Column annotation coverage",
+      "datasource": {
+        "type": "postgres",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 0,
+        "y": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(100.0 * COUNT(*) FILTER (WHERE annotation IS NOT NULL AND annotation <> '') / NULLIF(COUNT(*), 0), 0) AS \"% described\" FROM column_annotations WHERE is_stale = false"
+        }
+      ],
+      "description": null,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Restricted columns (hard-blocked)",
+      "datasource": {
+        "type": "postgres",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 6,
+        "y": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COUNT(*) AS n FROM column_annotations WHERE sensitivity_tag = 'restricted' AND is_stale = false"
+        }
+      ],
+      "description": null,
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "PII columns (values masked)",
+      "datasource": {
+        "type": "postgres",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 12,
+        "y": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COUNT(*) AS n FROM column_annotations WHERE pii_flag = true AND is_stale = false"
+        }
+      ],
+      "description": null,
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Unclassified columns",
+      "datasource": {
+        "type": "postgres",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 18,
+        "y": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COUNT(*) AS n FROM column_annotations WHERE sensitivity_tag IS NULL AND is_stale = false"
+        }
+      ],
+      "description": "Treated as ordinary business data by the pipeline. Drive this to zero.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "type": "piechart",
+      "title": "Sensitivity distribution",
+      "datasource": {
+        "type": "postgres",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 11
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(sensitivity_tag, 'unclassified') AS metric, COUNT(*) AS value FROM column_annotations WHERE is_stale = false GROUP BY 1 ORDER BY 2 DESC"
+        }
+      ],
+      "description": null,
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "type": "table",
+      "title": "Schema drift \u2014 tables needing attention",
+      "datasource": {
+        "type": "postgres",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 11
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT d.name AS \"Data source\", t.schema_name AS \"Schema\", COUNT(*) FILTER (WHERE t.is_stale) AS \"Stale\", COUNT(*) FILTER (WHERE t.needs_review) AS \"Needs review\" FROM table_annotations t JOIN datasources d ON d.id = t.datasource_id GROUP BY 1, 2 HAVING COUNT(*) FILTER (WHERE t.is_stale OR t.needs_review) > 0 ORDER BY 3 DESC, 4 DESC"
+        }
+      ],
+      "description": "Stale = dropped from the source database. Needs review = reconciled but not yet confirmed by a human.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "type": "table",
+      "title": "Embedding freshness \u2014 is the NL-to-SQL index current?",
+      "datasource": {
+        "type": "postgres",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 20
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT d.name AS \"Data source\", e.schema_name AS \"Schema\", COUNT(*) AS \"Indexed tables\", MAX(e.indexed_at) AS \"Last indexed\", ROUND(EXTRACT(EPOCH FROM (NOW() - MAX(e.indexed_at))) / 86400.0, 1) AS \"Days old\" FROM m3_table_embeddings e JOIN datasources d ON d.id = e.datasource_id GROUP BY 1, 2 ORDER BY 5 DESC NULLS FIRST"
+        }
+      ],
+      "description": "A stale index means the model is reasoning about an old schema \u2014 and, since restricted columns are filtered at INDEX time too, an index built before a column was classified still contains it.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    }
+  ],
+  "templating": {
+    "list": []
+  }
+}

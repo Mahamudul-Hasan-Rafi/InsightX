@@ -184,6 +184,39 @@ class TokenUsageTap(AsyncCallbackHandler):
             reported_cost_usd = usage.reported_cost_usd,
         ))
 
+    async def on_llm_error(
+        self,
+        error: BaseException,
+        *,
+        run_id: UUID,
+        parent_run_id: Optional[UUID] = None,
+        **kwargs: Any,
+    ) -> None:
+        """
+        A call that raises never reaches on_llm_end, so it was previously
+        never logged at all — meaning a request OpenRouter had already
+        started billing (e.g. one that fails after streaming partway through)
+        silently under-counted the tap's own tally versus OpenRouter's real
+        spend. There is no usage/cost data on a raised exception to recover,
+        but recording a zero-usage row at least keeps call_count (and the
+        fact that a call to this model/purpose failed) visible, matching the
+        "still record the row" philosophy on_llm_end already applies when a
+        provider omits usage entirely.
+        """
+        from app.modules.model_config.token_usage_service import record_usage_safe
+
+        _fire_and_forget(record_usage_safe(
+            tenant_id     = self._tenant_id,
+            provider_name = self._provider_name,
+            use_case      = self._use_case,
+            model_name    = self._model_name,
+            prompt_tokens     = None,
+            completion_tokens = None,
+            total_tokens      = None,
+            cached_tokens     = None,
+            reported_cost_usd = None,
+        ))
+
 
 class EmbeddingUsageTap(Embeddings):
     """

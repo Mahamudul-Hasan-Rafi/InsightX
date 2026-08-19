@@ -38,7 +38,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Optional
 
-from sqlalchemy import Boolean, CheckConstraint, Index, String, Text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Index, String, Text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
@@ -95,4 +95,11 @@ class Notification(Base):
         Boolean, nullable=False, default=False, server_default="false",
     )
 
-    created_at: Mapped[datetime] = mapped_column(nullable=False, server_default=func.now())
+    # DateTime(timezone=True) is MANDATORY here — suspicious_activity.py's
+    # cooldown checks compare this against datetime.now(timezone.utc)
+    # (tz-aware), and asyncpg rejects an aware value bound to a naive column
+    # ("can't subtract offset-naive and offset-aware datetimes"). Same trap
+    # and same fix as app/db/models/api_key.py's last_used_at/revoked_at,
+    # insight_share.py's expires_at/revoked_at, and glossary.py's
+    # last_applied_at.
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())

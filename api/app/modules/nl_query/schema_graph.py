@@ -273,10 +273,27 @@ def find_join_paths_sync(
                     # every path up to max_hops; the shortest is selected
                     # in Python below rather than relying on AGE's
                     # (confirmed buggy) built-in shortest-path algorithm.
+                    #
+                    # CASE-INSENSITIVE MATCH (deliberate): vertex identity is
+                    # keyed on a plain string `name`, and this codebase has
+                    # more than one source of table-name casing feeding into
+                    # it — table_relationships (FK sync / manual / Knowledge
+                    # Graph approve) vs table_annotations/m3_table_embeddings
+                    # (what select_relevant_tables hands to this function).
+                    # Those can legitimately disagree (confirmed after an
+                    # annotation restore-from-backup left the two sources on
+                    # different casing conventions for the same tables), and
+                    # an exact-string MATCH then finds zero edges even though
+                    # the graph has them. toLower() on both sides in a WHERE
+                    # clause (not inline node properties) makes the match
+                    # robust to that without touching how vertices are
+                    # written — write-side casing is left exactly as-is.
                     cypher = f"""
-                        MATCH p = (a:Table {{name: '{_t1}', datasource_id: '{ds_id}'}})
+                        MATCH p = (a:Table {{datasource_id: '{ds_id}'}})
                                   -[:JOINS_ON*1..{max_hops}]-
-                                  (b:Table {{name: '{_t2}', datasource_id: '{ds_id}'}})
+                                  (b:Table {{datasource_id: '{ds_id}'}})
+                        WHERE toLower(a.name) = toLower('{_t1}')
+                          AND toLower(b.name) = toLower('{_t2}')
                         RETURN nodes(p), relationships(p)
                         LIMIT 20
                     """

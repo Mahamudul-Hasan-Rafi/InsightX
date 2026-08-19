@@ -457,6 +457,17 @@ def _build_openrouter_chat(  # noqa: PLR0913
         # on every single call (the same warning the pre-existing `stop`
         # handling below produces).
         kwargs["extra_body"] = {
+            # MERGE, not overwrite — extra_body was already set above with
+            # {"usage": {"include": True}}, which is what makes OpenRouter
+            # return its own authoritative usage.cost. This branch used to
+            # replace the whole dict, silently dropping that flag on every
+            # call that passes num_predict — i.e. nearly every real call
+            # site in the pipeline — which meant token_usage_tap almost
+            # never actually saw a real cost to prefer and fell back to the
+            # local per-token estimate on nearly every row. That's what was
+            # producing a persistent gap against OpenRouter's own billing
+            # even after the "prefer real cost" mechanism was built.
+            **kwargs.get("extra_body", {}),
             "reasoning": {"effort": reasoning_effort},
             # NOTE: `provider: {require_parameters: true}` was tried here to
             # stop OpenRouter routing to an upstream that silently ignores

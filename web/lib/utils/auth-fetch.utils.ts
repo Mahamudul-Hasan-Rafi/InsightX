@@ -40,19 +40,43 @@ function refreshAccessToken(): Promise<boolean> {
   return refreshPromise;
 }
 
+// Bounded via AbortController — without this, a stalled request (observed
+// specifically under `docker compose`, never under `npm run dev` + local
+// uvicorn — Docker Desktop's port-forwarding layer can leave a
+// refresh-interrupted connection stuck rather than cleanly closing it) never
+// resolves OR rejects. Since every get/post/put/patch/del in fetch.utils.ts
+// routes through authFetch, one stuck call can exhaust the browser's small
+// per-origin HTTP/1.1 connection pool and starve every other request to the
+// same origin — including Next's own client-router navigation fetches. This
+// was the root cause of a reported bug where switching tabs inside
+// /datasource (Tables/Schema Discovery/Schema Drift) froze completely after
+// a refresh, with no console error, only under Docker. Same pattern as the
+// timeout already added to AuthProvider.tsx's /me check.
+const REQUEST_TIMEOUT_MS = 20_000;
+
+async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    return await fetch(input, { ...init, credentials: 'include', signal: controller.signal });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export async function authFetch(
   input: RequestInfo | URL,
   init?: RequestInit,
 ): Promise<Response> {
-  let response = await fetch(input, {
-    ...init,
-    credentials: 'include',
-  });
+  let response = await fetchWithTimeout(input, init);
 
   if (response.status === 401 && typeof window !== 'undefined') {
     const refreshed = await refreshAccessToken();
     if (refreshed) {
-      response = await fetch(input, { ...init, credentials: 'include' });
+      response = await fetchWithTimeout(input, init);
     }
     if (response.status === 401) {
       window.location.href = getAuthLogin;

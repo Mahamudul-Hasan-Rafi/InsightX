@@ -191,9 +191,20 @@ Docker Compose maps the frontend to host port `5500` (container listens on `5500
   any view is linkable. Derive, don't mirror — an effect copying the param into
   state creates a window where the URL and the view disagree. Entering a level
   uses `router.push`; flipping a tab uses `router.replace` (pushing would make
-  Back walk every tab you glanced at). `useSearchParams()` needs a Suspense
-  boundary, which is why these pages are split into an inner component plus a
-  wrapper default export.
+  Back walk every tab you glanced at) — **except `/datasource`**, which drives
+  its `?ds=`/`?table=`/`?tab=`/`?sub=` params with `window.history.pushState`/
+  `replaceState` directly instead of `next/navigation`'s router. Next.js 16's
+  RSC fetch for a router-issued navigation has no internal abort/timeout, so a
+  stalled same-origin fetch there could hang indefinitely and, because it can
+  starve the browser's small per-origin HTTP/1.1 connection pool, take the
+  whole page down with it — this is what caused a real production "frozen
+  tab" bug switching between the Tables/Schema Discovery/Schema Drift tabs.
+  `window.history` changes the URL with no RSC round trip;
+  `useSearchParams()`/`usePathname()` stay reactive to it either way. Don't
+  "fix" `/datasource` back to `router.push`/`router.replace` without solving
+  that underlying gap first. `useSearchParams()` needs a Suspense boundary,
+  which is why these pages are split into an inner component plus a wrapper
+  default export.
 - **`app/error.tsx`** is the app-wide error boundary (Next 16: the recovery
   prop is `unstable_retry`, NOT the `reset` of Next 13-15 — `reset` only
   re-renders, `unstable_retry` re-fetches). It does not cover `app/layout.tsx`

@@ -48,7 +48,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Optional
 
-from sqlalchemy import CheckConstraint, Index, String
+from sqlalchemy import CheckConstraint, DateTime, Index, String
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
@@ -153,4 +153,10 @@ class ActivityLog(Base):
     # `details`, not `metadata` — see the module docstring.
     details: Mapped[Optional[Any]] = mapped_column(JSONB, nullable=True)
 
-    created_at: Mapped[datetime] = mapped_column(nullable=False, server_default=func.now())
+    # DateTime(timezone=True) is MANDATORY here — suspicious_activity.py's
+    # velocity checks compare this against datetime.now(timezone.utc)
+    # (tz-aware), and asyncpg rejects an aware value bound to a naive column
+    # ("can't subtract offset-naive and offset-aware datetimes"). Same trap
+    # and same fix as app/db/models/api_key.py's last_used_at/revoked_at and
+    # app/db/models/notification.py's created_at.
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())

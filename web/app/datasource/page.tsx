@@ -8,7 +8,7 @@ import {
   Suspense,
   useRef,
 } from "react";
-import { useSearchParams, useRouter, usePathname } from "next/navigation";
+import { useSearchParams, usePathname } from "next/navigation";
 import useSWR from "swr";
 import useSWRMutation from "swr/mutation";
 import Icon from "@/app/component/common/Icon";
@@ -2277,7 +2277,6 @@ function DataSourcePageInner() {
   // A schema_drift notification (US 116898) links straight to
   // /datasource?ds=<id>&tab=drift, which is just a special case of the same
   // scheme rather than a separate mechanism.
-  const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
 
@@ -2305,6 +2304,32 @@ function DataSourcePageInner() {
    * table is a navigation step worth reversing, but flipping between the
    * Tables/Discovery/Drift tabs is not — pushing there would make Back
    * walk through every tab you'd glanced at before leaving the page.
+   *
+   * Uses window.history.pushState/replaceState directly, NOT
+   * router.push/replace from next/navigation — deliberately. Every
+   * router.push/replace call, even one that only changes search params on
+   * an already-mounted client page, dispatches Next's ACTION_NAVIGATE and
+   * can issue a real RSC fetch to the frontend's own origin
+   * (fetch-server-response.js's createFetch — verified against the
+   * installed Next 16.2.7 source). That fetch has NO internal timeout or
+   * abort wiring; if it stalls, the promise never settles and nothing in
+   * application code can recover it. This was root-caused as the mechanism
+   * behind a Docker-only bug where switching tabs on this page froze with
+   * no console error — the app's own authFetch fetches (backend API calls)
+   * already got a timeout fix, but Next's OWN internal navigation fetch is
+   * a separate, unreachable code path.
+   *
+   * Since every tab view here (TableBrowserView / SchemaDiscoveryTab /
+   * SchemaDriftTab) is a "use client" component that fetches its own data
+   * via SWR — none of them are Server Components needing a fresh RSC
+   * payload per navigation — there is nothing for that fetch to usefully
+   * deliver anyway. The native History API is Next's own documented,
+   * sanctioned way to update the URL without a router-cache/RSC round
+   * trip: useSearchParams()/usePathname() stay reactive to it (confirmed
+   * against node_modules/next/dist/docs/01-app/01-getting-started/
+   * 04-linking-and-navigating.md's "Native History API" section), so
+   * nothing about the URL-is-source-of-truth pattern this page relies on
+   * changes — only the unbounded network round-trip goes away.
    */
   const setNav = useCallback(
     (
@@ -2324,12 +2349,10 @@ function DataSourcePageInner() {
       }
       const qs = params.toString();
       const url = qs ? `${pathname}?${qs}` : pathname;
-      // scroll: false — a tab switch that jumps the viewport to the top is
-      // disorienting, and the drill-down renders a fresh view anyway.
-      if (opts?.replace) router.replace(url, { scroll: false });
-      else router.push(url, { scroll: false });
+      if (opts?.replace) window.history.replaceState(null, '', url);
+      else window.history.pushState(null, '', url);
     },
-    [pathname, router, searchParams],
+    [pathname, searchParams],
   );
 
   // List (GET) — via the shared useDatasources hook, NOT a local useSWR.

@@ -366,15 +366,31 @@ async def external_query(
         },
     )
 
-    columns = [
-        {"name": c.get("name", ""), "type": c.get("type")} if isinstance(c, dict)
-        else {"name": str(c), "type": None}
-        for c in (result.get("columns") or [])
+    # The internal pipeline (executors/base.py's ExecutionResult, all three
+    # engine executors, sql_executor_node, run_query) consistently returns
+    # rows as list[list[Any]] — positional values with no keys, matching
+    # nl_query/schemas.py's internal NLQueryResponse.rows: List[List[Any]].
+    # The external contract is deliberately friendlier for third-party
+    # callers: rows keyed by column name, matching `columns` already being
+    # self-describing {name, type} objects. Nothing upstream builds that
+    # shape, so it's assembled here from the same column-name list used for
+    # the `columns` field below.
+    raw_columns = result.get("columns") or []
+    column_names = [
+        c.get("name", "") if isinstance(c, dict) else str(c)
+        for c in raw_columns
     ]
+    columns = [
+        {"name": name, "type": c.get("type") if isinstance(c, dict) else None}
+        for name, c in zip(column_names, raw_columns)
+    ]
+    raw_rows = result.get("rows") or []
+    rows = [dict(zip(column_names, row)) for row in raw_rows]
+
     return ExternalQueryResponse(
         sql=result.get("sql", ""),
         columns=columns,
-        rows=result.get("rows") or [],
+        rows=rows,
         row_count=result.get("row_count", 0),
         narrative=result.get("narrative", ""),
     )

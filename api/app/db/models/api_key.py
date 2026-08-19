@@ -20,7 +20,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Optional
 
-from sqlalchemy import Index, String, UniqueConstraint
+from sqlalchemy import DateTime, Index, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
@@ -91,9 +91,16 @@ class ApiKey(Base):
     created_by:      Mapped[str]           = mapped_column(String(100), nullable=False)
     created_by_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
-    last_used_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
+    # DateTime(timezone=True) is MANDATORY here — this and revoked_at are the
+    # only columns on this model written from Python with timezone-aware
+    # datetimes (external_api/service.py uses datetime.now(timezone.utc)), and
+    # asyncpg rejects an aware value bound to a naive column ("can't subtract
+    # offset-naive and offset-aware datetimes"). Same trap and the same fix as
+    # app/db/models/insight_share.py's expires_at/revoked_at and
+    # app/db/models/glossary.py's last_applied_at.
+    last_used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Non-NULL = revoked. Soft, so the audit record of the key survives.
-    revoked_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(nullable=False, server_default=func.now())

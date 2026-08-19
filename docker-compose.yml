@@ -11,6 +11,26 @@ services:
 
     environment:
       SECURE_FILES_DIR: /app/secure-uploads
+      # MinIO secret key override — MANDATORY, not a copy of what api/.env
+      # already has. api/.env's MINIO_SECRET_KEY contains a literal `$`
+      # (In$ightX_9Qv#72Lm@P5kWr!). Compose applies ${VAR}-style
+      # interpolation to env_file contents too, so a bare `$` there is read
+      # as "substitute the variable named ightX_9Qv" — which doesn't exist,
+      # so Compose silently blanks that whole segment out and the container
+      # gets a corrupted key, causing MinIO's `SignatureDoesNotMatch` at
+      # startup. python-dotenv (which api/.env's OTHER consumer, plain
+      # `uvicorn` via pydantic-settings, uses directly) does NOT do this
+      # interpolation, so `api/.env` itself must keep the single, correct
+      # `$` — escaping it there to `$$` would fix Docker but silently break
+      # the plain-uvicorn dev path (verified: python-dotenv reads `$$`
+      # literally as two characters, not as an escaped single `$`).
+      # The fix instead lives entirely on the Compose side: this line reads
+      # `${MINIO_SECRET_KEY}` from the repo-root `.env` (Compose-only,
+      # gitignored, never read by the Python app), which correctly escapes
+      # the same value as `$$` — and per the OTEL_* comment below,
+      # `environment:` always overrides `env_file:` for a key present in
+      # both, so this line is what the container actually receives.
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY}
       # Observability (Story 116917) — deliberately NOT set here. Every OTEL_*
       # value (OTEL_ENABLED, OTEL_EXPORTER_OTLP_ENDPOINT,
       # OTEL_TRACES_SAMPLER_RATIO, ...) is meant to come from api/.env, same

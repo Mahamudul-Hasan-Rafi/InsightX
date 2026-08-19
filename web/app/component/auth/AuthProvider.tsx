@@ -87,7 +87,18 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
     if (checkStarted.current) return;
     checkStarted.current = true;
 
-    fetch(getAuthMe, { credentials: 'include' })
+    // Bounded via AbortController — this is the one fetch in the app that
+    // bypasses authFetch's built-in resilience, so it needs its own timeout.
+    // Without one, a stalled request (proxy hiccup, slow Keycloak JWKS
+    // lookup, dropped connection with no RST) never resolves OR rejects,
+    // `user` stays null forever, and this component — which wraps the
+    // ENTIRE app — is stuck rendering "Signing you in…" on every route with
+    // no way out. That's what a reported "the page freezes on refresh" bug
+    // turned out to be: not a hung render loop, a promise that never settles.
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15_000);
+
+    fetch(getAuthMe, { credentials: 'include', signal: controller.signal })
       .then(async (res) => {
         if (res.status === 401) {
           // Session absent or expired — start a fresh BFF login flow.
@@ -102,7 +113,8 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
       .catch((err) => {
         console.error('[auth] Could not reach auth service:', err);
         setFailed('Could not reach the authentication server. Please try refreshing.');
-      });
+      })
+      .finally(() => clearTimeout(timeout));
   }, [publicPath]);
 
   // Public route — render bare, with NO AuthContext.Provider around it. That

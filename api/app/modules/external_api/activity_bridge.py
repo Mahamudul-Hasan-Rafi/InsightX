@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from typing import Any, Optional
 
 from sqlalchemy import text
@@ -114,15 +115,23 @@ async def record_external_call(
                 text(
                     """
                     INSERT INTO activity_log
-                        (tenant_id, user_id, user_name, action,
+                        (id, tenant_id, user_id, user_name, action,
                          resource_type, resource_id, ip_address, details)
                     VALUES
-                        (:tenant_id, :user_id, :user_name, :action,
+                        (:id, :tenant_id, :user_id, :user_name, :action,
                          :resource_type, :resource_id, :ip_address,
                          CAST(:details AS JSONB))
                     """
                 ),
                 {
+                    # ActivityLog.id's default=uuid.uuid4 is a Python-side ORM
+                    # default — it only fires through the ORM/Core insert
+                    # path, not a hand-written text() INSERT like this one.
+                    # Without this, id was never supplied at all and every
+                    # external-API activity write failed NOT NULL, silently
+                    # (caught below) — the audit trail Story 116901 asks for
+                    # never actually worked.
+                    "id":            uuid.uuid4(),
                     "tenant_id":     tenant_id,
                     "user_id":       acting_user,
                     "user_name":     f"API key: {api_key_name}",

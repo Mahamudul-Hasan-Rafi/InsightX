@@ -40,16 +40,19 @@ export const baseURL = requireEnv(
 
 /**
  * Where the Socket.IO client connects (see lib/utils/socket.utils.ts) —
- * deliberately separate from `baseURL`. `baseURL` may point at the
- * FRONTEND's own origin (e.g. in Docker, where Next.js's rewrites() proxy
- * /api/* server-side to the real backend) — that's fine for plain HTTP, but
- * Next's rewrites do NOT reliably proxy a WebSocket Upgrade handshake, so
- * routing the socket through the same path leaves it stuck reconnecting
- * forever in exactly that setup. The socket instead always connects
- * DIRECTLY to the backend's own publicly-reachable address. Defaults to
- * `baseURL` when unset, which is correct for local dev (baseURL already IS
- * the backend's own address there) — only a proxied deployment like Docker
- * needs to set this explicitly to the backend's real host:port.
+ * deliberately separate from `baseURL`. Kept as its own setting rather than
+ * always deriving from `baseURL` because a WebSocket Upgrade handshake is a
+ * different beast from a plain HTTP proxy, and if this app ever grows a
+ * `rewrites()`-based `/api/*` proxy in front of `baseURL`, that proxy would
+ * NOT reliably carry a WebSocket Upgrade the same way — routing the socket
+ * through it would leave it stuck reconnecting forever. Today `next.config.ts`
+ * has no `rewrites()` at all: `baseURL` (`NEXT_PUBLIC_BASE_URL`) is the
+ * backend's real host:port even in the Docker Compose setup, set directly via
+ * `web/.env` / `inject-runtime-env.ts`, so the socket and every other API
+ * call already point at the same real address with no proxy layer involved.
+ * `socketURL` defaults to `baseURL` when unset, which is correct here —
+ * only set it explicitly if a future deployment ever DOES put a proxy in
+ * front of `baseURL` and the socket needs to bypass it.
  */
 export const socketURL = (
   process.env.NEXT_PUBLIC_SOCKET_URL || baseURL

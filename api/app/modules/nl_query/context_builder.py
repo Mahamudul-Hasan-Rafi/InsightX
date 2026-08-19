@@ -83,7 +83,7 @@ that quotes any identifier the model still produced without quotes.
 import asyncio
 import logging
 import uuid
-from typing import Any
+from typing import Any, Optional
 
 from langchain_core.messages import BaseMessage, HumanMessage
 from sqlalchemy import text
@@ -1036,15 +1036,29 @@ async def build_schema_context(
         col_annots.setdefault(r["table_name"], []).append(dict(r))
 
     # Fetch relationships.
+    #
+    # Case-insensitive match (UPPER on both sides): table_relationships'
+    # casing (FK sync / manual / Knowledge Graph approve) and table_names'
+    # casing (from m3_table_embeddings/table_annotations, via
+    # select_relevant_tables) come from different sources and can legitimately
+    # disagree — confirmed after an annotation restore-from-backup left them
+    # on different casing conventions for the EKYC datasource. An
+    # exact-string ANY() match silently returns nothing in that case, which
+    # is what fed the SQL-fallback "0 edges" symptom (this query IS the SQL
+    # fallback's data source). See the matching fix in
+    # schema_graph.py::find_join_paths_sync for the AGE side of the same bug.
     rel_result = await db.execute(
         text("""
             SELECT from_table, from_column, to_table, to_column, relationship_type
             FROM table_relationships
             WHERE datasource_id = :ds_id AND tenant_id = :tid
               AND schema_name = :schema
-              AND (from_table = ANY(:tables) OR to_table = ANY(:tables))
+              AND (UPPER(from_table) = ANY(:tables_upper) OR UPPER(to_table) = ANY(:tables_upper))
         """),
-        {"ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name, "tables": table_names},
+        {
+            "ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name,
+            "tables_upper": [t.upper() for t in table_names],
+        },
     )
     all_relationships = [dict(r) for r in rel_result.mappings().all()]
 
@@ -1152,56 +1166,70 @@ async def _get_join_paths(
     fallback result is also logged with its own edge count, so a single log
     line always tells you the final source of truth for that query's joins.
     """
+    # Case-insensitive canonicalization map: UPPER(name) -> the EXACT casing
+    # in table_names, i.e. the casing the DDL in the prompt actually uses.
+    # Both AGE and the SQL fallback below now match table names
+    # case-insensitively (see the callee docstrings), so their results can
+    # come back in WHATEVER casing table_relationships happens to store —
+    # that must be remapped to the DDL's casing before it reaches the
+    # prompt, or a quoted-identifier engine (Oracle) would be handed a join
+    # hint referencing a table in the wrong case and fail to find it.
+    canon = {t.upper(): t for t in table_names}
+
+    def _canonicalize(edge: dict) -> Optional[dict]:
+        ft = canon.get((edge.get("from_table") or "").upper())
+        tt = canon.get((edge.get("to_table") or "").upper())
+        if not ft or not tt:
+            return None
+        return {**edge, "from_table": ft, "to_table": tt}
+
     try:
         loop  = asyncio.get_event_loop()
-        paths = await loop.run_in_executor(
+        raw_paths = await loop.run_in_executor(
             None, find_join_paths_sync,
             settings.database_url.replace("+asyncpg", ""),
             datasource_id, table_names,
         )
-        if paths:
-            # B2 — never emit a join to a table the model cannot see.
-            #
-            # A multi-hop AGE path (max_hops=3) can route through an
-            # intermediate table that was NOT in the selected top-k. Its edges
-            # come back looking valid, but build_schema_context() only writes
-            # CREATE TABLE DDL for the SELECTED tables — so the prompt would
-            # contain a join condition referencing a table with no definition.
-            # The model then either invents that table's columns or drops the
-            # join entirely.
-            #
-            # DECISION: drop, not in-line (spec §5 left this open). Dropping is
-            # strictly leak-proof — an unselected table can never reach the
-            # generated SQL. In-lining the bridge table would be more capable
-            # but would silently widen the context beyond what retrieval chose
-            # and re-introduce the same fan-out risk J1 exists to remove.
-            # Logged at WARNING so it is measurable: frequent drops are a
-            # RETRIEVAL signal to feed into R1/R2, not a reason to weaken B2.
-            selected  = set(table_names)
-            in_scope  = [
-                e for e in paths
-                if e.get("from_table") in selected and e.get("to_table") in selected
-            ]
-            dropped = len(paths) - len(in_scope)
-            if dropped:
-                out_of_scope = sorted({
-                    t for e in paths
-                    for t in (e.get("from_table"), e.get("to_table"))
-                    if t and t not in selected
-                })
-                logger.warning(
-                    "Dropped %d AGE join edge(s) referencing unselected table(s) %s "
-                    "— they have no DDL in this prompt (B2).",
-                    dropped, out_of_scope,
-                )
-            if in_scope:
-                logger.warning(
-                    "Join paths resolved via Apache AGE: %d edge(s) for tables %s.",
-                    len(in_scope), table_names,
-                )
-                return in_scope
-            # Everything was out of scope — fall through to the SQL fallback,
-            # which applies the same selected-tables filter.
+        # B2 — never emit a join to a table the model cannot see.
+        #
+        # A multi-hop AGE path (max_hops=3) can route through an intermediate
+        # table that was NOT in the selected top-k. Its edges come back
+        # looking valid, but build_schema_context() only writes CREATE TABLE
+        # DDL for the SELECTED tables — so the prompt would contain a join
+        # condition referencing a table with no definition. The model then
+        # either invents that table's columns or drops the join entirely.
+        #
+        # DECISION: drop, not in-line (spec §5 left this open). Dropping is
+        # strictly leak-proof — an unselected table can never reach the
+        # generated SQL. In-lining the bridge table would be more capable
+        # but would silently widen the context beyond what retrieval chose
+        # and re-introduce the same fan-out risk J1 exists to remove.
+        #
+        # _canonicalize() does double duty here: it also drops any edge whose
+        # endpoint isn't (case-insensitively) in table_names, so the B2 scope
+        # check and the casing fix are the same filter — an edge only
+        # survives if it resolves to a real, selected, correctly-cased table.
+        in_scope = [c for c in (_canonicalize(e) for e in raw_paths) if c is not None]
+        dropped = len(raw_paths) - len(in_scope)
+        if dropped:
+            out_of_scope = sorted({
+                t for e in raw_paths
+                for t in (e.get("from_table"), e.get("to_table"))
+                if t and t.upper() not in canon
+            })
+            logger.warning(
+                "Dropped %d AGE join edge(s) referencing unselected table(s) %s "
+                "— they have no DDL in this prompt (B2).",
+                dropped, out_of_scope,
+            )
+        if in_scope:
+            logger.warning(
+                "Join paths resolved via Apache AGE: %d edge(s) for tables %s.",
+                len(in_scope), table_names,
+            )
+            return in_scope
+        # Everything was out of scope — fall through to the SQL fallback,
+        # which applies the same selected-tables filter.
  
         # AGE ran without raising, but shortestPath found no edges at all —
         # this happens when the graph is empty, or none of the selected
@@ -1220,11 +1248,12 @@ async def _get_join_paths(
             e,
         )
  
-    selected_set = set(table_names)
-    fallback_edges = [
-        r for r in sql_fallback
-        if r["from_table"] in selected_set and r["to_table"] in selected_set
-    ]
+    # sql_fallback rows already matched case-insensitively (see the UPPER()
+    # query in build_schema_context) but still carry whatever casing
+    # table_relationships stores — canonicalize the same way as the AGE
+    # branch above before the scope check, so a casing mismatch can't zero
+    # this out the same way it zeroed out AGE.
+    fallback_edges = [c for c in (_canonicalize(r) for r in sql_fallback) if c is not None]
     logger.warning(
         "Join paths resolved via flat SQL fallback: %d edge(s) for tables %s.",
         len(fallback_edges), table_names,

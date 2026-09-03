@@ -66,8 +66,20 @@ _EXPECTED_SQL_FILES = [
     "016_create_insight_audit_log.sql",
     "017_create_insight_shares.sql",
     "018_token_usage_tracking.sql",
+    # NOTE two pairs of colliding numeric prefixes below (019_ and 020_). Unlike
+    # the 011 pair — which really are near-duplicates, hence the skip-set — these
+    # are four DISTINCT migrations that merely got the same number on different
+    # feature branches. All four must be replayed. Ordering between the two
+    # members of a colliding pair is alphabetical-by-full-name and neither
+    # depends on the other, so it does not matter. Numbering hygiene only.
+    "019_add_deviation_tracking.sql",       # M2 schema drift (US 116892)
     "019_column_type_metadata.sql",
+    "020_create_activity_log.sql",          # M7 notifications
     "020_datasource_context_version.sql",
+    "021_create_notifications.sql",         # M7 notifications
+    "022_create_api_keys.sql",              # M11 external API
+    "023_add_datasource_updated_action.sql",
+    "024_token_usage_cost_accuracy.sql",
 ]
 
 
@@ -174,7 +186,7 @@ def test_skip_set_is_exactly_the_known_duplicate():
 
 
 def test_baseline_replays_all_files_except_the_duplicate():
-    """Discovery must yield all 19 files minus the 1 skipped = 18 replayed, sorted."""
+    """Discovery must yield every expected file minus the 1 skipped duplicate, sorted."""
     replayed = [p.name for p in _replayed_sql_files()]
     assert "011_insights_become_reports.sql" not in replayed, "duplicate must be skipped"
     assert "011_insights_pdf_export.sql" in replayed, "canonical 011 must be replayed"

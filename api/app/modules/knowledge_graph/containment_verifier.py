@@ -189,6 +189,18 @@ def _is_lob_incompatible_error(exc: Exception) -> bool:
         # No statement parsed — Oracle's session got poisoned by a prior
         # bad statement. Nearly always follows a LOB error in this log.
         return True
+    # PostgreSQL's `json` type (unlike `jsonb`) defines no equality operator,
+    # so it can never participate in DISTINCT or COUNT(DISTINCT). Same class of
+    # permanent structural constraint as an Oracle LOB: not transient, not
+    # retryable, and not worth re-issuing on every future run. Comparing two
+    # JSON documents for value overlap is meaningless as a foreign-key signal
+    # anyway — these columns are payloads, not keys.
+    #
+    # Matched on the message rather than by pre-reading column types: the
+    # verifier works from Neo4j column nodes and has no type metadata to hand,
+    # and this keeps the LOB and JSON cases on one code path.
+    if "could not identify an equality operator for type" in msg:
+        return True
     return False
 
 
@@ -255,14 +267,19 @@ async def verify_all_candidates(
             )
             query_count += q_ab + q_ba
         except Exception as exc:
-            # LOB (CLOB/BLOB) columns can't participate in DISTINCT in
-            # Oracle — that's a permanent structural constraint, not a
-            # transient failure. Flip the Neo4j edge to a distinct
-            # 'rejected_lob_incompatible' status so subsequent discovery
-            # runs skip it (verify only picks status='candidate') rather
-            # than retrying the same broken query every time. Counted
+            # Some column types can never participate in DISTINCT: Oracle
+            # CLOB/BLOB, and PostgreSQL `json` (which defines no equality
+            # operator — `jsonb` does). Both are permanent structural
+            # constraints, not transient failures. Flip the Neo4j edge to a
+            # distinct 'rejected_lob_incompatible' status so subsequent
+            # discovery runs skip it (verify only picks status='candidate')
+            # rather than retrying the same broken query every time. Counted
             # separately from `errors` since they're categorically not
             # errors in the "something unexpected went wrong" sense.
+            #
+            # (The status name is kept as-is rather than renamed to something
+            # type-neutral: it is already persisted on edges in every existing
+            # Neo4j graph, and renaming would strand those as unrecognised.)
             if _is_lob_incompatible_error(exc):
                 try:
                     await run_write(
@@ -282,8 +299,9 @@ async def verify_all_candidates(
                         mark_exc,
                     )
                 logger.info(
-                    "LOB-incompatible column detected — marking %s.%s <-> %s.%s "
-                    "as permanently rejected (won't retry on future runs).",
+                    "DISTINCT-incompatible column type detected — marking "
+                    "%s.%s <-> %s.%s as permanently rejected "
+                    "(won't retry on future runs).",
                     c["table_a"], c["col_a"], c["table_b"], c["col_b"],
                 )
                 lob_skipped += 1
@@ -412,14 +430,34 @@ async def _fetch_values(
 
     Identifiers pre-quoted (see `_quote_ident`).
     """
-    if random_order:
-        order_clause = "ORDER BY DBMS_RANDOM.VALUE" if engine == "oracle" else "ORDER BY RANDOM()"
-    else:
-        order_clause = ""
-
     t = _quote_ident(table, engine)
     c = _quote_ident(col,   engine)
-    sql = f"SELECT DISTINCT {c} FROM {t} WHERE {c} IS NOT NULL {order_clause}".rstrip()
+
+    if random_order:
+        # The random ordering MUST be applied outside the DISTINCT, in a
+        # wrapping query. `SELECT DISTINCT c FROM t ORDER BY RANDOM()` is
+        # invalid on BOTH engines — the ORDER BY expression is not in the
+        # select list, so PostgreSQL rejects it with "for SELECT DISTINCT,
+        # ORDER BY expressions must appear in select list" and Oracle with
+        # ORA-01791. It could never have worked, so every column above
+        # EXACT_CARDINALITY_LIMIT (i.e. every column big enough to actually
+        # need sampling) failed its containment check and was logged as an
+        # error rather than measured.
+        #
+        # Adding RANDOM() to the select list instead would defeat the DISTINCT:
+        # a distinct (value, random) pair is distinct per ROW, so it would
+        # sample rows rather than distinct values and skew containment toward
+        # whatever value occurs most often.
+        rnd = "DBMS_RANDOM.VALUE" if engine == "oracle" else "RANDOM()"
+        # Subquery alias without AS — valid in both dialects (Oracle rejects
+        # `AS` on a table alias; PostgreSQL requires an alias to be present).
+        sql = (
+            f"SELECT kg_v FROM ("
+            f"SELECT DISTINCT {c} AS kg_v FROM {t} WHERE {c} IS NOT NULL"
+            f") kg_sub ORDER BY {rnd}"
+        )
+    else:
+        sql = f"SELECT DISTINCT {c} FROM {t} WHERE {c} IS NOT NULL"
     result = await execute_sql(config, sql, max_rows=sample_size)
     return {str(row[0]).strip().lower() for row in result["rows"] if row[0] is not None}
 

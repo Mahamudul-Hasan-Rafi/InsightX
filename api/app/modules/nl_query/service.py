@@ -38,7 +38,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.db.models.nl_query import NLQueryHistory
-from app.modules.datasources.service import get_datasource_runtime_config
+from app.modules.datasources.service import (
+    get_datasource_runtime_config,
+    get_datasource_name,
+)
 from app.modules.nl_query import context_builder
 from app.modules.nl_query.agent.graph import get_graph
 from app.modules.nl_query.executor import execute_sql
@@ -163,6 +166,28 @@ def _initial_state(
 # Public pipeline entry points
 # ─────────────────────────────────────────────────────────────────────────────
 
+async def _assert_datasource_exists(
+    datasource_id: str, tenant_id: str, db: AsyncSession,
+) -> None:
+    """
+    Fail fast if the datasource is gone, BEFORE the NLQueryHistory insert.
+
+    `chat_conversations.datasource_id` carries no foreign key, so a
+    conversation (and therefore a question asked in it) can outlive the
+    datasource it was created against. Migration 0010 put a real FK on
+    `nl_query_history.datasource_id`, so inserting that dangling id — which
+    both entry points below used to do as their very FIRST statement, before
+    anything resolved the datasource — now raises ForeignKeyViolationError.
+    That surfaces to the user as a raw Postgres constraint message and, on
+    the chat path, rolls back the transaction that holds their own message.
+
+    Checking first turns that into the module's ordinary "not found" error,
+    which callers already map to a clean 404/in-band chat error.
+    """
+    if await get_datasource_name(datasource_id, tenant_id, db) is None:
+        raise ValueError(f"Data source '{datasource_id}' not found.")
+
+
 async def run_query(
     datasource_id:  str,
     schema_name:    str,
@@ -184,6 +209,8 @@ async def run_query(
     allowed_tables: from guards.get_allowed_tables(current_user). None means
     unrestricted (admin bypass).
     """
+    await _assert_datasource_exists(datasource_id, tenant_id, db)
+
     ds_uuid  = uuid.UUID(datasource_id)
     history  = NLQueryHistory(
         datasource_id=ds_uuid,
@@ -270,6 +297,8 @@ async def generate_sql_preview(
     allowed_tables: from guards.get_allowed_tables(current_user). None means
     unrestricted (admin bypass).
     """
+    await _assert_datasource_exists(datasource_id, tenant_id, db)
+
     ds_uuid  = uuid.UUID(datasource_id)
     history  = NLQueryHistory(
         datasource_id=ds_uuid,

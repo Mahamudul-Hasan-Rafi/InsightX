@@ -15,6 +15,7 @@ import {
   deleteInsight,
   getConversations,
   getInsights,
+  matchesConversationsList,
   getNotificationsUnreadCount,
   matchesInsightsList,
   patchConversation,
@@ -181,6 +182,25 @@ function initials(name?: string, email?: string): string {
   return source.slice(0, 2).toUpperCase();
 }
 
+/*
+ * "Show more" page sizes for the two contextual lists.
+ *
+ * These are the INITIAL sizes and also the step each "Show more" click adds.
+ * They match what each list previously fetched as its one-and-only page, so
+ * first paint is unchanged — the only difference is that the list can now
+ * grow past it instead of silently truncating.
+ *
+ * Both lists grow a LIMIT rather than walking an offset. For chat history
+ * that is required for correctness (see getConversations' comment in
+ * config/url.config.ts — `updated_at DESC` reorders under you, so offset
+ * paging duplicates and skips rows). For saved insights, `created_at DESC`
+ * is stable and offset paging would be safe, but keeping both lists on one
+ * mechanism means one mental model and one shape of bug, and re-fetching a
+ * few dozen summary rows costs nothing.
+ */
+const HISTORY_PAGE_SIZE = 20;
+const SAVED_PAGE_SIZE = 10;
+
 export default function Sidebar({
   onOpenModal,
   open = false,
@@ -206,19 +226,46 @@ export default function Sidebar({
   const activeChatId = searchParams.get("chat");
   const activeInsightId = searchParams.get("insight");
 
-  const { data: conversations } = useSWR<ConversationSummary[]>(
-    isInsight ? getConversations : null,
-    get,
-  );
-  const historyGroups = groupConversationsByDay(conversations ?? []);
+  // How many rows each list is currently willing to show. Grown by the
+  // "Show more" controls at the bottom of each section. This state lives in
+  // the Sidebar, which AppShell keeps mounted across route changes, so an
+  // expanded list stays expanded while the user navigates.
+  const [historyLimit, setHistoryLimit] = useState(HISTORY_PAGE_SIZE);
+  const [savedLimit, setSavedLimit] = useState(SAVED_PAGE_SIZE);
 
-  // "Saved" section (US 111863/111864) — the 10 most recently saved
-  // insights. Refetched (via mutate(getInsights(10, 0))) whenever
-  // SaveInsightModal successfully saves a new one — see web/app/insight/
-  // page.tsx's onSaved handler.
-  const { data: savedInsights } = useSWR<InsightListResult>(
-    isInsight ? getInsights(10, 0) : null,
+  // Ask for one MORE than we intend to render. The conversations endpoint
+  // returns a bare array with no total, so the presence of that extra row is
+  // the only way to know whether another page exists without a second
+  // request — and it avoids the alternative heuristic (`length === limit`),
+  // which offers a "Show more" that turns out to load nothing whenever the
+  // count lands exactly on a page boundary.
+  const { data: conversationsPage } = useSWR<ConversationSummary[]>(
+    isInsight ? getConversations(historyLimit + 1) : null,
     get,
+    // Growing the limit changes the SWR KEY, and SWR resets `data` to
+    // undefined on a key change. Without this the whole list would blank out
+    // and the section would flash its "No conversations yet." empty state on
+    // every "Show more" click, until the larger page arrived.
+    { keepPreviousData: true },
+  );
+  const conversations = conversationsPage ?? [];
+  const hasMoreConversations = conversations.length > historyLimit;
+  // Slice BEFORE grouping — the probe row must not reach the day buckets, or
+  // it would render as a real entry and the list would show one row more
+  // than the user asked for.
+  const historyGroups = groupConversationsByDay(
+    conversations.slice(0, historyLimit),
+  );
+
+  // "Saved" section (US 111863/111864) — the most recently saved insights.
+  // Refetched (via mutate(matchesInsightsList)) whenever SaveInsightModal
+  // successfully saves a new one — see web/app/insight/page.tsx's onSaved
+  // handler. Unlike conversations this endpoint DOES return a total, so
+  // "is there more" is exact rather than probed.
+  const { data: savedInsights } = useSWR<InsightListResult>(
+    isInsight ? getInsights(savedLimit, 0) : null,
+    get,
+    { keepPreviousData: true }, // same key-change blanking as above
   );
 
   // M7 — the bell's unread badge. Polls on every page (unlike the two hooks
@@ -281,7 +328,7 @@ export default function Sidebar({
     setPendingDelete(null);
     try {
       await triggerDeleteConversation(id);
-      mutate(getConversations);
+      mutate(matchesConversationsList);
       // If the conversation being deleted is the one currently open, navigate
       // away — otherwise the page would keep showing a now-deleted chat.
       if (activeChatId === id) router.push("/insight");
@@ -331,7 +378,7 @@ export default function Sidebar({
     try {
       await triggerRenameConversation({ id, payload: { title } });
       cancelRename();
-      mutate(getConversations);
+      mutate(matchesConversationsList);
     } catch (err) {
       // Stay in edit mode so the typed title isn't lost to a transient failure.
       toast.error(
@@ -355,12 +402,13 @@ export default function Sidebar({
   const avatarText = initials(user.name, user.email);
 
   // NO count badge on the section headers. Both of these lists are PAGES,
-  // not complete sets — the conversations endpoint defaults to limit=20 and
-  // returns a bare array with no total, and the insights call asks for 10 —
-  // so `.length` here saturates at the page size and silently under-reports
-  // the moment a user passes it. A number that is right until it quietly
-  // isn't is worse than no number.
+  // not complete sets, so `.length` here saturates at the current limit and
+  // silently under-reports. A number that is right until it quietly isn't is
+  // worse than no number. (`savedInsights.total` IS a true count, but showing
+  // it on one section and not the other would read as an inconsistency.)
   const savedItems = savedInsights?.items ?? [];
+  // Exact, not probed: this endpoint returns the full total alongside the page.
+  const hasMoreSaved = (savedInsights?.total ?? 0) > savedItems.length;
 
   return (
     <aside
@@ -481,6 +529,17 @@ export default function Sidebar({
                       </div>
                     ))
                   )}
+                  {hasMoreSaved && (
+                    <button
+                      type="button"
+                      className="sb-show-more"
+                      onClick={() =>
+                        setSavedLimit((n) => n + SAVED_PAGE_SIZE)
+                      }
+                    >
+                      Show more
+                    </button>
+                  )}
                 </div>
               </section>
 
@@ -595,6 +654,17 @@ export default function Sidebar({
                         )}
                       </div>
                     ))
+                  )}
+                  {hasMoreConversations && (
+                    <button
+                      type="button"
+                      className="sb-show-more"
+                      onClick={() =>
+                        setHistoryLimit((n) => n + HISTORY_PAGE_SIZE)
+                      }
+                    >
+                      Show more
+                    </button>
                   )}
                 </div>
               </section>

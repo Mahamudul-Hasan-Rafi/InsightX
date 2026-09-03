@@ -250,6 +250,12 @@ async def put_table_annotations(
         # reviving a live table does that.
         tbl_row.needs_review = False
 
+    # Flush here (not just at the end) so a freshly-created tbl_row's
+    # id (a client-side Python default, only assigned back onto the
+    # instance once flushed) is available below when stamping each
+    # ColumnAnnotation's soft table_annotation_id link.
+    await db.flush()
+
     # Upsert / delete column annotations
     for item in payload.annotations:
         col_stmt = select(ColumnAnnotation).where(
@@ -299,6 +305,12 @@ async def put_table_annotations(
                     annotation=text,
                     pii_flag=pii_flag,
                     sensitivity_tag=sensitivity_tag,
+                    # Soft link — tbl_row may be None (no table-level
+                    # description was ever given) or freshly constructed
+                    # just above in this same call; either way its .id is
+                    # already set (client-side default, or a real loaded
+                    # row), so no extra query is needed here.
+                    table_annotation_id=tbl_row.id if tbl_row else None,
                 ))
             else:
                 col_row.annotation      = text
@@ -308,6 +320,10 @@ async def put_table_annotations(
                 # touch is_stale/data_type/last_verified_at here — those are
                 # owned exclusively by the deviation detector/reconcile flow.
                 col_row.needs_review    = False
+                # Self-heal the soft link: this save may be the one that
+                # first supplies a table-level description for a column
+                # that was previously tracked with no parent row.
+                col_row.table_annotation_id = tbl_row.id if tbl_row else None
         elif col_row is not None:
             await db.delete(col_row)
 
@@ -606,6 +622,33 @@ async def get_schema_relationships(
     }
 
 
+async def _table_annotation_ids_by_name(
+    ds_uuid:     uuid.UUID,
+    schema_name: str,
+    tenant_id:   str,
+    table_names: set[str],
+    db:          AsyncSession,
+) -> dict[str, uuid.UUID]:
+    """
+    Best-effort lookup of TableAnnotation.id for a set of table names, used
+    to opportunistically populate the soft table_annotation_id link(s) on
+    TableRelationship at write time. A table with no annotation row simply
+    doesn't appear in the returned dict — callers must .get() rather than
+    index, and treat a miss as "leave NULL", never as an error.
+    """
+    if not table_names:
+        return {}
+    rows = (await db.execute(
+        select(TableAnnotation.table_name, TableAnnotation.id).where(
+            TableAnnotation.datasource_id == ds_uuid,
+            TableAnnotation.schema_name   == schema_name,
+            TableAnnotation.tenant_id     == tenant_id,
+            TableAnnotation.table_name.in_(table_names),
+        )
+    )).all()
+    return {name: tid for name, tid in rows}
+
+
 async def create_relationship(
     datasource_id: str,
     schema_name:   str,
@@ -614,6 +657,10 @@ async def create_relationship(
     db:            AsyncSession,
 ) -> dict:
     ds_uuid = _parse_uuid(datasource_id)
+
+    ids_by_name = await _table_annotation_ids_by_name(
+        ds_uuid, schema_name, tenant_id, {payload.from_table, payload.to_table}, db,
+    )
 
     row = TableRelationship(
         datasource_id=ds_uuid,
@@ -625,6 +672,8 @@ async def create_relationship(
         to_column=payload.to_column,
         relationship_type=payload.relationship_type,
         is_discovered=False,
+        from_table_annotation_id=ids_by_name.get(payload.from_table),
+        to_table_annotation_id=ids_by_name.get(payload.to_table),
     )
     db.add(row)
     await db.flush()
@@ -688,6 +737,16 @@ async def sync_discovered_relationships(
         )
     )
 
+    # Best-effort soft-link lookup, one query for the whole batch rather
+    # than one per relationship — most of these tables will have no
+    # annotation row yet (FK sync runs off live schema introspection, not
+    # gated on annotation state), and that's an expected outcome, not a
+    # problem to fix here.
+    all_table_names = {rel["from_table"] for rel in discovered} | {rel["to_table"] for rel in discovered}
+    ids_by_name = await _table_annotation_ids_by_name(
+        ds_uuid, schema_name, tenant_id, all_table_names, db,
+    )
+
     # Insert freshly discovered relationships.
     for rel in discovered:
         db.add(TableRelationship(
@@ -700,6 +759,8 @@ async def sync_discovered_relationships(
             to_column=rel["to_column"],
             relationship_type="many-to-one",
             is_discovered=True,
+            from_table_annotation_id=ids_by_name.get(rel["from_table"]),
+            to_table_annotation_id=ids_by_name.get(rel["to_table"]),
         ))
 
     await db.flush()
@@ -795,6 +856,17 @@ async def delete_stale_table_annotation(
     if tbl_row is None and not col_rows:
         raise ValueError(f"No annotation record found for table {table_name!r}")
     if tbl_row is not None and not tbl_row.is_stale:
+        raise AnnotationNotStaleError(f"Table {table_name!r} still exists in the live schema")
+    # The column-only case needs its own guard. put_table_annotations() creates
+    # the parent TableAnnotation row ONLY when a table-level description is
+    # supplied, so a fully live table annotated column-by-column with the
+    # description left blank has col_rows but no tbl_row — and the check above,
+    # keyed on `tbl_row is not None`, simply did not run for it. This endpoint
+    # then hard-deleted every column's annotation text, pii_flag and
+    # sensitivity_tag and returned 204, instead of the intended 409. Losing the
+    # PII/sensitivity tags also silently disables that table's column governance
+    # on the next reindex, so the damage outlives the annotations themselves.
+    if tbl_row is None and not any(c.is_stale for c in col_rows):
         raise AnnotationNotStaleError(f"Table {table_name!r} still exists in the live schema")
 
     if tbl_row is not None:

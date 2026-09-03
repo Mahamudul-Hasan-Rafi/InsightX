@@ -238,7 +238,13 @@ async def list_conversations(
             Conversation.user_id   == user_id,
         )
         .order_by(desc(Conversation.updated_at))
-        .limit(min(limit, 100))
+        # The cap is a guard against a pathological request, not a product
+        # limit. It was 100, which the sidebar's "Show more" would hit as a
+        # hard ceiling: past that the list simply stopped growing and older
+        # conversations became permanently unreachable in the UI. A summary
+        # row here is a handful of scalar columns (no messages are loaded),
+        # so 500 is still a trivially small response.
+        .limit(min(limit, 500))
     )
     return list(result.scalars().all())
 
@@ -249,11 +255,14 @@ async def get_conversation_with_messages(
     user_id:         str,
     db:              AsyncSession,
 ) -> Conversation | None:
+    conv_uuid = _as_uuid(conversation_id)
+    if conv_uuid is None:
+        return None
     result = await db.execute(
         select(Conversation)
         .options(selectinload(Conversation.messages))
         .where(
-            Conversation.id        == uuid.UUID(conversation_id),
+            Conversation.id        == conv_uuid,
             Conversation.tenant_id == tenant_id,
             Conversation.user_id   == user_id,
         )
@@ -278,7 +287,8 @@ async def get_conversation_tail(
     trimmed list would mark every excluded message as orphaned and DELETE it
     on the next flush — this returns the trimmed list separately instead.
     """
-    conv = await db.get(Conversation, uuid.UUID(conversation_id))
+    conv_uuid = _as_uuid(conversation_id)
+    conv = await db.get(Conversation, conv_uuid) if conv_uuid else None
     if not _owns(conv, tenant_id, user_id):
         return None
 
@@ -290,6 +300,26 @@ async def get_conversation_tail(
     )
     recent = list(reversed(result.scalars().all()))  # chronological order
     return conv, recent
+
+
+def _as_uuid(conversation_id: str) -> uuid.UUID | None:
+    """
+    Parse a conversation id, returning None instead of raising on garbage.
+
+    `conversation_id` arrives straight off the URL, and /insight reads its
+    `?chat=` search param without validating it — so a stale or malformed value
+    (`undefined` is the classic one) reached `uuid.UUID(...)` and raised
+    ValueError, which surfaced as an HTTP 500 rather than a 404.
+
+    Returning None lets each caller below express the miss in whatever way its
+    own contract already uses for "no such conversation", which keeps a
+    malformed id indistinguishable from a nonexistent one — the same
+    anti-probe posture _owns documents.
+    """
+    try:
+        return uuid.UUID(conversation_id)
+    except (ValueError, AttributeError, TypeError):
+        return None
 
 
 def _owns(conv: Conversation | None, tenant_id: str, user_id: str) -> bool:
@@ -325,7 +355,8 @@ async def rename_conversation(
     Raises ValueError when not found or the title is empty — the router maps
     both to 404/422 respectively.
     """
-    conv = await db.get(Conversation, uuid.UUID(conversation_id))
+    conv_uuid = _as_uuid(conversation_id)
+    conv = await db.get(Conversation, conv_uuid) if conv_uuid else None
     if not _owns(conv, tenant_id, user_id):
         raise ValueError(f"Conversation {conversation_id!r} not found")
 
@@ -353,7 +384,8 @@ async def delete_conversation(
     user_id:         str,
     db:              AsyncSession,
 ) -> bool:
-    conv = await db.get(Conversation, uuid.UUID(conversation_id))
+    conv_uuid = _as_uuid(conversation_id)
+    conv = await db.get(Conversation, conv_uuid) if conv_uuid else None
     if not _owns(conv, tenant_id, user_id):
         return False
     await db.delete(conv)
@@ -463,6 +495,19 @@ async def run_message_pipeline(
 
         try:
             conv_uuid = uuid.UUID(conversation_id)
+
+            # ── 0a. The datasource must still exist ────────────────────────────
+            # A conversation outlives its datasource (chat_conversations has no
+            # FK on datasource_id), but migration 0010 put a real FK on
+            # nl_query_history.datasource_id. Without this check the dangling id
+            # reaches the history flush below and raises a raw
+            # ForeignKeyViolationError, whose handler rolls the transaction back
+            # — discarding the user's own message row along with it. Checked
+            # here, the same generic pipeline error path reports it cleanly and
+            # the turn is persisted like any other failure.
+            from app.modules.datasources.service import get_datasource_name
+            if await get_datasource_name(datasource_id, tenant_id, db) is None:
+                raise ValueError(f"Data source '{datasource_id}' not found.")
 
             # ── 0. Load prior turns BEFORE inserting this turn's rows ──────────
             # Must happen first — once the new user message is inserted below,

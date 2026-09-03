@@ -111,7 +111,27 @@ async def sql_executor_node(
                     sql, governance.is_restricted_column, engine=engine,
                 )
             except ValueError:
-                refs = []
+                # find_restricted_columns FAILS CLOSED by contract: it raises
+                # ValueError when it cannot parse the SQL, precisely so an
+                # unreadable statement is not waved through. Swallowing that
+                # into `refs = []` inverted it — "we could not read this SQL"
+                # became "this SQL references nothing restricted", which is the
+                # exact failure its own docstring warns against.
+                #
+                # Treat an unparseable statement as a refusal instead. Terminal,
+                # for the same reason the refusal below is: retrying cannot help
+                # when the parser could not read the query at all.
+                logger.warning(
+                    "Could not parse SQL for restricted-column check — refusing "
+                    "rather than assuming it is clean.",
+                )
+                return {
+                    "error_message": (
+                        "The generated query could not be verified against this "
+                        "schema's column governance rules and was not run. "
+                        "Please rephrase your question."
+                    ),
+                }
             if refs:
                 msg = (
                     f"The generated query references restricted column(s): "

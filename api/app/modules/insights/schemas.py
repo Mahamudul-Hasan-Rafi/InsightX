@@ -65,7 +65,9 @@ class InsightSummary(BaseModel):
     """List-item shape for GET /api/v1/insights/ — deliberately lightweight."""
     id:               str
     title:            str
-    datasource_id:    str
+    # Optional: a report outlives its source datasource being deleted
+    # (ON DELETE SET NULL — see 0010_add_datasource_foreign_keys.py).
+    datasource_id:    Optional[str] = None
     datasource_name:  Optional[str] = None
     conversation_id:  Optional[str] = None
     current_version:  int
@@ -83,7 +85,9 @@ class InsightDetail(BaseModel):
     """Full shape for GET /api/v1/insights/{id} — everything the viewer needs."""
     id:                str
     title:             str
-    datasource_id:     str
+    # Optional: a report outlives its source datasource being deleted
+    # (ON DELETE SET NULL — see 0010_add_datasource_foreign_keys.py).
+    datasource_id:     Optional[str] = None
     datasource_name:   Optional[str] = None
     conversation_id:   Optional[str] = None
     current_version:   int

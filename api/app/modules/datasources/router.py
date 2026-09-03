@@ -333,6 +333,32 @@ async def list_datasources(
     )
 
 
+async def _require_datasource_access(
+    current_user: dict, datasource_id: str, db: AsyncSession,
+) -> None:
+    """
+    Raise 403 unless the caller holds ``feat:{datasource_name}:read`` for this
+    datasource (or is unrestricted / insightx-admin).
+
+    ``list_datasources`` has always filtered on exactly these roles, but the
+    per-datasource browse routes below (/schema, /tables, /search) gated only on
+    the coarse ``api:datasource:read`` role — so a caller who could not see a
+    datasource in the list could still enumerate every table and view in it by
+    guessing its id. ``/columns`` already applied the table-level equivalent;
+    this closes the same gap one level up.
+
+    Reuses the request's own session rather than opening a new one — every
+    caller here already has ``db`` in scope.
+    """
+    ds_name = await service.get_datasource_name(datasource_id, current_user["tenant_id"], db)
+    allowed = get_allowed_datasources(current_user)
+    if allowed is not None and (not ds_name or ds_name not in allowed):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You don't have permission to access this datasource.",
+        )
+
+
 @router.post(
     "/{datasource_id}/test",
     response_model=TestConnectionResponse,
@@ -392,6 +418,9 @@ async def get_datasource_schema(
     Permission-scoped object browser for a saved datasource.
     Returns only the objects the datasource's authenticated user can see.
     """
+    # Outside the try below: these handlers map a bare Exception to 502,
+    # which would disguise a deliberate 403 as a gateway failure.
+    await _require_datasource_access(current_user, datasource_id, db)
     try:
         result = await service.get_datasource_schema(
             datasource_id = datasource_id,
@@ -441,6 +470,9 @@ async def browse_schema_tables(
     Paginated table browser for a single schema.
     Called when the object browser opens and on each 'Load more' click.
     """
+    # Outside the try below: these handlers map a bare Exception to 502,
+    # which would disguise a deliberate 403 as a gateway failure.
+    await _require_datasource_access(current_user, datasource_id, db)
     try:
         result = await service.browse_datasource_tables(
             datasource_id = datasource_id,
@@ -489,6 +521,9 @@ async def search_datasource_tables(
     Search for tables by name within a schema.
     Returns all matching tables and views.
     """
+    # Outside the try below: these handlers map a bare Exception to 502,
+    # which would disguise a deliberate 403 as a gateway failure.
+    await _require_datasource_access(current_user, datasource_id, db)
     try:
         result = await service.search_datasource_tables(
             datasource_id = datasource_id,

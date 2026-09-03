@@ -24,7 +24,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.guards import get_allowed_tables, require_role
+from app.core.guards import get_allowed_datasources, get_allowed_tables, require_role
 # FIX: import AsyncSessionLocal (the sessionmaker instance), not async_session_factory.
 # AsyncSessionLocal is defined in session.py as:
 #   AsyncSessionLocal = async_sessionmaker(bind=engine, class_=AsyncSession, ...)
@@ -61,6 +61,34 @@ DB          = Annotated[AsyncSession, Depends(get_db)]
 EditPerm = Annotated[dict, Depends(require_role("feat:annotation:edit"))]
 
 router = APIRouter()
+
+
+async def _require_datasource_access(current_user: dict, datasource_id: str) -> None:
+    """
+    Raise 403 unless the caller may use ``datasource_id`` at all — i.e. holds
+    ``feat:{datasource_name}:read`` (or is unrestricted / insightx-admin).
+
+    The SCHEMA-scoped routes below (relationships, detect-deviations, reconcile,
+    drift-summary) have no single ``table_name``, so _require_table_access does
+    not apply to them — and they previously applied no fine-grained check at
+    all, gating only on the coarse ``api:datasource:read`` role. That let any
+    authenticated holder of that role enumerate and MUTATE annotation metadata
+    for a datasource they hold no grant on.
+
+    This is the same check ``datasources/router.py::list_datasources`` already
+    performs, and it reads the same auto-provisioned ``feat:{name}:read`` roles
+    — so a caller who can see a datasource in the list can also use it here.
+    """
+    async with AsyncSessionLocal() as _db:
+        ds_name = await get_datasource_name(datasource_id, current_user["tenant_id"], _db)
+    allowed = get_allowed_datasources(current_user)
+    # `allowed is None` = unrestricted. A falsy ds_name for a restricted caller
+    # is deny-by-default, matching get_allowed_tables' documented behaviour.
+    if allowed is not None and (not ds_name or ds_name not in allowed):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You don't have permission to access this datasource.",
+        )
 
 
 async def _require_table_access(current_user: dict, datasource_id: str, table_name: str) -> None:
@@ -228,6 +256,10 @@ async def list_relationships(
     current_user:  CurrentUser,
     db:            DB,
 ) -> RelationshipListResponse:
+    # Fine-grained gate. MUST sit outside the try below: these handlers map
+    # a bare Exception to 502, which would turn a deliberate 403 into a
+    # misleading gateway error.
+    await _require_datasource_access(current_user, datasource_id)
     try:
         result = await service.get_schema_relationships(
             datasource_id=datasource_id,
@@ -257,6 +289,10 @@ async def create_relationship(
     db:            DB,
     _edit_perm:    EditPerm,
 ) -> RelationshipResponse:
+    # Fine-grained gate. MUST sit outside the try below: these handlers map
+    # a bare Exception to 502, which would turn a deliberate 403 into a
+    # misleading gateway error.
+    await _require_datasource_access(current_user, datasource_id)
     try:
         result = await service.create_relationship(
             datasource_id=datasource_id,
@@ -286,6 +322,10 @@ async def delete_relationship(
     db:              DB,
     _edit_perm:      EditPerm,
 ) -> None:
+    # Fine-grained gate. MUST sit outside the try below: these handlers map
+    # a bare Exception to 502, which would turn a deliberate 403 into a
+    # misleading gateway error.
+    await _require_datasource_access(current_user, datasource_id)
     try:
         await service.delete_relationship(
             datasource_id=datasource_id,
@@ -326,6 +366,10 @@ async def detect_deviations(
     current_user:  CurrentUser,
     db:            DB,
 ) -> DeviationReport:
+    # Fine-grained gate. MUST sit outside the try below: these handlers map
+    # a bare Exception to 502, which would turn a deliberate 403 into a
+    # misleading gateway error.
+    await _require_datasource_access(current_user, datasource_id)
     try:
         result = await deviation_detector.detect_deviations(
             datasource_id=datasource_id,
@@ -364,6 +408,10 @@ async def reconcile_deviations(
     db:               DB,
     _edit_perm:       EditPerm,
 ) -> ReconcileResponse:
+    # Fine-grained gate. MUST sit outside the try below: these handlers map
+    # a bare Exception to 502, which would turn a deliberate 403 into a
+    # misleading gateway error.
+    await _require_datasource_access(current_user, datasource_id)
     try:
         result = await deviation_detector.reconcile_deviations(
             datasource_id=datasource_id,
@@ -406,6 +454,10 @@ async def get_drift_summary(
     current_user:  CurrentUser,
     db:            DB,
 ) -> DriftSummaryResponse:
+    # Fine-grained gate. MUST sit outside the try below: these handlers map
+    # a bare Exception to 502, which would turn a deliberate 403 into a
+    # misleading gateway error.
+    await _require_datasource_access(current_user, datasource_id)
     try:
         result = await service.get_schema_drift_summary(
             datasource_id=datasource_id,

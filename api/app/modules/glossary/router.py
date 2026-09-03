@@ -61,7 +61,19 @@ async def create_term(
         await db.commit()
         return GlossaryTermResponse(**result)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+        # Two different failures share ValueError here: a duplicate keyword
+        # (409) and _get_datasource's "not found" (404). Blanket-409 reported an
+        # unknown datasource_id as "keyword already taken", which sent the user
+        # looking for a conflicting term that does not exist. update_term
+        # already distinguishes them by sniffing the message; match it.
+        detail = str(exc)
+        raise HTTPException(
+            status_code=(
+                status.HTTP_409_CONFLICT if "already exists" in detail
+                else status.HTTP_404_NOT_FOUND
+            ),
+            detail=detail,
+        )
 
 @router.get("")
 @router.get(

@@ -148,8 +148,23 @@ async def _execute_postgres(config: dict, sql: str, max_rows: int) -> dict:
         raise RuntimeError(f"Could not get a PostgreSQL connection from the pool: {e}")
 
 
+# Word-boundary match, NOT a bare `"LIMIT" in sql.upper()` substring test.
+# The substring version silently disabled the row cap for any query naming an
+# identifier that merely CONTAINS "limit" — `credit_limit`, `daily_limit`,
+# `transaction_limit`, `withdrawal_limit` are all ordinary banking column
+# names. `SELECT customer_id, credit_limit FROM accounts` then ran with no
+# LIMIT at all and materialised the entire table into the worker process, the
+# socket payload and `chat_messages.rows`.
+#
+# The `\b` before LIMIT is what does the work: it will not match the tail of
+# `CREDIT_LIMIT` (the underscore is a word character, so there is no boundary
+# there) but does match a real `LIMIT 100` clause. Mirrors _ORA_LIMIT_RE and
+# the MSSQL side's `\bTOP\s+\d+\b`, both of which already got this right.
+_PG_LIMIT_RE = re.compile(r'\bLIMIT\b', re.IGNORECASE)
+
+
 def _postgres_maybe_add_limit(sql: str, max_rows: int) -> str:
-    if "LIMIT" not in sql.upper():
+    if not _PG_LIMIT_RE.search(sql):
         return sql.rstrip(";") + f"\nLIMIT {max_rows}"
     return sql
 
@@ -663,11 +678,17 @@ async def _execute_mssql(config: dict, sql: str, max_rows: int) -> dict:
                 asyncio.to_thread(_sync_run_mssql_query, conn, mssql_sql, max_rows),
                 timeout=settings.nl_query_statement_timeout_seconds,
             )
-    except TimeoutError as e:
-        raise RuntimeError(f"Could not get a MSSQL connection from the pool: {e}")
-    except asyncio.TimeoutError:
+    # On Python 3.11+ `asyncio.TimeoutError IS TimeoutError` (the same class),
+    # and this image pins 3.11 — so the `except TimeoutError` that used to sit
+    # here caught the QUERY timeout raised by asyncio.wait_for above and
+    # reported it as "Could not get a MSSQL connection from the pool", sending
+    # an operator to investigate pool sizing for what was simply a slow query.
+    # The `except asyncio.TimeoutError` below it was unreachable dead code for
+    # the same reason. One handler now covers both, worded for the real cause.
+    except (asyncio.TimeoutError, TimeoutError):
         raise RuntimeError(
-            f"Query timed out after {settings.nl_query_statement_timeout_seconds}s."
+            f"Query timed out after {settings.nl_query_statement_timeout_seconds}s. "
+            "The statement was still running on the server when the client gave up."
         )
     except Exception as e:
         raise RuntimeError(f"MSSQL SQL execution error: {e}\nSQL that failed:\n{mssql_sql}") from e

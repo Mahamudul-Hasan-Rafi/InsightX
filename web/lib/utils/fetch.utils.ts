@@ -26,6 +26,15 @@ export type ResponseFormat = "json" | "blob" | "text";
 export interface RequestOptions extends Omit<RequestInit, "method" | "body"> {
   /** How to read the response body. Inferred from Content-Type when omitted. */
   responseFormat?: ResponseFormat;
+  /**
+   * Override the default 20s client-side abort ceiling for THIS request only.
+   *
+   * Only for endpoints that are legitimately long-running — knowledge-graph
+   * discovery is the one real case today (it value-verifies every candidate
+   * against the live database and can run for minutes). See the comment on
+   * fetchWithTimeout in auth-fetch.utils.ts before adding another.
+   */
+  timeoutMs?: number;
 }
 
 /**
@@ -83,7 +92,9 @@ export async function request<TResponse, TBody = undefined>(
   body?: TBody,
   options: RequestOptions = {},
 ): Promise<TResponse> {
-  const { responseFormat, headers, ...rest } = options;
+  // timeoutMs is OURS, not a RequestInit field — pull it out of `rest` so it
+  // is never forwarded into fetch(), which would ignore it silently.
+  const { responseFormat, headers, timeoutMs, ...rest } = options;
 
   // Raw bodies (multipart FormData, form-encoded URLSearchParams, strings,
   // Blobs) are sent as-is and let the browser/fetch pick the Content-Type;
@@ -104,17 +115,21 @@ export async function request<TResponse, TBody = undefined>(
     merged.set("Accept", "application/json");
   }
 
-  const res = await authFetch(url, {
-    ...rest,
-    method,
-    headers: merged,
-    body:
-      body === undefined
-        ? undefined
-        : isRawBody
-          ? (body as BodyInit)
-          : JSON.stringify(body),
-  });
+  const res = await authFetch(
+    url,
+    {
+      ...rest,
+      method,
+      headers: merged,
+      body:
+        body === undefined
+          ? undefined
+          : isRawBody
+            ? (body as BodyInit)
+            : JSON.stringify(body),
+    },
+    timeoutMs,
+  );
 
   if (!res.ok) {
     const errorBody = await readBody(res).catch(() => undefined);

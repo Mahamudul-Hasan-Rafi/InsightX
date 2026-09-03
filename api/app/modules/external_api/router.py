@@ -52,7 +52,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.guards import require_role
-from app.core.rate_limiter import rate_limiter
+from app.core.rate_limiter import client_ip_key, rate_limiter
 from app.core.security import get_current_user
 from app.db.models.api_key import (
     API_KEY_SCOPE_LABELS,
@@ -102,7 +102,30 @@ router = APIRouter(
                 name="external_api",
                 key_func=api_key_rate_limit_key,
             )
-        )
+        ),
+        # PLUS a per-IP floor. The per-key limiter above buckets on whatever
+        # X-API-Key the caller sent, and it runs BEFORE require_api_key has
+        # established that the key is real — so an unauthenticated client could
+        # send a fresh random key on every request, land in a brand-new bucket
+        # each time, and never trip the limit at all. Each of those requests
+        # still costs an indexed SELECT before its 401, and each left a
+        # permanent entry in the limiter's dict until the next sweep.
+        #
+        # Keying this one on the IP closes that: rotating the header changes the
+        # per-key bucket but not the source address. Deliberately additive
+        # rather than a replacement — legitimate integrators keep their per-key
+        # quota (several hosts sharing one key still share it, several keys
+        # behind one NAT still get their own), and only abuse from a single
+        # origin meets the extra ceiling. It is set well above the per-key limit
+        # so normal multi-key traffic from one egress IP is unaffected.
+        Depends(
+            rate_limiter(
+                max_requests=settings.external_api_rate_limit_max_requests * 10,
+                window_seconds=settings.external_api_rate_limit_window_seconds,
+                name="external_api_ip",
+                key_func=client_ip_key,
+            )
+        ),
     ]
 )
 

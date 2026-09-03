@@ -208,7 +208,7 @@ async def approve_candidate(
         """
         MATCH (a:Column {datasource_id: $ds_id, schema_name: $schema})-[r:SIMILAR_TO]-(b:Column)
         WHERE elementId(r) = $id
-          AND r.status = 'verified'
+          AND r.status IN ['verified', 'approved']
         RETURN r.suggested_from_table AS from_table, r.suggested_from_column AS from_column,
                r.suggested_to_table AS to_table, r.suggested_to_column AS to_column
         """,
@@ -257,26 +257,63 @@ async def approve_candidate(
         )
         return "Already promoted — no duplicate row created.", False
 
+    # Best-effort soft-link lookup — a table_annotations row may or may not
+    # exist yet for either side; a miss is left NULL, never an error (see
+    # 0010_add_datasource_foreign_keys.py's docstring for why this is
+    # deliberately non-enforced).
+    annotation_ids = await db.execute(
+        text("""
+            SELECT table_name, id FROM table_annotations
+            WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
+              AND table_name IN (:from_table, :to_table)
+        """),
+        {
+            "ds_id": datasource_id, "tid": tenant_id, "schema": schema_name,
+            "from_table": c["from_table"], "to_table": c["to_table"],
+        },
+    )
+    ids_by_name = {row.table_name: row.id for row in annotation_ids}
+
     await db.execute(
         text("""
             INSERT INTO table_relationships
                 (id, datasource_id, tenant_id, schema_name,
                  from_table, from_column, to_table, to_column,
-                 relationship_type, is_discovered, discovery_method)
+                 relationship_type, is_discovered, discovery_method,
+                 from_table_annotation_id, to_table_annotation_id)
             VALUES
                 (:id, :ds_id, :tid, :schema,
                  :from_table, :from_column, :to_table, :to_column,
-                 'many-to-one', true, 'value_overlap_verified')
+                 'many-to-one', true, 'value_overlap_verified',
+                 :from_table_annotation_id, :to_table_annotation_id)
         """),
         {
             "id": str(uuid.uuid4()), "ds_id": datasource_id, "tid": tenant_id,
             "schema": schema_name,
             "from_table": c["from_table"], "from_column": c["from_column"],
             "to_table":   c["to_table"],   "to_column":   c["to_column"],
+            "from_table_annotation_id": ids_by_name.get(c["from_table"]),
+            "to_table_annotation_id":   ids_by_name.get(c["to_table"]),
         },
     )
     await db.flush()
 
+    # NOTE ON ORDERING — this write commits to Neo4j immediately, while the
+    # Postgres INSERT above is only FLUSHED (the router owns the commit, per
+    # this codebase's services-flush/routers-commit convention). So if the
+    # request's commit later fails, Neo4j says 'approved' while
+    # table_relationships has no row.
+    #
+    # That used to strand the candidate permanently: 'approved' matches none of
+    # the queries that could resurface it — list_review_queue needs 'verified',
+    # verify_all_candidates needs 'candidate', and this function's own lookup
+    # needed 'verified' — so a retry 404'd and only hand-editing Neo4j could
+    # recover it. The lookup above now also accepts 'approved', which makes
+    # approve idempotent and self-healing: a retry re-runs the INSERT (the
+    # duplicate pre-check above returns "Already promoted" if the row did land)
+    # and converges. Deliberately fixed by making the operation replayable
+    # rather than by committing here, which would break the transaction
+    # convention and take the commit decision away from the router.
     await run_write(
         "MATCH ()-[r:SIMILAR_TO]-() WHERE elementId(r) = $id SET r.status = 'approved'",
         id=candidate_id,

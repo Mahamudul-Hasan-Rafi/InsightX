@@ -28,7 +28,15 @@ import { getAuthLogin, postAuthRefresh } from '@/config/url.config';
 
 let refreshPromise: Promise<boolean> | null = null;
 
-function refreshAccessToken(): Promise<boolean> {
+/**
+ * Exported so AuthProvider's own /me check can share THIS promise rather than
+ * firing a second, competing refresh. The module-level `refreshPromise` is the
+ * whole point: every 401 in flight — from authFetch or from AuthProvider —
+ * collapses onto one POST /api/auth/refresh, so Keycloak sees a single
+ * refresh-token rotation instead of several racing ones (a rotated token
+ * invalidates its predecessor, so racing refreshes can log the user out).
+ */
+export function refreshAccessToken(): Promise<boolean> {
   if (!refreshPromise) {
     refreshPromise = fetch(postAuthRefresh, { method: 'POST', credentials: 'include' })
       .then((res) => res.ok)
@@ -54,12 +62,26 @@ function refreshAccessToken(): Promise<boolean> {
 // timeout already added to AuthProvider.tsx's /me check.
 const REQUEST_TIMEOUT_MS = 20_000;
 
+// Some endpoints are legitimately long-running and must be able to opt out of
+// the default ceiling. Knowledge-graph discovery is the motivating case: it
+// embeds every annotated column, generates candidates, then value-verifies each
+// one against the live database — measured at ~40s for a 76-column schema and
+// several minutes for a 207-column one. Under the flat 20s limit the browser
+// aborted every run with "signal is aborted without reason" while the backend
+// carried on and completed normally, so the work succeeded but the UI always
+// reported failure.
+//
+// Callers pass this through `post(url, body, { timeoutMs })`. Keep overrides
+// rare and deliberate: a long request still occupies one of the browser's ~6
+// per-origin HTTP/1.1 connections for its whole duration, which is the
+// starvation the default ceiling exists to bound.
 async function fetchWithTimeout(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
+  timeoutMs: number = REQUEST_TIMEOUT_MS,
 ): Promise<Response> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(input, { ...init, credentials: 'include', signal: controller.signal });
   } finally {
@@ -70,13 +92,14 @@ async function fetchWithTimeout(
 export async function authFetch(
   input: RequestInfo | URL,
   init?: RequestInit,
+  timeoutMs?: number,
 ): Promise<Response> {
-  let response = await fetchWithTimeout(input, init);
+  let response = await fetchWithTimeout(input, init, timeoutMs);
 
   if (response.status === 401 && typeof window !== 'undefined') {
     const refreshed = await refreshAccessToken();
     if (refreshed) {
-      response = await fetchWithTimeout(input, init);
+      response = await fetchWithTimeout(input, init, timeoutMs);
     }
     if (response.status === 401) {
       window.location.href = getAuthLogin;

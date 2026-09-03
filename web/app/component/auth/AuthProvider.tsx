@@ -41,6 +41,7 @@ import { usePathname } from 'next/navigation';
 
 import { getAuthLogin, getAuthLogout, getAuthMe } from '@/config/url.config';
 import { isPublicPath } from '@/lib/utils/public-paths';
+import { refreshAccessToken } from '@/lib/utils/auth-fetch.utils';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -101,7 +102,24 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
     fetch(getAuthMe, { credentials: 'include', signal: controller.signal })
       .then(async (res) => {
         if (res.status === 401) {
-          // Session absent or expired — start a fresh BFF login flow.
+          // Try a silent refresh BEFORE bouncing to Keycloak. /me now verifies
+          // the access token properly (it used to accept an expired one), so an
+          // ordinary expiry lands here on every reload — and the refresh_token
+          // cookie outlives the access_token precisely so that case costs a
+          // token rotation, not a full redirect. Shares authFetch's promise, so
+          // a concurrent 401 elsewhere does not trigger a second rotation.
+          const refreshed = await refreshAccessToken();
+          if (refreshed) {
+            const retry = await fetch(getAuthMe, {
+              credentials: 'include',
+              signal: controller.signal,
+            });
+            if (retry.ok) {
+              setUser(await retry.json());
+              return;
+            }
+          }
+          // Refresh token itself is gone/expired/revoked — genuinely signed out.
           window.location.href = getAuthLogin;
           return;
         }

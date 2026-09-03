@@ -22,6 +22,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    ForeignKey,
     Index,
     Integer,
     String,
@@ -53,11 +54,16 @@ class M3TableEmbedding(Base):
             name="uq_m3_table_embeddings",
         ),
         Index("idx_m3_emb_datasource", "datasource_id", "tenant_id", "schema_name"),
+        Index("idx_m3_emb_table_annotation", "table_annotation_id"),
         # NOTE: the HNSW index is created in the migration (DDL-only, not in ORM).
     )
 
     id:             Mapped[uuid.UUID]     = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    datasource_id:  Mapped[uuid.UUID]     = mapped_column(UUID(as_uuid=True), nullable=False)
+    datasource_id:  Mapped[uuid.UUID]     = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("datasources.id", ondelete="CASCADE"),
+        nullable=False,
+    )
     tenant_id:      Mapped[str]           = mapped_column(String(100), nullable=False)
     schema_name:    Mapped[str]           = mapped_column(String(255), nullable=False)
     table_name:     Mapped[str]           = mapped_column(String(255), nullable=False)
@@ -66,6 +72,18 @@ class M3TableEmbedding(Base):
     # We never read this column back through SQLAlchemy — only via raw SQL.
     embedding:      Mapped[str]           = mapped_column(Text, nullable=False)
     indexed_at:     Mapped[datetime]      = mapped_column(TIMESTAMP, nullable=False, server_default=func.now())
+
+    # Soft link to the table's TableAnnotation, populated opportunistically
+    # by context_builder.py's embedding upserts whenever one exists at index
+    # time. Nullable and non-enforced — a table can be indexed before it has
+    # ever been annotated, so NULL here is a valid, expected state. ON
+    # DELETE SET NULL, never CASCADE — losing the annotation must never
+    # delete the embedding.
+    table_annotation_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("table_annotations.id", ondelete="SET NULL"),
+        nullable=True,
+    )
 
 
 class NLQueryHistory(Base):
@@ -92,7 +110,16 @@ class NLQueryHistory(Base):
     )
 
     id:             Mapped[uuid.UUID]     = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    datasource_id:  Mapped[uuid.UUID]     = mapped_column(UUID(as_uuid=True), nullable=False)
+    # Nullable + ON DELETE SET NULL: this is an append-only audit log that
+    # should survive its datasource being deleted — never serialized to any
+    # response schema (checked before relaxing this), so a NULL here has no
+    # blast radius beyond the per-datasource history/suggestions filters
+    # simply no longer matching an orphaned row.
+    datasource_id:  Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("datasources.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     tenant_id:      Mapped[str]           = mapped_column(String(100), nullable=False)
     user_id:        Mapped[str]           = mapped_column(String(100), nullable=False)
     schema_name:    Mapped[str]           = mapped_column(String(255), nullable=False)
@@ -142,7 +169,15 @@ class NLQueryExamples(Base):
     )
 
     id:             Mapped[uuid.UUID]     = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    datasource_id:  Mapped[uuid.UUID]     = mapped_column(UUID(as_uuid=True), nullable=False)
+    # Nullable + ON DELETE SET NULL: curated examples are meant to be
+    # reusable/survive their source datasource being deleted — never
+    # serialized to any response schema, only read via raw-SQL WHERE
+    # filters, so a NULL here just stops matching a specific datasource.
+    datasource_id:  Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("datasources.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     tenant_id:      Mapped[str]           = mapped_column(String(100), nullable=False)
     schema_name:    Mapped[str]           = mapped_column(String(255), nullable=False)
 

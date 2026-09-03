@@ -320,7 +320,13 @@ function TableBrowserView({
     color: "var(--engine-unknown)",
     label: source.engine,
   };
-  const schema = source.default_schema;
+  // `?? ""` because default_schema is nullable on the backend. Every use
+  // below feeds a URL builder, a display label, or a localStorage key, and
+  // an unguarded null rendered literally: `?schema_name=null`, "No objects
+  // in null", and a drift key ending ".null". An empty string keeps those
+  // honest; a datasource with no default schema is a misconfiguration and
+  // the browse call's existing error path surfaces it.
+  const schema = source.default_schema ?? "";
 
   const { user } = useAuth();
   const allowedTables = getAllowedTableNames(user.roles, source.name);
@@ -450,24 +456,67 @@ function TableBrowserView({
     }
   }
 
-  async function handleSearch(query: string) {
+  // Debounce + response-ordering guard for table search.
+  //
+  // The input called handleSearch on EVERY keystroke with neither, so typing
+  // "ACCOUNT" fired seven concurrent `/search` calls — each an
+  // information_schema query against the production database holding a pooled
+  // connection — and applied whichever landed last. If "ACCO" came back after
+  // "ACCOUNT", the grid showed results for "ACCO" while the box read
+  // "ACCOUNT". This is the same connection-pressure class of problem the pool
+  // telemetry work exists for.
+  //
+  // Refs, not state: both must be read/written synchronously from the async
+  // callback without re-rendering.
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchSeqRef = useRef(0);
+  const SEARCH_DEBOUNCE_MS = 300;
+
+  // Clear a pending debounce on unmount so it cannot fire into a dead component.
+  useEffect(() => {
+    return () => {
+      if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    };
+  }, []);
+
+  async function runSearch(query: string, seq: number) {
+    setIsSearching(true);
+    try {
+      const result = await triggerSearch(query);
+      // Drop a stale response: triggerSearch is keyed on a constant SWR string
+      // so nothing dedupes or cancels per-term.
+      if (seq !== searchSeqRef.current) return;
+      setSearchResults(result?.objects ?? []);
+      onPageChange(1);
+    } catch (err) {
+      if (seq !== searchSeqRef.current) return;
+      toast.error(err instanceof Error ? err.message : "Unable to complete the search. Please try again.");
+    } finally {
+      // Only the newest request may clear the spinner — otherwise an early
+      // response turns it off while a later one is still in flight.
+      if (seq === searchSeqRef.current) setIsSearching(false);
+    }
+  }
+
+  function handleSearch(query: string) {
     setSearchQuery(query);
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+
     if (!query.trim()) {
+      // Invalidate any in-flight request so it cannot repopulate the grid
+      // after the user cleared the box.
+      searchSeqRef.current++;
       setSearchResults(null);
+      setIsSearching(false);
       onPageChange(1);
       return;
     }
 
-    setIsSearching(true);
-    try {
-      const result = await triggerSearch(query.trim());
-      setSearchResults(result?.objects ?? []);
-      onPageChange(1);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Unable to complete the search. Please try again.");
-    } finally {
-      setIsSearching(false);
-    }
+    const seq = ++searchSeqRef.current;
+    searchTimerRef.current = setTimeout(
+      () => runSearch(query.trim(), seq),
+      SEARCH_DEBOUNCE_MS,
+    );
   }
 
   useEffect(() => {
@@ -817,7 +866,11 @@ function TableBrowserView({
                     ? `${displayObjects.length} result${displayObjects.length !== 1 ? "s" : ""}`
                     : `${displayObjects.length} table${displayObjects.length !== 1 ? "s" : ""}`}
                 </span>
-                {searchResults === null && (
+                {/* Shown for searches too. The grid slices search results to
+                    PAGE_SIZE exactly like the browse list, so hiding the range
+                    meant a search reporting "37 results" rendered 12 cards with
+                    nothing indicating the other 25 existed. */}
+                {displayObjects.length > 0 && (
                   <span style={{ fontSize: 12, color: "var(--text-faint)" }}>
                     {`Showing ${startIdx + 1}–${Math.min(endIdx, displayObjects.length)}`}
                   </span>
@@ -842,7 +895,13 @@ function TableBrowserView({
               </div>
 
               {/* Pagination controls */}
-              {!searchResults && totalPages > 1 && (
+              {/* Was `!searchResults && …`, which hid the pager for ANY
+                  search (an empty array is truthy, so even a no-result search
+                  suppressed it). displayObjects is already the search results
+                  when a search is active and is paginated identically, so the
+                  controls apply verbatim — the remaining pages were simply
+                  unreachable. */}
+              {totalPages > 1 && (
                 <div
                   style={{
                     display: "flex",
@@ -2583,7 +2642,7 @@ function DataSourcePageInner() {
       <TableAnnotationView
         source={selectedSource}
         table={selectedTable}
-        schema={selectedSource.default_schema}
+        schema={selectedSource.default_schema ?? ""}
         onBack={() => setNav({ table: null, sub: null })}
         activeTab={activeSubTab}
         onTabChange={(next) =>

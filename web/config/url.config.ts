@@ -318,8 +318,36 @@ export const getNLQueryHealth = () => `${baseURL}/api/v1/nl-query/health`;
 /** POST create a new conversation. Body: { datasource_id, schema_name } */
 export const postConversation = `${baseURL}/api/v1/chat/conversations`;
 
-/** GET list the caller's conversations, newest first. */
-export const getConversations = `${baseURL}/api/v1/chat/conversations`;
+/**
+ * GET list the caller's conversations, newest first.
+ *
+ * `limit` grows as the user clicks "Show more" in the sidebar rather than
+ * the list being paged with an offset. That is deliberate: conversations are
+ * ordered by `updated_at DESC` and EVERY message bumps a conversation back to
+ * the top, so the ordering is unstable between two requests. Offset paging
+ * over an unstable ordering silently duplicates some rows and skips others;
+ * re-requesting a longer prefix always returns a self-consistent list.
+ *
+ * The endpoint returns a bare array with no total, so the sidebar asks for
+ * one MORE row than it intends to render and treats "got the extra one" as
+ * "there are more" — see `HISTORY_PAGE_SIZE` in component/layout/Sidebar.tsx.
+ */
+export const getConversations = (limit = 20) =>
+  `${baseURL}/api/v1/chat/conversations?limit=${limit}`;
+
+/**
+ * SWR global-mutate matcher for every getConversations(...) cache entry,
+ * regardless of its limit — use via `mutate(matchesConversationsList)`.
+ *
+ * Exists for the same reason `matchesInsightsList` does: once the key
+ * carries a query string, a literal `mutate(getConversations(20))` only
+ * invalidates that ONE key and silently misses whatever limit the sidebar
+ * has actually grown to, so a deleted or renamed conversation would stay on
+ * screen until the next full reload.
+ */
+export const matchesConversationsList = (key: unknown): boolean =>
+  typeof key === "string" &&
+  key.startsWith(`${baseURL}/api/v1/chat/conversations?`);
 
 /**
  * GET a single conversation.

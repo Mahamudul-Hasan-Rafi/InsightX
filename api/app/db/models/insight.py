@@ -42,6 +42,14 @@ class Insight(Base):
     __table_args__ = (
         Index("idx_insights_tenant_user", "tenant_id", "user_id", "created_at"),
         Index("idx_insights_conversation", "conversation_id"),
+        # Mirrors the index migration 0010 creates. Declaring it changes no
+        # runtime behaviour (SQLAlchemy never needs to know about a DB index to
+        # use it, and alembic/env.py's include_object already protects a
+        # reflected index that has no metadata counterpart from being dropped)
+        # — it just keeps the ORM honest about the real schema, and means the
+        # SQLite create_all dev fallback builds the same indexes as Postgres.
+        # Every other index added by 0010 was already mirrored here.
+        Index("idx_insights_datasource", "datasource_id"),
     )
 
     id:        Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -62,12 +70,24 @@ class Insight(Base):
         ForeignKey("chat_conversations.id", ondelete="SET NULL"),
         nullable=True,
     )
-    # Bare UUID (no FK), same as the old design — lets
-    # app/modules/insights/service.py reuse the exact
+    # Nullable + ON DELETE SET NULL (not CASCADE, not NOT NULL) — a report is
+    # a self-contained PDF snapshot that must outlive its source datasource
+    # being deleted, same reasoning as conversation_id above. Used by
+    # app/modules/insights/service.py to reuse the exact
     # get_allowed_datasources() ABAC check chat/insights already applied,
     # and lets the list/detail views show a datasource badge without an
-    # extra join through chat_conversations every time.
-    datasource_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    # extra join through chat_conversations every time — that access
+    # pattern is unaffected by adding the FK, only the "bare, no FK" framing
+    # was ever accurate. Reading this column MUST go through the same
+    # `if insight.datasource_id else None` guard conversation_id already
+    # gets (see insights/service.py's _to_detail_dict/list_insights) — a
+    # bare `str(insight.datasource_id)` would silently produce the literal
+    # string "None" once a referenced datasource is deleted.
+    datasource_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("datasources.id", ondelete="SET NULL"),
+        nullable=True,
+    )
 
     # These three describe the CURRENT HEAD VERSION only. A new version
     # regenerates the PDF under a fresh object key, then UPDATEs these three

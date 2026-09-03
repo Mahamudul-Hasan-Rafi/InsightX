@@ -24,7 +24,13 @@ class PostgreSQLExecutor(SQLExecutor):
         self,
         config:   dict[str, Any],
         sql:      str,
-        max_rows: int = 10_000,
+        # Default None, NOT 10_000. The literal default meant the guard below
+        # could never fire, so settings.nl_query_max_result_rows (2000) was
+        # silently ignored on every chat query — sql_executor_node calls
+        # execute() without max_rows, so every result was capped at 10k, 5x the
+        # configured value. Callers that genuinely want a specific cap still
+        # pass one explicitly.
+        max_rows: int | None = None,
     ) -> ExecutionResult:
         if max_rows is None:
             max_rows = settings.nl_query_max_result_rows

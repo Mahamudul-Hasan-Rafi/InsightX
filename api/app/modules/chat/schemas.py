@@ -50,6 +50,13 @@ class MessageResponse(BaseModel):
     tables_used:   Optional[list[str]]    = None
     error_message: Optional[str]          = None
     visualization: Optional[dict[str, Any]] = None   # envelope per VISUALIZATION_SPEC.md
+    # Soft FK to nl_query_history.id — the id the /feedback endpoint expects.
+    # The column has always existed and always been written (see
+    # chat/service.py's assistant_msg), but was never serialized, so on any
+    # RELOADED conversation the frontend fell back to the chat message's own id
+    # and every thumbs-up/down 404'd against nl_query_history. Live turns were
+    # unaffected because they take query_id from the `done` socket event.
+    query_id:      Optional[str]          = None
     created_at:    str
 
     @classmethod
@@ -73,6 +80,7 @@ class MessageResponse(BaseModel):
             tables_used=msg.tables_used,
             error_message=msg.error_message,
             visualization=msg.visualization,
+            query_id=str(msg.query_id) if msg.query_id else None,
             created_at=msg.created_at.isoformat(),
         )
 

@@ -78,7 +78,11 @@ async def _scan(
     ds_uuid = service._parse_uuid(datasource_id)
 
     config = await get_datasource_runtime_config(datasource_id, tenant_id, db)
-    live = await discover_schema(config)
+    # Scoped to this one schema — see discover_schema()'s docstring. The
+    # unscoped call enumerates every schema on the instance and was what made
+    # detect-deviations/reconcile time out on an Oracle instance backing
+    # several schemas, blocking the one tool that reconciles stale annotations.
+    live = await discover_schema(config, schema_name)
     namespace = next(
         (ns for ns in live.get("namespaces", []) if ns.get("name") == schema_name),
         None,
@@ -318,7 +322,7 @@ async def reconcile_deviations(
     for tname in scan["new_table_names"]:
         tbl_row: Optional[TableAnnotation] = tbl_by_name.get(tname)
         if tbl_row is None:
-            db.add(TableAnnotation(
+            tbl_row = TableAnnotation(
                 datasource_id=ds_uuid,
                 tenant_id=tenant_id,
                 schema_name=schema_name,
@@ -326,12 +330,22 @@ async def reconcile_deviations(
                 description=None,
                 needs_review=False,
                 is_stale=False,
-            ))
+            )
+            db.add(tbl_row)
+            # Record it so the new_column loop below can resolve a soft
+            # table_annotation_id link for columns on this same brand-new
+            # table (the flush() right after this loop populates .id on
+            # it — a client-side default isn't assigned until flush).
+            tbl_by_name[tname] = tbl_row
         else:
             tbl_row.is_stale     = False
             tbl_row.needs_review = True
             genuine_new_tables  += 1
         new_tables_created += 1
+
+    # Populate .id on every TableAnnotation stub just added above so the
+    # new_column loop below can stamp table_annotation_id correctly.
+    await db.flush()
 
     # ── dropped_table: soft-delete + cascade to its columns ─────────────────
     dropped_tables_marked_stale = 0
@@ -364,6 +378,7 @@ async def reconcile_deviations(
         tname, cname, new_type = c["table_name"], c["column_name"], c["new_type"]
         genuine = c.get("genuine", True)
         col_row: Optional[ColumnAnnotation] = cols_by_table.get(tname, {}).get(cname)
+        parent_tbl = tbl_by_name.get(tname)
         if col_row is None:
             db.add(ColumnAnnotation(
                 datasource_id=ds_uuid,
@@ -378,6 +393,10 @@ async def reconcile_deviations(
                 last_verified_at=now,
                 needs_review=genuine,
                 is_stale=False,
+                # Soft link — parent_tbl may be a pre-existing row, the
+                # stub just created (and flushed) above in this same call,
+                # or None on a table nobody has ever annotated at all.
+                table_annotation_id=parent_tbl.id if parent_tbl else None,
             ))
         else:
             # Revival/re-baseline only — annotation/pii_flag/sensitivity_tag
@@ -386,6 +405,9 @@ async def reconcile_deviations(
             col_row.last_verified_at = now
             col_row.needs_review     = genuine
             col_row.is_stale         = False
+            # Self-heal: this table may have just gained a TableAnnotation
+            # row for the first time (the new_table loop above).
+            col_row.table_annotation_id = parent_tbl.id if parent_tbl else None
         new_columns_applied += 1
         if genuine:
             genuine_new_columns += 1

@@ -67,7 +67,14 @@ export interface DatasourceRecord {
   created_by?:            string | null;
   last_tested_at?:        string | null;
   last_test_status?:      "success" | "failed" | null;
-  default_schema:         string;
+  // Nullable on the RESPONSE (the column is nullable=True and the Pydantic
+  // model declares Optional[str] = None). The create PAYLOAD above keeps a bare
+  // `string` because the backend requires it there (min_length=1). Typing this
+  // one as non-null let call sites pass it into URL builders unguarded,
+  // producing `?schema_name=null`, an empty state reading "No objects in null",
+  // and a drift-tab localStorage key ending in ".null". insight.interface.ts
+  // already declared the same field correctly.
+  default_schema:         string | null;
   is_active:              boolean;
   // Presence flags — indicate something is configured, not what it is
   has_credentials:        boolean;

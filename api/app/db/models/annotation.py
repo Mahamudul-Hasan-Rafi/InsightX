@@ -6,6 +6,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    ForeignKey,
     Index,
     String,
     Text,
@@ -34,7 +35,11 @@ class TableAnnotation(Base):
     )
 
     id:            Mapped[uuid.UUID]      = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    datasource_id: Mapped[uuid.UUID]      = mapped_column(Uuid(as_uuid=True), nullable=False)
+    datasource_id: Mapped[uuid.UUID]      = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("datasources.id", ondelete="CASCADE"),
+        nullable=False,
+    )
     tenant_id:     Mapped[str]            = mapped_column(String(100), nullable=False)
     schema_name:   Mapped[str]            = mapped_column(String(255), nullable=False)
     table_name:    Mapped[str]            = mapped_column(String(255), nullable=False)
@@ -84,15 +89,35 @@ class ColumnAnnotation(Base):
         # Deviation-detection review UI / M3 indexing filters (US 116892).
         Index("idx_cannot_stale",  "datasource_id", "is_stale"),
         Index("idx_cannot_review", "datasource_id", "needs_review"),
+        Index("idx_cannot_table_annotation", "table_annotation_id"),
     )
 
     id:            Mapped[uuid.UUID]      = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    datasource_id: Mapped[uuid.UUID]      = mapped_column(Uuid(as_uuid=True), nullable=False)
+    datasource_id: Mapped[uuid.UUID]      = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("datasources.id", ondelete="CASCADE"),
+        nullable=False,
+    )
     tenant_id:     Mapped[str]            = mapped_column(String(100), nullable=False)
     schema_name:   Mapped[str]            = mapped_column(String(255), nullable=False)
     table_name:    Mapped[str]            = mapped_column(String(255), nullable=False)
     column_name:   Mapped[str]            = mapped_column(String(255), nullable=False)
     annotation:    Mapped[Optional[str]]  = mapped_column(Text, nullable=True)
+
+    # Soft link to the parent TableAnnotation, populated opportunistically
+    # (put_table_annotations, reconcile_deviations) whenever one exists at
+    # write time. Deliberately nullable and non-enforced — a column
+    # annotation can legitimately exist with no parent row (see
+    # put_table_annotations()'s "only create TableAnnotation when a
+    # description is supplied" rule), so this is a convenience pointer for
+    # ORM/query navigation, not a structural requirement. ON DELETE SET
+    # NULL, never CASCADE — losing the parent must never take this row
+    # (and its PII/sensitivity tagging) down with it.
+    table_annotation_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("table_annotations.id", ondelete="SET NULL"),
+        nullable=True,
+    )
 
     # ── B3 — physical column metadata, introspected from the source DB ───────
     # NOT user-authored. Feeds build_schema_context() so the model sees real
@@ -176,10 +201,16 @@ class TableRelationship(Base):
         Index("idx_trel_tenant",     "tenant_id"),
         Index("idx_trel_datasource", "datasource_id"),
         Index("idx_trel_schema",     "datasource_id", "schema_name"),
+        Index("idx_trel_from_table_annotation", "from_table_annotation_id"),
+        Index("idx_trel_to_table_annotation",   "to_table_annotation_id"),
     )
 
     id:                Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    datasource_id:     Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    datasource_id:     Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("datasources.id", ondelete="CASCADE"),
+        nullable=False,
+    )
     tenant_id:         Mapped[str]       = mapped_column(String(100), nullable=False)
     schema_name:       Mapped[str]       = mapped_column(String(255), nullable=False)
     from_table:        Mapped[str]       = mapped_column(String(255), nullable=False)
@@ -188,5 +219,26 @@ class TableRelationship(Base):
     to_column:         Mapped[str]       = mapped_column(String(255), nullable=False)
     relationship_type: Mapped[str]       = mapped_column(String(20),  nullable=False)
     is_discovered:     Mapped[bool]      = mapped_column(Boolean,     nullable=False, default=False)
+
+    # Soft links to the from/to sides' TableAnnotation, populated
+    # opportunistically (create_relationship, sync_discovered_relationships,
+    # knowledge_graph's approve_candidate) whenever a match exists at write
+    # time. Nullable and non-enforced — sync_discovered_relationships in
+    # particular writes relationships straight from live-DB FK introspection
+    # with no dependency on either table ever having been annotated, so NULL
+    # here is an expected, valid state, not an error. ON DELETE SET NULL,
+    # never CASCADE — losing a table's annotation must never delete the
+    # relationship row itself.
+    from_table_annotation_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("table_annotations.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    to_table_annotation_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("table_annotations.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
     created_at:        Mapped[datetime]  = mapped_column(nullable=False, server_default=func.now())
     updated_at:        Mapped[datetime]  = mapped_column(nullable=False, server_default=func.now(), onupdate=func.now())

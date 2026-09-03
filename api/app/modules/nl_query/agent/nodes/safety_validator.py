@@ -49,6 +49,7 @@ from app.modules.nl_query.sql_validator import (
     ValidationResult,
     _DML_RE,
     extract_sql_from_llm_output,
+    strip_string_literals,
 )
 
 logger = logging.getLogger(__name__)
@@ -123,8 +124,13 @@ async def safety_validator_node(
             terminal_message="LLM returned no recognisable SQL statement.",
         )
 
-    # Fast DML keyword check
-    match = _DML_RE.search(sql)
+    # Fast DML keyword check. Runs on a literal-stripped copy so a value
+    # like WHERE action = 'DELETE' is not mistaken for a write — this block
+    # is TERMINAL (route_safety sends a match straight to END with no
+    # retry), so a false positive made the question permanently
+    # unanswerable. See strip_string_literals() for why this does not
+    # weaken the guard.
+    match = _DML_RE.search(strip_string_literals(sql))
     if match:
         keyword = match.group().upper()
         reason = (

@@ -46,7 +46,7 @@ import {
   postIndexSchema,
   postNLQueryFeedback,
   postConversation,
-  getConversations,
+  matchesConversationsList,
   getConversation,
   matchesInsightsList,
   getArtifacts,
@@ -457,7 +457,9 @@ function QueryResultCard({
 }: {
   result: NLQueryResponse;
   datasourceId: string;
-  onFeedback: (queryId: string, isCorrect: boolean) => void;
+  // Returns a promise so the card can await the result before rendering
+  // "Marked as correct" — see handleFeedback below.
+  onFeedback: (queryId: string, isCorrect: boolean) => Promise<void>;
   /** The NL question that produced this result — used to pre-fill the Save-as-Insight title. */
   question: string;
   conversationId: string | null;
@@ -485,9 +487,19 @@ function QueryResultCard({
       post<unknown, FormData>(url, arg),
   );
 
-  const handleFeedback = (isCorrect: boolean) => {
-    setFeedbackGiven(isCorrect);
-    onFeedback(result.query_id, isCorrect);
+  const handleFeedback = async (isCorrect: boolean) => {
+    // Await BEFORE showing "Marked as correct". This used to set the label
+    // first and fire-and-forget the request, so a failure — which was every
+    // thumbs-click on a reloaded conversation while query_id was missing from
+    // the API response — still rendered as success and the rating was silently
+    // never recorded. onFeedback rejects on a failed request.
+    try {
+      await onFeedback(result.query_id, isCorrect);
+      setFeedbackGiven(isCorrect);
+    } catch {
+      // Leave the buttons active so the user can retry; the page-level handler
+      // owns surfacing the failure.
+    }
   };
 
   async function handleSaveTableToShared() {
@@ -622,7 +634,14 @@ function QueryResultCard({
                   ? "Download or share this table"
                   : "Download or share this chart"
               }
-              onClick={() => setShowChartPopup((s) => !s)}
+              // stopPropagation so this click does not also reach the
+              // popup's document-level outside-click listener, which would
+              // close the popup and let this toggle immediately reopen it —
+              // making the button unable to dismiss its own popover.
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowChartPopup((s) => !s);
+              }}
               style={{
                 background: "var(--surface)",
                 border: "1px solid var(--border-soft)",
@@ -694,7 +713,10 @@ function QueryResultCard({
               <button
                 className="icon-btn"
                 title="Download or share this table"
-                onClick={() => setShowTablePopup((s) => !s)}
+                onClick={(e) => {
+                  e.stopPropagation();   // see the chart popup trigger above
+                  setShowTablePopup((s) => !s);
+                }}
               >
                 <Icon name="download" size={15} />
               </button>
@@ -1078,8 +1100,32 @@ function InsightChat() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [pendingTurn, setPendingTurn] = useState<PendingTurn | null>(null);
+  // Mirror of pendingTurn that is safe to read from a socket handler.
+  //
+  // Every other handler mutates via a functional `setPendingTurn(p => …)` and
+  // is therefore immune to staleness, but onDone/onCancelled have to READ the
+  // accumulated turn to build the final message. They were reading it from the
+  // closure captured at the last COMMITTED render — and handlersRef is only
+  // refreshed during render — so when two socket events arrive in the same
+  // task and React batches them, the second handler saw pre-batch state. That
+  // is routine on the HTTP long-polling transport (engine.io decodes a
+  // multi-packet poll payload in a synchronous loop), where `narrative` and
+  // `done` arrive together: the answer card rendered with its table and SQL
+  // but a blank narrative, and the streamed text already on screen vanished.
+  // A ref is always current, so it does not depend on render timing.
+  const pendingTurnRef = useRef<PendingTurn | null>(null);
+  useEffect(() => {
+    pendingTurnRef.current = pendingTurn;
+  }, [pendingTurn]);
   const [indexing, setIndexing] = useState(false);
   const [streamingNarrative, setStreamingNarrative] = useState("");
+  // Same reason as pendingTurnRef above: onCancelled reads the streamed text to
+  // preserve whatever had already arrived, and reading it from a batched-stale
+  // closure discarded exactly the text it was trying to keep.
+  const streamingNarrativeRef = useRef("");
+  useEffect(() => {
+    streamingNarrativeRef.current = streamingNarrative;
+  }, [streamingNarrative]);
   const [isStreaming, setIsStreaming] = useState(false);
   // M8 — glossary terms attached to the NEXT message via the composer's "@"
   // picker. Cleared once the message is actually sent (see send() below) —
@@ -1105,7 +1151,13 @@ function InsightChat() {
 
   // Revalidates the "Chat history" list in the persistent app Sidebar
   // (web/app/component/Sidebar.tsx) — it subscribes to the same SWR key.
-  const mutateConversations = useCallback(() => mutate(getConversations), []);
+  // Matcher, not a literal key: the sidebar's "Show more" grows the limit in
+  // its own SWR key, so a hardcoded getConversations(20) here would refresh a
+  // cache entry nobody is rendering and leave the visible list stale.
+  const mutateConversations = useCallback(
+    () => mutate(matchesConversationsList),
+    [],
+  );
 
   // Real, previously thumbs-up'd questions for the empty-state suggestion
   // cards below, scoped to the current datasource+schema — the key is
@@ -1220,7 +1272,10 @@ function InsightChat() {
           ...m,
           {
             role: "assistant",
-            text: streamingNarrative || pendingTurn?.narrative || "",
+            text:
+              streamingNarrativeRef.current ||
+              pendingTurnRef.current?.narrative ||
+              "",
             cancelled: true,
           },
         ]);
@@ -1243,23 +1298,23 @@ function InsightChat() {
           ...m,
           {
             role: "assistant",
-            text: pendingTurn?.narrative ?? "",
+            text: pendingTurnRef.current?.narrative ?? "",
             // U1 — keep the trace with the message so it stays inspectable
             // after the turn finishes (audit trail, not just a progress bar).
-            steps: pendingTurn?.steps,
+            steps: pendingTurnRef.current?.steps,
             queryResult: {
               query_id: e.query_id,
-              question: pendingTurn?.question ?? "",
-              sql: pendingTurn?.sql ?? "",
-              columns: pendingTurn?.result?.columns ?? [],
-              rows: pendingTurn?.result?.rows ?? [],
-              row_count: pendingTurn?.result?.row_count ?? 0,
-              exec_ms: pendingTurn?.result?.exec_ms ?? 0,
-              narrative: pendingTurn?.narrative ?? "",
-              tables_used: pendingTurn?.tables ?? [],
+              question: pendingTurnRef.current?.question ?? "",
+              sql: pendingTurnRef.current?.sql ?? "",
+              columns: pendingTurnRef.current?.result?.columns ?? [],
+              rows: pendingTurnRef.current?.result?.rows ?? [],
+              row_count: pendingTurnRef.current?.result?.row_count ?? 0,
+              exec_ms: pendingTurnRef.current?.result?.exec_ms ?? 0,
+              narrative: pendingTurnRef.current?.narrative ?? "",
+              tables_used: pendingTurnRef.current?.tables ?? [],
               model_used: null,
-              visualization: pendingTurn?.visualization ?? null,
-              exportArtifacts: pendingTurn?.exportArtifacts ?? [],
+              visualization: pendingTurnRef.current?.visualization ?? null,
+              exportArtifacts: pendingTurnRef.current?.exportArtifacts ?? [],
             },
           },
         ]);
@@ -1315,8 +1370,15 @@ function InsightChat() {
 
   // ── Resume a past conversation (selected via the Sidebar's ?chat= link) ────
 
+  // Monotonic token identifying the most recently REQUESTED conversation load.
+  // A ref, not state: it must be readable synchronously inside the async
+  // callback below without re-rendering or re-creating it.
+  const loadSeqRef = useRef(0);
+
   const loadConversation = useCallback(
     async (id: string) => {
+      // Claim this load. Any load started earlier is now stale by definition.
+      const seq = ++loadSeqRef.current;
       setPendingTurn(null);
       try {
         const [detail, dsList] = await Promise.all([
@@ -1325,12 +1387,34 @@ function InsightChat() {
         ]);
         if (!detail || !dsList) return;
 
+        // DROP a response that lost the race. Both triggers are keyed on
+        // constant SWR strings ("load-conversation"), so SWR neither dedupes
+        // nor cancels per-conversation, and nothing else here checked that the
+        // resolved detail still matched what the user is looking at. Clicking
+        // conversation A (slow) then B (fast) meant A's response landed last
+        // and overwrote B's messages, datasource and conversationId — the URL
+        // and sidebar highlight said B while the transcript was A, and the
+        // next message was posted into A. Because the effect that calls this
+        // depends only on [chatIdParam], re-clicking B did nothing, so the
+        // desync was permanent until a reload.
+        if (seq !== loadSeqRef.current) return;
+
         const ds =
           dsList.data.find((d) => d.id === detail.datasource_id) ?? null;
         setDatasource(ds);
         setSchema(detail.schema_name);
         setConversationId(detail.id);
         setMessages(detail.messages.map(chatMessageToLocal));
+        // The conversation's datasource is gone or outside this user's access.
+        // Without this the page silently falls back to the "Pick a Datasource"
+        // screen (it renders on `!datasource`), which reads as though the
+        // conversation itself had been deleted.
+        if (!ds) {
+          toast.error(
+            "This conversation's data source is no longer available to you. " +
+              "Its history is shown, but you cannot ask new questions in it.",
+          );
+        }
       } catch (e) {
         console.error("[InsightX] Failed to load conversation:", e);
       }
@@ -1521,10 +1605,17 @@ function InsightChat() {
 
   const handleFeedback = async (queryId: string, isCorrect: boolean) => {
     if (!datasource) return;
+    // Deliberately RETHROWS. This used to swallow the error into a
+    // console.warn, which — combined with the card setting its "Marked as
+    // correct" label before awaiting — meant a failed rating looked identical
+    // to a successful one. The card now awaits this and only shows the label
+    // if it resolves, so the rejection has to reach it.
     try {
       await triggerFeedback({ dsId: datasource.id, queryId, isCorrect });
     } catch (e) {
       console.warn("[InsightX] Feedback failed:", e);
+      toast.error("Could not save your rating. Please try again.");
+      throw e;
     }
   };
 
@@ -1909,7 +2000,10 @@ function InsightChat() {
                       {/* M8 — reference a glossary term for this message */}
                       <button
                         className="icon-btn"
-                        onClick={() => setShowGlossaryPicker((s) => !s)}
+                        onClick={(e) => {
+                          e.stopPropagation();   // see the chart popup trigger
+                          setShowGlossaryPicker((s) => !s);
+                        }}
                         title="Reference a glossary term"
                         disabled={!!pendingTurn}
                       >

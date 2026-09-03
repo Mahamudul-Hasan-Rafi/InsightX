@@ -272,7 +272,23 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
     string,
     DiscoveryPayload
   >(postKGDiscover(source.id), (url, { arg }) =>
-    post<DiscoveryResult, DiscoveryPayload>(url, arg),
+    post<DiscoveryResult, DiscoveryPayload>(url, arg, {
+      // Discovery runs SYNCHRONOUSLY inside this request: it embeds every
+      // annotated column, generates candidates, then value-verifies each one
+      // against the live database. Measured ~40s for a 76-column schema and
+      // over two minutes for a 207-column one, against a default client
+      // ceiling of 20s — so every run aborted in the browser with "signal is
+      // aborted without reason" while the backend completed normally and wrote
+      // its candidates. The run looked failed but had actually succeeded.
+      //
+      // 15 minutes is a backstop against a genuinely hung request, not an
+      // expected duration. If schemas grow large enough to approach it, the
+      // right fix is to move discovery to a BackgroundTask with a polled
+      // status endpoint (as POST /sync-relationships already does) rather than
+      // to raise this further — a request held this long still occupies one of
+      // the browser's few per-origin connections.
+      timeoutMs: 15 * 60 * 1000,
+    }),
   );
 
   async function handleRunDiscovery() {

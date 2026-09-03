@@ -427,14 +427,18 @@ async def index_schema(
                 text("""
                     INSERT INTO m3_table_embeddings
                         (datasource_id, tenant_id, schema_name, table_name,
-                         embedded_text, embedding)
+                         embedded_text, embedding, table_annotation_id)
                     VALUES
-                        (:ds_id, :tid, :schema, :tname, :etext, CAST(:vec AS vector))
+                        (:ds_id, :tid, :schema, :tname, :etext, CAST(:vec AS vector),
+                         (SELECT id FROM table_annotations
+                          WHERE datasource_id = :ds_id2 AND schema_name = :schema2
+                            AND table_name = :tname2))
                     ON CONFLICT (datasource_id, tenant_id, schema_name, table_name)
                     DO UPDATE SET
-                        embedded_text = EXCLUDED.embedded_text,
-                        embedding     = EXCLUDED.embedding,
-                        indexed_at    = NOW()
+                        embedded_text        = EXCLUDED.embedded_text,
+                        embedding            = EXCLUDED.embedding,
+                        indexed_at           = NOW(),
+                        table_annotation_id  = EXCLUDED.table_annotation_id
                 """),
                 {
                     "ds_id":  ds_id_str,
@@ -443,6 +447,24 @@ async def index_schema(
                     "tname":  tname,
                     "etext":  doc_text,
                     "vec":    vec_str,
+                    # Deliberately DUPLICATE bind params for the subquery, not a
+                    # reuse of :ds_id/:schema/:tname. asyncpg prepares one type
+                    # per parameter for the WHOLE statement, inferred from every
+                    # place it appears. Reusing :schema here — once as a VALUES
+                    # literal going into m3_table_embeddings.schema_name, once
+                    # compared against table_annotations.schema_name in the
+                    # subquery — made asyncpg deduce two different types for the
+                    # same parameter (varchar in one spot, text in the other) and
+                    # raise AmbiguousParameterError on every save, even though
+                    # both columns are actually the same `character varying`
+                    # (verified live). Giving the subquery its own parameter
+                    # names, carrying identical values, makes each bind param
+                    # single-context again and sidesteps the inference conflict
+                    # entirely — no cast needed, and correct regardless of which
+                    # column ends up narrower.
+                    "ds_id2":  ds_id_str,
+                    "schema2": schema_name,
+                    "tname2":  tname,
                 },
             )
             indexed += 1
@@ -622,14 +644,18 @@ async def index_single_table(
         text("""
             INSERT INTO m3_table_embeddings
                 (datasource_id, tenant_id, schema_name, table_name,
-                 embedded_text, embedding)
+                 embedded_text, embedding, table_annotation_id)
             VALUES
-                (:ds_id, :tid, :schema, :tname, :etext, CAST(:vec AS vector))
+                (:ds_id, :tid, :schema, :tname, :etext, CAST(:vec AS vector),
+                 (SELECT id FROM table_annotations
+                  WHERE datasource_id = :ds_id2 AND schema_name = :schema2
+                    AND table_name = :tname2))
             ON CONFLICT (datasource_id, tenant_id, schema_name, table_name)
             DO UPDATE SET
-                embedded_text = EXCLUDED.embedded_text,
-                embedding     = EXCLUDED.embedding,
-                indexed_at    = NOW()
+                embedded_text        = EXCLUDED.embedded_text,
+                embedding            = EXCLUDED.embedding,
+                indexed_at           = NOW(),
+                table_annotation_id  = EXCLUDED.table_annotation_id
         """),
         {
             "ds_id":  ds_id_str,
@@ -638,6 +664,15 @@ async def index_single_table(
             "tname":  table_name,
             "etext":  doc_text,
             "vec":    vec_str,
+            # See the matching comment in index_schema()'s upsert above: these
+            # are deliberately DUPLICATE params, not a reuse of :ds_id/:schema/
+            # :tname, so asyncpg never has to infer two different types for one
+            # bind parameter within the statement. This exact query is the one
+            # that was failing on every annotation save (via the background
+            # reindex task in annotations/router.py).
+            "ds_id2":  ds_id_str,
+            "schema2": schema_name,
+            "tname2":  table_name,
         },
     )
     await db.flush()

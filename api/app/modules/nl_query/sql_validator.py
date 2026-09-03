@@ -66,6 +66,39 @@ _DML_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Single-quoted SQL string literals, with '' treated as an escaped quote.
+_STRING_LITERAL_RE = re.compile(r"'(?:[^']|'')*'")
+
+
+def strip_string_literals(sql: str) -> str:
+    """
+    Blank out single-quoted literals so the DML keyword pre-check reads only
+    CODE, never DATA.
+
+    `_DML_RE` runs over raw SQL text before anything is parsed, so a perfectly
+    ordinary read query was blocked outright:
+
+        SELECT COUNT(*) FROM activity_log WHERE action = 'DELETE'
+
+    matched `\\bDELETE\\b` inside the literal and was rejected as a write, with
+    no retry — the user just saw "Write operation 'DELETE' detected." for a
+    SELECT. Status/action/event columns holding values like 'DELETE', 'UPDATE'
+    or 'CREATE' are entirely normal, so this was not an edge case.
+
+    SAFETY — this does NOT weaken write protection:
+      * Only the *contents* of single-quoted literals are removed. Every SQL
+        keyword outside them survives, so `DELETE FROM t WHERE x = 'a'` still
+        matches on its leading DELETE.
+      * Replacement is `''` (an empty literal), not deletion, so the statement's
+        token structure is preserved and nothing new can be spliced together.
+      * Double-quoted text is left alone: those are IDENTIFIERS in Postgres and
+        Oracle, not literals, and blanking them could hide a real object name.
+      * This only affects the fast pre-check. The sqlglot AST write-node walk
+        and the database-enforced read-only transaction are untouched, and
+        remain the layers that actually guarantee read-only.
+    """
+    return _STRING_LITERAL_RE.sub("''", sql)
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Result type
@@ -251,8 +284,8 @@ def validate_sql(raw_sql: str, engine: str = "postgresql") -> ValidationResult:
             error="LLM returned empty output or only preamble text.",
         )
 
-    # Step 2: quick DML pre-check
-    dml_match = _DML_RE.search(sql)
+    # Step 2: quick DML pre-check — on code only, never on literal contents.
+    dml_match = _DML_RE.search(strip_string_literals(sql))
     if dml_match:
         return ValidationResult(
             is_valid=False,

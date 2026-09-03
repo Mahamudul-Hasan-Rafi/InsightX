@@ -176,7 +176,18 @@ async def generate_report(
         user_id=user_id,
         title=payload.title.strip(),
         conversation_id=conv_uuid,
-        datasource_id=conversation.datasource_id,
+        # `chat_conversations.datasource_id` has NO foreign key, so a
+        # conversation outlives the datasource it was created against. Since
+        # 0010 added a real FK here, passing that dangling id through would
+        # raise ForeignKeyViolationError at the flush below — AFTER the PDF
+        # has already been uploaded, leaving an orphaned MinIO object that
+        # nothing ever reclaims. `ds_name is None` is precisely the "no such
+        # datasource in this tenant" signal (_require_datasource_access only
+        # returns rather than raises for an unrestricted/admin caller), so
+        # store NULL instead: that is exactly the state ON DELETE SET NULL
+        # would have produced, and it keeps saving a report from an orphaned
+        # conversation working the way it did before the FK existed.
+        datasource_id=conversation.datasource_id if ds_name is not None else None,
         pdf_object_key=key,
         pdf_filename=filename,
         pdf_size_bytes=len(pdf_bytes),
@@ -341,7 +352,7 @@ async def list_insights(
         {
             "id":               str(insight.id),
             "title":            insight.title,
-            "datasource_id":    str(insight.datasource_id),
+            "datasource_id":    str(insight.datasource_id) if insight.datasource_id else None,
             "datasource_name":  ds_name,
             "conversation_id":  str(insight.conversation_id) if insight.conversation_id else None,
             "current_version":  insight.current_version,
@@ -368,7 +379,7 @@ async def _to_detail_dict(insight: Insight, ds_name: Optional[str]) -> dict:
     return {
         "id":                str(insight.id),
         "title":             insight.title,
-        "datasource_id":     str(insight.datasource_id),
+        "datasource_id":     str(insight.datasource_id) if insight.datasource_id else None,
         "datasource_name":   ds_name,
         "conversation_id":   str(insight.conversation_id) if insight.conversation_id else None,
         "current_version":   insight.current_version,
@@ -383,6 +394,7 @@ async def _to_detail_dict(insight: Insight, ds_name: Optional[str]) -> dict:
 async def get_download_url(
     insight_id:           str,
     tenant_id:            str,
+    user_id:              str,
     db:                   AsyncSession,
     allowed_datasources:  Optional[set[str]] = None,
 ) -> str:
@@ -390,7 +402,18 @@ async def get_download_url(
     stmt = (
         select(Insight, Datasource.name)
         .join(Datasource, Datasource.id == Insight.datasource_id, isouter=True)
-        .where(Insight.id == ins_uuid, Insight.tenant_id == tenant_id)
+        # tenant AND user. This filtered on tenant alone, while every sibling
+        # goes through _get_owned_insight, which filters both — so a peer in
+        # the same tenant who knew an insight's UUID could mint a working
+        # pre-signed MinIO URL for someone else's report PDF. Same cross-user
+        # shape that was closed in the chat module; an insight is a personal
+        # resource, and this module's own docstring already claims every
+        # operation filters by both.
+        .where(
+            Insight.id        == ins_uuid,
+            Insight.tenant_id == tenant_id,
+            Insight.user_id   == user_id,
+        )
     )
     result = (await db.execute(stmt)).first()
     if result is None:

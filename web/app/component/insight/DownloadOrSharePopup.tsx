@@ -39,10 +39,17 @@ export default function DownloadOrSharePopup({
     function handleKey(e: KeyboardEvent) {
       if (e.key === 'Escape') onClose();
     }
-    document.addEventListener('mousedown', handleClick);
+    // 'click', not 'mousedown'. mousedown fires BEFORE the trigger
+    // button's own click, so opening the popover and then clicking the
+    // same button ran: mousedown -> onClose() (state false), then click
+    // -> toggle reads false -> true. The popover reopened instantly and
+    // the button could never dismiss it. On 'click' the trigger's
+    // stopPropagation keeps this handler from firing at all for its own
+    // button, while every other outside click still closes normally.
+    document.addEventListener('click', handleClick);
     document.addEventListener('keydown', handleKey);
     return () => {
-      document.removeEventListener('mousedown', handleClick);
+      document.removeEventListener('click', handleClick);
       document.removeEventListener('keydown', handleKey);
     };
   }, [onClose]);

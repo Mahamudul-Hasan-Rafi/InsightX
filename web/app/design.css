@@ -360,6 +360,23 @@
 .history-delete:hover { background: var(--danger-soft); color: var(--danger); }
 .history-rename:hover { background: var(--surface-3); color: var(--text); }
 
+/* "Show more" — deliberately plain text, not a button. It is a low-emphasis
+   affordance that repeats after every page, so button chrome (a border, a
+   fill, a pill) would compete with the list it sits under and, stacked in
+   two sections, read as the busiest thing in the sidebar. Gray, per the
+   theme rule that blue is reserved for state that persists — this is a
+   one-shot action, not a selection. Left-aligned to the list's text column
+   so it reads as a continuation of the rows above it rather than a footer. */
+.sb-show-more {
+  display: block; width: 100%; text-align: left;
+  border: none; background: none; cursor: pointer;
+  padding: 7px 10px; margin-top: 2px; border-radius: var(--r-sm);
+  color: var(--text-faint); font-size: 12px; font-weight: 600;
+  font-family: inherit; line-height: 1.35;
+  transition: background .12s, color .12s;
+}
+.sb-show-more:hover { background: var(--surface-2); color: var(--text); }
+
 /* Replaces the row's Link while renaming — sized to sit exactly where the
    title was, so the row doesn't shift when edit mode opens. */
 .history-rename-input {

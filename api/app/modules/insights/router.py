@@ -250,7 +250,7 @@ async def get_download_url(
 ) -> InsightDownloadResponse:
     try:
         url = await service.get_download_url(
-            insight_id, current_user["tenant_id"], db,
+            insight_id, current_user["tenant_id"], current_user["id"], db,
             allowed_datasources=get_allowed_datasources(current_user),
         )
     except PermissionError as exc:

@@ -154,7 +154,14 @@ async def _handle_schema_exploration(
     
     for tbl in tables:
         table_name = tbl['table_name']
-        desc = tbl.get("description", "").strip()
+        # `or ""`, not a .get() default: `description` is nullable and the row
+        # normally EXISTS with a NULL value, so the default never fires and
+        # .strip() hits None. The deviation detector creates exactly this shape
+        # — stub TableAnnotation rows with description=None — for every table a
+        # reconcile finds, so any schema that has been reconciled would crash
+        # this node and, via the handler in chat/service.py, roll back the
+        # transaction holding the user's own question.
+        desc = (tbl.get("description") or "").strip()
         
         # Add the table name with bullet point
         lines.append(f"**• {table_name}**")

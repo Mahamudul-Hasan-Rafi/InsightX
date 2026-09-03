@@ -229,7 +229,7 @@ async def login() -> RedirectResponse:
     if not settings.keycloak_url:
         response = RedirectResponse(settings.frontend_url, status_code=302)
         response.set_cookie(_ACCESS_COOKIE, "dev-bypass", max_age=86400, **_auth_cookie_kwargs())
-        print("⚠️  Dev mode: skipping Keycloak login, setting dev-bypass cookie")
+        logger.info("Dev mode: skipping Keycloak login, setting dev-bypass cookie")
         return response
 
     state = secrets.token_urlsafe(32)
@@ -266,7 +266,10 @@ async def login() -> RedirectResponse:
         samesite=settings.cookie_samesite, path="/api/auth",
     )
 
-    print(f"Redirecting to Keycloak login page: {auth_url}")
+    # The full auth_url carries state and code_challenge; log only the
+    # destination so login flows stay traceable without putting live OAuth
+    # parameters into the log store.
+    logger.info("Redirecting to Keycloak login page")
     return response
 
 
@@ -319,7 +322,10 @@ async def callback(
             detail="PKCE verifier missing — please try logging in again",
         )
 
-    print(f"Exchanging code for tokens with Keycloak (code={code}, state={state})")
+    # NEVER log `code`. It is a single-use OAuth credential, and this line
+    # previously wrote it to stdout on every successful login — which this
+    # deployment ships to Loki, putting live credentials in a searchable store.
+    logger.info("Exchanging authorization code for tokens with Keycloak")
 
     data = {
         "grant_type":    "authorization_code",
@@ -341,7 +347,10 @@ async def callback(
         await _log_login_failed(request, reason="token_exchange_failed")
         raise HTTPException(
             status_code=502,
-            detail=f"Keycloak token exchange failed: {resp.text}",
+            # Keycloak's raw body is logged for operators but NOT reflected to
+            # the browser — it can carry client/realm internals the caller has
+            # no business seeing.
+            detail="Authentication failed while exchanging the login code. Please try again.",
         )
 
     tokens   = resp.json()
@@ -390,8 +399,25 @@ async def get_me(request: Request) -> JSONResponse:
     if not id_token or not access_token:
         raise HTTPException(status_code=401, detail="Not authenticated")
 
-    id_payload     = _decode_jwt_payload(id_token)
-    access_payload = _decode_jwt_payload(access_token)
+    # VERIFY the access token before trusting anything in it. This endpoint used
+    # to base64-decode both cookies with no signature, expiry or issuer check,
+    # which meant (a) an expired session still reported itself as live, so the
+    # frontend never refreshed or re-logged-in while every real API call 401'd,
+    # and (b) `roles` below — which gates admin-only UI — came from a payload
+    # anyone could hand-craft. _verify_token is the same JWKS-backed check
+    # get_current_user applies to every other authenticated request.
+    #
+    # Imported locally, matching how _log_login_success already imports from
+    # app.core.security, to keep this module free of an import-time dependency
+    # on the JWKS machinery.
+    from app.core.security import _verify_token
+
+    access_payload = await _verify_token(access_token)
+    # The id_token carries only cosmetic display claims (name/email/given_name)
+    # and is decoded, not verified — but only AFTER the access token above has
+    # proven the session is genuine and live, so a forged id_token cannot be
+    # presented on its own.
+    id_payload = _decode_jwt_payload(id_token)
 
     # Collect roles from both realm_access (realm-level) and resource_access (client-level).
     # Keycloak places roles differently depending on admin configuration; reading both
@@ -420,11 +446,18 @@ async def get_me(request: Request) -> JSONResponse:
     })
 
 
-@router.post("/refresh", summary="Rotate access_token using refresh_token cookie")
+@router.post(
+    "/refresh",
+    summary="Rotate access_token using refresh_token cookie",
+    # The handler returns either a plain dict (success) or a JSONResponse that
+    # carries the cookie-clearing headers (failure). FastAPI cannot build a
+    # response model from that union, and there is nothing to validate here.
+    response_model=None,
+)
 async def refresh_token(
     response: Response,
     token:    str | None = Cookie(default=None, alias="refresh_token"),
-) -> dict:
+) -> dict | JSONResponse:
     """
     Exchanges the refresh_token cookie for a fresh set of tokens and
     rotates all three auth cookies in-place.
@@ -450,8 +483,20 @@ async def refresh_token(
         )
 
     if resp.status_code != 200:
-        _clear_token_cookies(response)
-        raise HTTPException(status_code=401, detail="Refresh token expired or revoked")
+        # RETURN the response rather than raising. FastAPI only merges the
+        # injected `response` object's headers into the reply on the RETURN
+        # path; raising HTTPException discards it and builds a fresh
+        # JSONResponse, so the three Set-Cookie deletions written by
+        # _clear_token_cookies never reached the browser. The dead cookies
+        # then survived, and the client replayed the revoked refresh token on
+        # every subsequent retry. Status code and body shape are unchanged
+        # ({"detail": ...}, 401), so callers behave exactly as before.
+        failure = JSONResponse(
+            status_code=401,
+            content={"detail": "Refresh token expired or revoked"},
+        )
+        _clear_token_cookies(failure)
+        return failure
 
     _set_token_cookies(response, resp.json())
     return {"ok": True}

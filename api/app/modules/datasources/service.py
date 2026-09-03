@@ -1015,7 +1015,11 @@ async def preview_connection_update(
     # --- 2. Introspect the candidate under the SYNTHETIC pool key, and always
     #        drop that pool afterwards so a preview leaves nothing behind. ----
     try:
-        live = await discover_schema(config)
+        # Scoped to the candidate schema — see discover_schema()'s docstring.
+        # This preview only ever reads the one `new_schema` namespace out of
+        # the result, so there is no reason to pay for every other schema on
+        # the instance (and, on Oracle, real reason not to — see the ABC).
+        live = await discover_schema(config, new_schema)
         namespace = next(
             (ns for ns in live.get("namespaces", []) if ns.get("name") == new_schema),
             None,

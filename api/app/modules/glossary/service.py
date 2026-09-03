@@ -130,9 +130,16 @@ async def update_term(term_id: str, payload, tenant_id: str, db: AsyncSession) -
     try:
         await db.flush()
     except IntegrityError as exc:
+        # Capture the keyword BEFORE rollback(). Rolling back expires every
+        # persistent object, so reading `term.keyword` afterwards triggered a
+        # lazy refresh from sync context inside an AsyncSession and raised
+        # MissingGreenlet — the exact trap this file documents a few lines
+        # below. The user got an opaque 500 instead of the intended 409, and
+        # the router's duplicate-keyword branch was unreachable.
+        attempted_keyword = payload.keyword.strip() if payload.keyword else "this keyword"
         await db.rollback()
         raise ValueError(
-            f"A glossary term for '{term.keyword}' already exists for this datasource."
+            f"A glossary term for '{attempted_keyword}' already exists for this datasource."
         ) from exc
     # updated_at is onupdate=func.now() (server-computed) — after an UPDATE,
     # SQLAlchemy expires it rather than refreshing it in place, and reading

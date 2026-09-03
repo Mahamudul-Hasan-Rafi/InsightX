@@ -32,7 +32,9 @@ export interface InsightRenamePayload {
 export interface InsightSummary {
   id: string;
   title: string;
-  datasource_id: string;
+  // A report outlives its source datasource being deleted (backend FK is
+  // ON DELETE SET NULL) — never assume this is present.
+  datasource_id: string | null;
   datasource_name: string | null;
   conversation_id: string | null;
   current_version: number;
@@ -49,7 +51,9 @@ export interface InsightListResult {
 export interface InsightDetail {
   id: string;
   title: string;
-  datasource_id: string;
+  // A report outlives its source datasource being deleted (backend FK is
+  // ON DELETE SET NULL) — never assume this is present.
+  datasource_id: string | null;
   datasource_name: string | null;
   conversation_id: string | null;
   current_version: number;

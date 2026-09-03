@@ -291,6 +291,10 @@ async def get_embeddings(*, tenant_id: str, db: AsyncSession) -> Embeddings:
     real = OllamaEmbeddings(
         model=cfg.ollama_embed_model,
         base_url=cfg.ollama_base_url,
+        # See the matching comment in _build_ollama_chat(): without this the
+        # underlying httpx client has no timeout at all, so a busy Ollama host
+        # hangs table selection (which embeds every question) forever.
+        client_kwargs={"timeout": settings.ollama_timeout_seconds},
     )
     return EmbeddingUsageTap(real, tenant_id=tenant_id, model_name=cfg.ollama_embed_model)
 
@@ -320,6 +324,14 @@ def _build_ollama_chat(
         "model":       model_name,
         "base_url":    cfg.ollama_base_url,
         "temperature": temperature,
+        # The `ollama` package builds its httpx client with timeout=None — i.e.
+        # NO timeout, ever — so a busy or wedged Ollama host hangs the call
+        # indefinitely with no client-side escape. That surfaced as a pipeline
+        # that stalled silently after intent_classifier with no further log
+        # line, until the frontend's own 3-minute giveup fired on a backend
+        # task that was still running. settings.ollama_timeout_seconds already
+        # existed for exactly this but was never wired to any client.
+        "client_kwargs": {"timeout": settings.ollama_timeout_seconds},
     }
     if num_predict is not None:
         kwargs["num_predict"] = num_predict

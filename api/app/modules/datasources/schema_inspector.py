@@ -43,6 +43,7 @@
 # to avoid loading large schemas into memory unnecessarily.
 
 import asyncio
+import logging
 import struct
 import sys
 from abc import ABC, abstractmethod
@@ -55,7 +56,17 @@ from app.modules.datasources.drivers.mssql_driver import _get_odbc_driver
 from app.modules.datasources.drivers.oracle_driver import _build_connect_string
 from app.modules.datasources.drivers.postgres_driver import _build_ssl_context
 
+logger = logging.getLogger(__name__)
+
 _SCHEMA_TIMEOUT = 30
+
+# Per-table ceiling for the Oracle live row-count query below — separate from,
+# and much smaller than, _SCHEMA_TIMEOUT (which bounds the WHOLE browse/search
+# call). Without this, one huge or unindexed table could burn the entire
+# outer timeout counting itself, starving every other table on the same page
+# of its count. On a per-table timeout, that one table just keeps its stale
+# ALL_TABLES.NUM_ROWS estimate instead of failing the whole request.
+_ORACLE_LIVE_COUNT_TIMEOUT = 8
 
 # ---------------------------------------------------------------------------
 # Engine Driver Contract
@@ -98,8 +109,25 @@ class EngineDriver(ABC):
         self._pool_cm = None   # set by _connect_pooled(), consumed by _release()
 
     @abstractmethod
-    async def inspect(self) -> dict:
-        """Return all visible schemas with table/view groups."""
+    async def inspect(self, schema_name: str | None = None) -> dict:
+        """
+        Return visible schemas with table/view groups.
+
+        `schema_name=None` (the default): every schema the DB user can see —
+        needed by the Schema Discovery tab, which lets a user PICK a schema
+        and so must enumerate all of them.
+
+        `schema_name=<name>`: scoped to just that one schema, mirroring the
+        WHERE-filter `browse()`/`search()` already use. Callers that only ever
+        consume ONE namespace from the result (deviation detection, connection
+        preview) should pass this — on Oracle in particular, the unscoped form
+        enumerates ALL_OBJECTS across every schema on the instance with a
+        correlated column-count subquery per row, which measurably times out
+        against a real multi-schema instance (confirmed: >30s against a
+        118-table single schema when several dozen other schemas exist on the
+        same instance). Still returns the same `{namespaces: [...], summary:
+        {...}}` shape either way — just with one namespace instead of many.
+        """
 
     @abstractmethod
     async def browse(self, schema_name: str, offset: int, limit: int) -> dict:
@@ -210,24 +238,43 @@ class PostgresDriver(EngineDriver):
     # Column counts are computed using information_schema.columns.
     # Only permission-visible objects are returned.
     # PostgreSQL automatically hides objects the current user cannot access.
-    async def inspect(self) -> dict:
+    async def inspect(self, schema_name: str | None = None) -> dict:
         conn = await self._connect()
         try:
-            rows = await conn.fetch("""
-                SELECT
-                    t.table_schema,
-                    t.table_name,
-                    t.table_type,
-                    COUNT(c.column_name)::int AS column_count
-                FROM information_schema.tables t
-                LEFT JOIN information_schema.columns c
-                       ON c.table_schema = t.table_schema
-                      AND c.table_name   = t.table_name
-                WHERE t.table_schema NOT IN ('information_schema', 'pg_catalog', 'pg_toast')
-                  AND t.table_schema NOT LIKE 'pg_%'
-                GROUP BY t.table_schema, t.table_name, t.table_type
-                ORDER BY t.table_schema, t.table_name
-            """)
+            # Same system-schema exclusion either way; scoping to one schema
+            # (when given) is an ADDITIONAL filter, not a replacement — see
+            # the ABC docstring for why an unscoped call must stay supported.
+            if schema_name is not None:
+                rows = await conn.fetch("""
+                    SELECT
+                        t.table_schema,
+                        t.table_name,
+                        t.table_type,
+                        COUNT(c.column_name)::int AS column_count
+                    FROM information_schema.tables t
+                    LEFT JOIN information_schema.columns c
+                           ON c.table_schema = t.table_schema
+                          AND c.table_name   = t.table_name
+                    WHERE t.table_schema = $1
+                    GROUP BY t.table_schema, t.table_name, t.table_type
+                    ORDER BY t.table_schema, t.table_name
+                """, schema_name)
+            else:
+                rows = await conn.fetch("""
+                    SELECT
+                        t.table_schema,
+                        t.table_name,
+                        t.table_type,
+                        COUNT(c.column_name)::int AS column_count
+                    FROM information_schema.tables t
+                    LEFT JOIN information_schema.columns c
+                           ON c.table_schema = t.table_schema
+                          AND c.table_name   = t.table_name
+                    WHERE t.table_schema NOT IN ('information_schema', 'pg_catalog', 'pg_toast')
+                      AND t.table_schema NOT LIKE 'pg_%'
+                    GROUP BY t.table_schema, t.table_name, t.table_type
+                    ORDER BY t.table_schema, t.table_name
+                """)
             return _build_result(
                 rows,
                 schema_col="table_schema",
@@ -475,25 +522,48 @@ class OracleDriver(EngineDriver):
     async def _connect(self):
         return await self._connect_pooled()
 
-    async def inspect(self) -> dict:
+    async def inspect(self, schema_name: str | None = None) -> dict:
         conn = await self._connect()
         try:
             cursor = conn.cursor()
             try:
-                await cursor.execute("""
-                    SELECT
-                        ao.owner AS schema_name,
-                        ao.object_name,
-                        ao.object_type,
-                        NVL(
-                            (SELECT COUNT(*) FROM all_tab_columns atc
-                             WHERE atc.owner = ao.owner AND atc.table_name = ao.object_name),
-                            0
-                        ) AS column_count
-                    FROM all_objects ao
-                    WHERE ao.object_type IN ('TABLE', 'VIEW')
-                    ORDER BY ao.owner, ao.object_name
-                """)
+                # See the ABC docstring. Unscoped, this enumerates
+                # ALL_OBJECTS across EVERY schema the DB user can see, each
+                # row paying for a correlated ALL_TAB_COLUMNS COUNT(*) — on an
+                # instance backing many schemas (an ERP/HR-suite install is
+                # the common case), that is what timed out past 30s and left
+                # deviation-detection unusable for a single-schema caller.
+                if schema_name is not None:
+                    await cursor.execute("""
+                        SELECT
+                            ao.owner AS schema_name,
+                            ao.object_name,
+                            ao.object_type,
+                            NVL(
+                                (SELECT COUNT(*) FROM all_tab_columns atc
+                                 WHERE atc.owner = ao.owner AND atc.table_name = ao.object_name),
+                                0
+                            ) AS column_count
+                        FROM all_objects ao
+                        WHERE ao.owner = UPPER(:schema_name)
+                          AND ao.object_type IN ('TABLE', 'VIEW')
+                        ORDER BY ao.owner, ao.object_name
+                    """, schema_name=schema_name)
+                else:
+                    await cursor.execute("""
+                        SELECT
+                            ao.owner AS schema_name,
+                            ao.object_name,
+                            ao.object_type,
+                            NVL(
+                                (SELECT COUNT(*) FROM all_tab_columns atc
+                                 WHERE atc.owner = ao.owner AND atc.table_name = ao.object_name),
+                                0
+                            ) AS column_count
+                        FROM all_objects ao
+                        WHERE ao.object_type IN ('TABLE', 'VIEW')
+                        ORDER BY ao.owner, ao.object_name
+                    """)
                 rows = await cursor.fetchall()
                 col_names = [d[0].lower() for d in cursor.description]
                 rows_as_dicts = [dict(zip(col_names, row)) for row in rows]
@@ -552,6 +622,12 @@ class OracleDriver(EngineDriver):
                 cursor.close()
 
             objects = [_oracle_object(row) for row in rows]
+            # See _live_oracle_row_counts' docstring: ALL_TABLES.NUM_ROWS can
+            # be arbitrarily stale, so this replaces it per table with a live
+            # count. Bounded to this one already-paginated page (<= `limit`,
+            # itself capped at 200 by the router), so this adds at most that
+            # many extra round trips, each independently timeout-guarded.
+            await _live_oracle_row_counts(conn, schema_name, objects)
             return _build_browse_result(
                 objects,
                 int(total_row[0] or 0),
@@ -594,6 +670,8 @@ class OracleDriver(EngineDriver):
                 cursor.close()
 
             objects = [_oracle_object(row) for row in rows]
+            # Same fix as browse() — see _live_oracle_row_counts' docstring.
+            await _live_oracle_row_counts(conn, schema_name, objects)
             return {"objects": objects, "total": len(objects)}
         finally:
             await self._release()
@@ -759,8 +837,8 @@ class OracleDriver(EngineDriver):
 #
 # sys.partitions provides approximate row counts.
 class MSSQLDriver(EngineDriver):
-    async def inspect(self) -> dict:
-        return await asyncio.to_thread(self._sync_inspect)
+    async def inspect(self, schema_name: str | None = None) -> dict:
+        return await asyncio.to_thread(self._sync_inspect, schema_name)
 
     async def browse(self, schema_name: str, offset: int, limit: int) -> dict:
         return await asyncio.to_thread(self._sync_browse, schema_name, offset, limit)
@@ -825,24 +903,42 @@ class MSSQLDriver(EngineDriver):
 
         return ";".join(parts)
 
-    def _sync_inspect(self) -> dict:
+    def _sync_inspect(self, schema_name: str | None = None) -> dict:
         conn = self._connect()
         try:
             cursor = conn.cursor()
             try:
-                cursor.execute("""
-                    SELECT
-                        t.TABLE_SCHEMA,
-                        t.TABLE_NAME,
-                        t.TABLE_TYPE,
-                        COUNT(c.COLUMN_NAME) AS column_count
-                    FROM INFORMATION_SCHEMA.TABLES t
-                    LEFT JOIN INFORMATION_SCHEMA.COLUMNS c
-                           ON c.TABLE_SCHEMA = t.TABLE_SCHEMA
-                          AND c.TABLE_NAME   = t.TABLE_NAME
-                    GROUP BY t.TABLE_SCHEMA, t.TABLE_NAME, t.TABLE_TYPE
-                    ORDER BY t.TABLE_SCHEMA, t.TABLE_NAME
-                """)
+                # See the ABC docstring — same scoped/unscoped split as
+                # Postgres and Oracle above.
+                if schema_name is not None:
+                    cursor.execute("""
+                        SELECT
+                            t.TABLE_SCHEMA,
+                            t.TABLE_NAME,
+                            t.TABLE_TYPE,
+                            COUNT(c.COLUMN_NAME) AS column_count
+                        FROM INFORMATION_SCHEMA.TABLES t
+                        LEFT JOIN INFORMATION_SCHEMA.COLUMNS c
+                               ON c.TABLE_SCHEMA = t.TABLE_SCHEMA
+                              AND c.TABLE_NAME   = t.TABLE_NAME
+                        WHERE t.TABLE_SCHEMA = ?
+                        GROUP BY t.TABLE_SCHEMA, t.TABLE_NAME, t.TABLE_TYPE
+                        ORDER BY t.TABLE_SCHEMA, t.TABLE_NAME
+                    """, schema_name)
+                else:
+                    cursor.execute("""
+                        SELECT
+                            t.TABLE_SCHEMA,
+                            t.TABLE_NAME,
+                            t.TABLE_TYPE,
+                            COUNT(c.COLUMN_NAME) AS column_count
+                        FROM INFORMATION_SCHEMA.TABLES t
+                        LEFT JOIN INFORMATION_SCHEMA.COLUMNS c
+                               ON c.TABLE_SCHEMA = t.TABLE_SCHEMA
+                              AND c.TABLE_NAME   = t.TABLE_NAME
+                        GROUP BY t.TABLE_SCHEMA, t.TABLE_NAME, t.TABLE_TYPE
+                        ORDER BY t.TABLE_SCHEMA, t.TABLE_NAME
+                    """)
                 rows = [
                     {
                         "table_schema": row[0],
@@ -1111,9 +1207,16 @@ _DRIVERS: dict[str, type[EngineDriver]] = {
 # Timeout protection prevents metadata queries from hanging
 # indefinitely against large or unhealthy databases.
 
-async def discover_schema(config: dict) -> dict:
+async def discover_schema(config: dict, schema_name: str | None = None) -> dict:
+    """
+    `schema_name`: pass this when the caller only ever consumes ONE namespace
+    from the result (deviation detection, connection preview) — see
+    `EngineDriver.inspect()`'s docstring for why the unscoped default can time
+    out on an Oracle instance backing multiple schemas. Leave it `None` for
+    the Schema Discovery tab, which must enumerate every visible schema.
+    """
     driver = _get_driver(config)
-    return await asyncio.wait_for(driver.inspect(), timeout=_SCHEMA_TIMEOUT)
+    return await asyncio.wait_for(driver.inspect(schema_name), timeout=_SCHEMA_TIMEOUT)
 
 # Paginated schema browser.
 #
@@ -1315,6 +1418,89 @@ def _oracle_object(row: Any) -> dict:
         "column_count": int(row[2] or 0),
         "row_count": int(row[3] or 0),
     }
+
+
+def _quote_oracle_ident(name: str) -> str:
+    """
+    Double-quote an Oracle identifier, escaping an embedded quote by doubling
+    it (standard SQL identifier escaping) rather than rejecting the name.
+
+    `owner`/`object_name` here always come from ALL_OBJECTS — Oracle's own
+    catalog view, not raw user input — so this is about correctness for the
+    rare legitimate quoted-identifier name (e.g. one containing a space),
+    not injection defense.
+    """
+    return '"' + name.replace('"', '""') + '"'
+
+
+# If ALL_TABLES.NUM_ROWS already claims a table is at or below this, a live
+# COUNT(*) is cheap regardless of whether the estimate is right — either it's
+# accurate (fast, nothing scanned twice) or it's stale-and-actually-huge, in
+# which case the per-table timeout below catches it. This is the pre-filter
+# that keeps _live_oracle_row_counts from becoming O(page size) full table
+# scans: verified live against a real 118-table schema, unconditionally
+# live-counting every TABLE on a 100-row page (the size the frontend actually
+# requests) blew the outer 30s call budget because a handful of genuinely
+# large tables (300k+ rows) were among them. Skipping those and trusting their
+# stale estimate is also the right trade for THIS bug specifically — "1,708
+# vs 37" is confusing because it changes which order of magnitude the user
+# thinks they're looking at; "312,400 vs 308,911" on a large table does not.
+_ORACLE_LIVE_COUNT_MAX_ESTIMATE = 10_000
+
+
+async def _live_oracle_row_counts(conn, schema_name: str, objects: list[dict]) -> None:
+    """
+    Overwrite each SMALL-per-its-own-estimate TABLE object's `row_count` with
+    a live SELECT COUNT(*), in place.
+
+    ALL_TABLES.NUM_ROWS is populated ONLY by DBMS_STATS (a manual or scheduled
+    gather-stats job) — unlike PostgreSQL's `n_live_tup` or MSSQL's
+    `sys.partitions.rows`, which the engine itself keeps current as part of
+    ordinary DML bookkeeping, Oracle has no equivalent automatic update. If
+    the stats job hasn't run since a bulk delete (or ran once years ago and
+    never again), NUM_ROWS can be off by any factor and stays wrong
+    indefinitely — this surfaced as a table showing 1,708 rows in the browser
+    when it actually held 37, confirmed live in Oracle itself. Views are left
+    at their existing value (0 — ALL_TABLES has no row for a view at all, so
+    the query this replaces already always returned 0 for them); counting an
+    arbitrary view's full result set here could be expensive with no complaint
+    ever raised against it, so that's intentionally out of scope for this fix.
+
+    Gated by _ORACLE_LIVE_COUNT_MAX_ESTIMATE — see its comment for why this
+    is bounded rather than unconditional.
+
+    Best-effort per table: a failure (privilege, lock, or the per-table
+    timeout below) logs a warning and leaves that ONE table on its existing
+    NUM_ROWS estimate rather than failing the whole browse/search call.
+    Sequential on the same connection — safe (one Oracle async connection is
+    not usable for concurrent statements) and, with the size pre-filter above,
+    each attempted count is cheap; the per-table timeout remains as a backstop
+    for the case where a stale LOW estimate is hiding an actually-huge table.
+    """
+    quoted_schema = _quote_oracle_ident(schema_name.upper())
+    for obj in objects:
+        if obj["type"] != "TABLE":
+            continue
+        if obj["row_count"] > _ORACLE_LIVE_COUNT_MAX_ESTIMATE:
+            continue
+        count_cursor = conn.cursor()
+        try:
+            await asyncio.wait_for(
+                count_cursor.execute(
+                    f"SELECT COUNT(*) FROM {quoted_schema}.{_quote_oracle_ident(obj['name'])}"
+                ),
+                timeout=_ORACLE_LIVE_COUNT_TIMEOUT,
+            )
+            row = await count_cursor.fetchone()
+            obj["row_count"] = int(row[0] or 0)
+        except Exception as exc:
+            logger.warning(
+                "Live row count failed for %s.%s — keeping stale "
+                "ALL_TABLES.NUM_ROWS estimate (%d): %s",
+                schema_name, obj["name"], obj["row_count"], exc,
+            )
+        finally:
+            count_cursor.close()
 
 
 def _mssql_object(row: Any) -> dict:

@@ -26,8 +26,8 @@ from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.guards import require_role
-from app.db.session import get_db
+from app.core.guards import get_allowed_datasources, require_role
+from app.db.session import AsyncSessionLocal, get_db
 from app.modules.knowledge_graph import service
 from app.modules.knowledge_graph.neo4j_client import verify_connectivity
 from app.modules.knowledge_graph.schemas import (
@@ -42,6 +42,39 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 DB = Annotated[AsyncSession, Depends(get_db)]
+
+
+
+async def _require_datasource_access(current_user: dict, datasource_id: str) -> None:
+    """
+    Raise 403 unless the caller holds ``feat:{datasource_name}:read`` for this
+    datasource (or is unrestricted / insightx-admin).
+
+    Every route in this router previously gated ONLY on the coarse
+    ``api:datasource:read`` role and then passed the URL's ``datasource_id``
+    straight through to Neo4j. Two consequences, both real: a holder of that
+    role could read another datasource's review queue (table names, column
+    names and annotation text), and could `reject` — destroying that queue — or
+    `approve`, which writes a row into ``table_relationships`` stamped with the
+    CALLER's tenant_id and then feeds the live NL-to-SQL join graph.
+
+    Neo4j is tenant-blind by construction here (``:Column`` nodes are keyed on
+    datasource_id/schema/table/column with no tenant property), so this check at
+    the HTTP boundary is what scopes the module.
+
+    Opens its own short-lived session: two of the four routes have no ``db``
+    parameter, and adding one would change their signatures. Mirrors
+    ``annotations/router.py::_require_table_access``, which does the same.
+    """
+    async with AsyncSessionLocal() as _db:
+        from app.modules.datasources.service import get_datasource_name
+        ds_name = await get_datasource_name(datasource_id, current_user["tenant_id"], _db)
+    allowed = get_allowed_datasources(current_user)
+    if allowed is not None and (not ds_name or ds_name not in allowed):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You don't have permission to access this datasource.",
+        )
 
 
 @router.get(
@@ -74,6 +107,9 @@ async def discover(
     db:            DB,
     current_user:  dict = Depends(require_role("api:datasource:read")),
 ) -> DiscoveryResponse:
+    # Outside the try below: these handlers map a bare Exception to 500,
+    # which would disguise a deliberate 403 as a server error.
+    await _require_datasource_access(current_user, datasource_id)
     try:
         result = await service.run_discovery(
             datasource_id=datasource_id,
@@ -105,6 +141,9 @@ async def list_candidates(
     offset:        int = Query(0, ge=0),
     current_user:  dict = Depends(require_role("api:datasource:read")),
 ) -> CandidateListResponse:
+    # Outside the try below: these handlers map a bare Exception to 500,
+    # which would disguise a deliberate 403 as a server error.
+    await _require_datasource_access(current_user, datasource_id)
     try:
         items, total = await service.list_review_queue(datasource_id, schema_name, limit, offset)
     except Exception as exc:
@@ -130,6 +169,9 @@ async def approve(
     db:               DB,
     current_user:     dict = Depends(require_role("api:datasource:read")),
 ) -> ReviewDecisionResponse:
+    # Outside the try below: these handlers map a bare Exception to 500,
+    # which would disguise a deliberate 403 as a server error.
+    await _require_datasource_access(current_user, datasource_id)
     try:
         detail, inserted = await service.approve_candidate(
             candidate_id=candidate_id,
@@ -167,6 +209,9 @@ async def reject(
     schema_name:   str,
     current_user:  dict = Depends(require_role("api:datasource:read")),
 ) -> ReviewDecisionResponse:
+    # Outside the try below: these handlers map a bare Exception to 500,
+    # which would disguise a deliberate 403 as a server error.
+    await _require_datasource_access(current_user, datasource_id)
     try:
         await service.reject_candidate(candidate_id, datasource_id, schema_name)
     except ValueError as exc:

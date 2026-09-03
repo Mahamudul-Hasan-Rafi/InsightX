@@ -40,7 +40,10 @@ class SQLExecutor(ABC):
         self,
         config:   dict[str, Any],
         sql:      str,
-        max_rows: int = 10_000,
+        # None means "use settings.nl_query_max_result_rows". Every concrete
+        # subclass resolves it that way; a literal default here would make the
+        # configured cap unreachable (see the note in postgresql.py).
+        max_rows: int | None = None,
     ) -> ExecutionResult:
         """Execute sql against the target and return an ExecutionResult."""
         ...

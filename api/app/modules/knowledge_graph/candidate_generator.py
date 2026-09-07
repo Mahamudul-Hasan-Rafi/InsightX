@@ -3,16 +3,16 @@ api/app/modules/knowledge_graph/candidate_generator.py
 ───────────────────────────────────────────────────────
 Stage 1 of the pipeline: semantic candidate generation.
 
-For every Column node, find its top-K nearest neighbours by embedding
+For every embedded column, find its top-K nearest neighbours by embedding
 cosine similarity (excluding columns on the same table — a table can't
-usefully "join" to itself) and record a SIMILAR_TO edge with the raw
-similarity score.
+usefully "join" to itself) and record a `kg_relationship_candidates` row
+with the raw similarity score.
 
-IMPORTANT — these edges are candidates only. Nothing downstream treats
-SIMILAR_TO as a confirmed relationship. That distinction is the entire
-point of this pipeline: semantic similarity tells you two columns are
-plausibly about the same thing, never that they actually share values.
-containment_verifier.py is what earns a candidate the right to be
+IMPORTANT — these rows are candidates only. Nothing downstream treats a
+`status='candidate'` row as a confirmed relationship. That distinction is
+the entire point of this pipeline: semantic similarity tells you two
+columns are plausibly about the same thing, never that they actually share
+values. containment_verifier.py is what earns a candidate the right to be
 reviewed by a human at all.
 
 EXCLUSION — WHY WE QUERY table_relationships AT THE START:
@@ -26,8 +26,18 @@ EXCLUSION — WHY WE QUERY table_relationships AT THE START:
   So before the neighbour loop starts, we build a direction-agnostic
   set of every (from_table, from_column, to_table, to_column) pair
   currently in table_relationships for this datasource+schema, and
-  skip the MERGE for any candidate pair that matches — in EITHER
-  direction. Query is issued exactly ONCE per discovery run.
+  skip any candidate pair that matches — in EITHER direction. Query is
+  issued exactly ONCE per discovery run.
+
+ONE DELIBERATE BEHAVIOUR CHANGE vs the Neo4j implementation, worth knowing
+before comparing a run's `candidates_found` against an older number:
+  Neo4j's `db.index.vector.queryNodes` returned the global top-K and only
+  THEN applied the same-table filter — hence the old `TOP_K_NEIGHBOURS + 1`
+  "headroom" hack, and hence a column whose nearest neighbours happened to
+  be mostly its own table's columns could silently contribute far fewer
+  than K candidates. The SQL in graph_store.find_similar_columns applies
+  that filter INSIDE the ranking, so K genuinely means K. Expect
+  equal-or-slightly-MORE candidates than the equivalent Neo4j run.
 """
 
 import logging
@@ -35,18 +45,19 @@ import logging
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.knowledge_graph.neo4j_client import run_query, run_write
+from app.modules.knowledge_graph import graph_store
 
 logger = logging.getLogger(__name__)
 
-# Minimum cosine similarity to even bother recording a candidate edge.
+# Minimum cosine similarity to even bother recording a candidate row.
 # Deliberately permissive here — precision is enforced later by data
 # verification and human review, not at this stage. Setting this too high
 # risks silently excluding a real match with unusual wording; setting it
 # too low just means more (cheap) rows for the verification stage to filter.
 SIMILARITY_THRESHOLD = 0.70
 
-# How many nearest neighbours to consider per column.
+# How many nearest neighbours to consider per column. No `+ 1` headroom any
+# more — see the module docstring.
 TOP_K_NEIGHBOURS = 10
 
 
@@ -71,8 +82,6 @@ async def _load_known_pairs(
     Includes rows regardless of `discovery_method` — an approved
     knowledge-graph row looks exactly like an FK-discovered or
     hand-authored row from the exclusion check's point of view.
-    Includes rows regardless of tenant scoping filter WITHIN the query:
-    the query is already tenant-scoped, so no separate filter needed here.
     """
     result = await db.execute(
         text("""
@@ -100,15 +109,15 @@ async def generate_candidates(
     db:            AsyncSession,
 ) -> int:
     """
-    Populate SIMILAR_TO edges between semantically similar columns from
-    different tables, for all Column nodes belonging to this datasource
+    Populate candidate rows between semantically similar columns from
+    different tables, for every embedded column belonging to this datasource
     and schema.
 
     Any column pair that already has a confirmed relationship in
     table_relationships (either direction) is skipped — see the module
     docstring for why.
 
-    Returns the number of candidate edges created (excluding skips).
+    Returns the number of DISTINCT candidate pairs written.
     """
     known_pairs = await _load_known_pairs(datasource_id, schema_name, tenant_id, db)
     logger.info(
@@ -116,77 +125,69 @@ async def generate_candidates(
         len(known_pairs),
     )
 
-    # Fetch all column nodes for this datasource/schema — we need their
-    # ids and embeddings to drive queryNodes() per-column.
-    columns = await run_query(
-        """
-        MATCH (c:Column {datasource_id: $ds_id, schema_name: $schema})
-        RETURN elementId(c) AS id, c.table_name AS table_name,
-               c.column_name AS column_name, c.embedding AS embedding
-        """,
-        ds_id=datasource_id, schema=schema_name,
+    # One set-based query for the whole schema, replacing the old
+    # one-vector-query-per-column loop.
+    neighbours = await graph_store.find_similar_columns(
+        datasource_id=datasource_id,
+        tenant_id=tenant_id,
+        schema_name=schema_name,
+        top_k=TOP_K_NEIGHBOURS,
+        threshold=SIMILARITY_THRESHOLD,
+        db=db,
     )
 
-    if not columns:
+    if not neighbours:
         logger.warning(
-            "generate_candidates: no Column nodes for ds=%s schema=%s — "
-            "run embed_and_load_columns first.",
-            datasource_id, schema_name,
+            "generate_candidates: no neighbour pairs for ds=%s schema=%s — "
+            "either nothing is embedded (run embed_and_load_columns first) or "
+            "no cross-table pair reached the %.2f similarity threshold.",
+            datasource_id, schema_name, SIMILARITY_THRESHOLD,
         )
         return 0
 
-    created = 0
+    # Collapse to one entry per unordered pair BEFORE writing. The query
+    # returns each pair twice — once from each column's own top-K list — and
+    # the two rows can carry very slightly different scores only through
+    # float rounding, never meaningfully. This is what Neo4j's undirected
+    # `MERGE (a)-[r]-(b)` did implicitly; here it is explicit, keyed on the
+    # canonical order, so the write loop below issues one statement per real
+    # pair instead of two racing upserts.
+    best_by_pair: dict[tuple[str, str, str, str], float] = {}
     skipped_known = 0
-    for col in columns:
-        neighbours = await run_query(
-            """
-            CALL db.index.vector.queryNodes('column_embeddings', $k, $embedding)
-            YIELD node, score
-            WHERE node.datasource_id = $ds_id
-              AND node.schema_name = $schema
-              AND node.table_name <> $source_table
-              AND score >= $threshold
-            RETURN elementId(node) AS id, node.table_name AS table_name,
-                   node.column_name AS column_name, score
-            """,
-            k=TOP_K_NEIGHBOURS + 1,  # +1 headroom since same-table hits get filtered above
-            embedding=col["embedding"],
-            ds_id=datasource_id,
-            schema=schema_name,
-            source_table=col["table_name"],
-            threshold=SIMILARITY_THRESHOLD,
+
+    for n in neighbours:
+        pair_key = frozenset({
+            (n["src_table"], n["src_column"]),
+            (n["nb_table"],  n["nb_column"]),
+        })
+        if pair_key in known_pairs:
+            skipped_known += 1
+            continue
+
+        canonical = graph_store.canonical_pair(
+            n["src_table"], n["src_column"], n["nb_table"], n["nb_column"],
+        )
+        score = float(n["score"])
+        if canonical not in best_by_pair or score > best_by_pair[canonical]:
+            best_by_pair[canonical] = score
+
+    for (a_table, a_column, b_table, b_column), score in best_by_pair.items():
+        await graph_store.upsert_candidate(
+            datasource_id=datasource_id,
+            tenant_id=tenant_id,
+            schema_name=schema_name,
+            a_table=a_table, a_column=a_column,
+            b_table=b_table, b_column=b_column,
+            similarity=score,
+            db=db,
         )
 
-        for n in neighbours:
-            # Exclusion — skip if this pair is already a confirmed
-            # relationship in table_relationships (in either direction —
-            # frozenset comparison is unordered).
-            pair_key = frozenset({
-                (col["table_name"], col["column_name"]),
-                (n["table_name"],   n["column_name"]),
-            })
-            if pair_key in known_pairs:
-                skipped_known += 1
-                continue
-
-            # MERGE on an unordered pair key so (A,B) and (B,A) collapse to
-            # one edge instead of being recorded twice as the outer loop
-            # visits both columns.
-            await run_write(
-                """
-                MATCH (a:Column) WHERE elementId(a) = $id_a
-                MATCH (b:Column) WHERE elementId(b) = $id_b
-                MERGE (a)-[r:SIMILAR_TO]-(b)
-                SET r.score = $score, r.status = coalesce(r.status, 'candidate')
-                """,
-                id_a=col["id"], id_b=n["id"], score=n["score"],
-            )
-            created += 1
+    await db.flush()
 
     logger.info(
-        "generate_candidates: %d SIMILAR_TO edges created/updated for ds=%s schema=%s "
-        "(before dedup — MERGE collapses A-B/B-A pairs) | skipped %d neighbour hit(s) "
-        "already present in table_relationships.",
-        created, datasource_id, schema_name, skipped_known,
+        "generate_candidates: %d distinct candidate pair(s) written for ds=%s "
+        "schema=%s (from %d neighbour hits; skipped %d already present in "
+        "table_relationships).",
+        len(best_by_pair), datasource_id, schema_name, len(neighbours), skipped_known,
     )
-    return created
+    return len(best_by_pair)

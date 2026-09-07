@@ -27,11 +27,18 @@
  *   in TableBrowserView, so a reviewer switching between the two tabs
  *   sees identical navigation. Pagination is now driven by limit/offset
  *   query params (GET /{ds_id}/candidates?...&limit=&offset=), mapped to
- *   Cypher SKIP/LIMIT on the backend — only the current page's JSON
+ *   SQL LIMIT/OFFSET on the backend — only the current page's JSON
  *   crosses the wire, not the whole queue. (v3 fetched every verified
  *   candidate up front and paginated with Array.slice() client-side,
  *   which meant a schema with hundreds of candidates re-transferred the
  *   entire queue on every SWR re-fetch, e.g. after each approve/reject.)
+ *
+ * SEARCH (v5 — also server-side, for the same reason):
+ *   Because only one page is ever in memory, a client-side filter would
+ *   silently miss every match on pages 2..N while the pager kept reporting
+ *   the unfiltered server total. The debounced term goes into the SWR key
+ *   and reaches the backend as `&search=`, which applies it to BOTH the page
+ *   and the count so the pager and the "Showing X-Y of Z" label stay honest.
  */
 
 import { useEffect, useState } from "react";
@@ -91,6 +98,21 @@ const PAGE_SIZE = 10;
 
 /** Neighbours-window size on the numeric-page pager. Matches TableBrowserView. */
 const PAGE_WINDOW = 5;
+
+/**
+ * Debounce before a typed search term reaches the SWR key. Same 300ms the
+ * Tables tab's table search uses (SEARCH_DEBOUNCE_MS in datasource/page.tsx),
+ * so the two searches feel identical.
+ *
+ * No response-sequencing guard is needed here, unlike that one: the term is
+ * part of the SWR KEY, and SWR only ever renders the data belonging to the
+ * current key — a slow response for an earlier, shorter prefix resolves into
+ * ITS OWN cache entry and can never overwrite the current one. The Tables tab
+ * needs `searchSeqRef` precisely because it drives search through
+ * useSWRMutation against a constant key, where nothing distinguishes one
+ * response from another.
+ */
+const SEARCH_DEBOUNCE_MS = 300;
 
 function storageKey(datasourceId: string, schema: string): string {
   return `insightx.kg.lastRun.${datasourceId}.${schema}`;
@@ -185,14 +207,6 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
     loadPersisted(key),
   );
 
-  // If the caller swaps to a different datasource/schema (parent
-  // re-renders this component with new props), reload from that key.
-  useEffect(() => {
-    setPersisted(loadPersisted(key));
-    // Also reset the queue pager — pages don't carry between datasources.
-    setCurrentPage(1);
-  }, [key]);
-
   // Persist every state change. try/catch protects against quota-exceeded
   // or private-browsing localStorage refusal — the stats are convenience,
   // not correctness, so a failed write is silent by design.
@@ -209,6 +223,58 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
 
   // ── Pagination state ────────────────────────────────────────────────
   const [currentPage, setCurrentPage] = useState(1);
+
+  // ── Review-queue search ─────────────────────────────────────────────
+  // Two pieces of state on purpose: `searchInput` is what the field shows
+  // (updates on every keystroke, so typing stays responsive) and
+  // `searchTerm` is the debounced value that actually goes into the SWR
+  // key. Driving the key straight off the input would fire one request per
+  // keystroke against the backend's Cypher queue query.
+  const [searchInput, setSearchInput] = useState("");
+  const [searchTerm, setSearchTerm] = useState("");
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearchTerm(searchInput.trim());
+      // A different filter means a different result set, so the page number
+      // carried over from the previous one is meaningless — page 4 of the
+      // unfiltered queue is very unlikely to exist once a term narrows it to
+      // three rows. Reset here, alongside the term, rather than in a second
+      // effect keyed on searchTerm: they must change together, and splitting
+      // them leaves one render where the new term is paired with the old
+      // offset, which the clamp effect below would then bounce again.
+      setCurrentPage(1);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
+
+  // ── Reset everything view-scoped when the caller swaps datasource/schema ──
+  //
+  // Done DURING RENDER via a previous-value comparison — React's documented
+  // "adjusting state when a prop changes" pattern — rather than in a
+  // `useEffect(..., [key])`. Two reasons, and the second one is a real bug
+  // this replaces:
+  //
+  //   1. An effect paints one frame of the OLD datasource's page number and
+  //      search term against the NEW datasource's data before correcting.
+  //   2. More seriously: the persist effect below also depends on `key`.
+  //      Effects in one commit all run with the state as of THAT render, so
+  //      on a key change it fired with the NEW key and the OLD `persisted`
+  //      value — writing the previous datasource's run stats into the new
+  //      one's localStorage entry. Resetting during render means `persisted`
+  //      is already the new key's value by the time that effect runs.
+  //
+  // A term typed against one schema's tables almost never matches another's,
+  // so carrying the search over would land the reviewer on an empty queue
+  // that reads as "no candidates" rather than "your old filter is still on".
+  const [prevKey, setPrevKey] = useState(key);
+  if (prevKey !== key) {
+    setPrevKey(key);
+    setPersisted(loadPersisted(key));
+    setCurrentPage(1);
+    setSearchInput("");
+    setSearchTerm("");
+  }
 
   // ── Review queue (SWR) ───────────────────────────────────────────────
   // Server-paginated — the backend now takes limit/offset (Cypher
@@ -241,6 +307,7 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
       schema,
       PAGE_SIZE,
       (currentPage - 1) * PAGE_SIZE,
+      searchTerm,
     ),
     get,
     { keepPreviousData: true },
@@ -296,7 +363,7 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
       const result = await runDiscovery({ schema_name: schema });
       // A fresh run means the reviewer's counter starts over — the
       // approve/reject actions from before this run are already
-      // reflected in table_relationships (approves) and the Neo4j
+      // reflected in table_relationships (approves) and the candidate's
       // 'rejected_by_reviewer' status (rejects), so restarting the
       // running-total counter matches the "since this run" mental model.
       setPersisted({ lastResult: result, approvedCount: 0, rejectedCount: 0 });
@@ -363,6 +430,24 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
   //   - Queue is empty AND lastResult exists with promoted > 0:
   //     reviewer cleared the queue.
   function renderEmptyState() {
+    // Checked FIRST, ahead of every run-state branch: with a term active the
+    // queue may be full and simply not contain a match, so any of the messages
+    // below ("No discovery run yet", "All caught up") would be flatly untrue.
+    if (searchTerm) {
+      return (
+        <div className="empty-state">
+          <div className="es-ic">
+            <Icon name="search" size={22} />
+          </div>
+          <h3>No matching candidates</h3>
+          <p>
+            No pending candidate names a table or column containing{" "}
+            <span className="mono">{searchTerm}</span>. Try a different search
+            term, or clear the search to see the whole queue.
+          </p>
+        </div>
+      );
+    }
     if (!lastResult) {
       return (
         <div className="empty-state">
@@ -541,7 +626,17 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
           <h3 style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>
             Review queue
           </h3>
-          {queue && <span className="pill">{queue.count} pending</span>}
+          {/* With a term active `count` is the MATCH count, not the queue
+              size, so the label has to say so — reading "3 pending" while a
+              filter hides 40 others would be actively misleading. Mirrors the
+              tables tab's "N results" vs "N tables" switch. */}
+          {queue && (
+            <span className="pill">
+              {searchTerm
+                ? `${queue.count} matching`
+                : `${queue.count} pending`}
+            </span>
+          )}
           {/* Range label mirrors the tables tab's "Showing 1–10 of 42" hint. */}
           {hasQueue && (
             <span
@@ -551,6 +646,39 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
               Showing {startRange.toLocaleString()}–{endRange.toLocaleString()}{" "}
               of {totalItems.toLocaleString()}
             </span>
+          )}
+        </div>
+      </div>
+
+      {/* ── Review-queue search ─────────────────────────────────────────
+          Same markup and classes as the Tables tab's search bar, so the two
+          peer tabs look and behave the same. Rendered unconditionally rather
+          than only when the queue is non-empty: hiding it on a zero-result
+          search would remove the only control that can clear the term. */}
+      <div className="card card-pad" style={{ marginBottom: 12 }}>
+        <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          <Icon name="search" size={16} style={{ color: "var(--text-faint)" }} />
+          <input
+            className="input"
+            placeholder="Search proposed relationships by table or column"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            style={{ flex: 1, padding: "8px 12px" }}
+          />
+          {searchInput && (
+            <button
+              type="button"
+              title="Clear search"
+              onClick={() => setSearchInput("")}
+              style={{
+                background: "none",
+                border: "none",
+                cursor: "pointer",
+                color: "var(--text-faint)",
+              }}
+            >
+              <Icon name="x" size={16} />
+            </button>
           )}
         </div>
       </div>

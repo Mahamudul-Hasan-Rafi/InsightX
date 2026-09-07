@@ -123,3 +123,37 @@ async def list_catalog(api_key: str, endpoint: Optional[str] = None) -> Optional
 
     data = body.get("data")
     return data if isinstance(data, list) else []
+
+
+async def list_embed_catalog(api_key: str, endpoint: Optional[str] = None) -> Optional[list[dict[str, Any]]]:
+    """
+    Fetch OpenRouter's EMBEDDING model catalog for this key.
+
+    Separate endpoint from `list_catalog()` — `GET /api/v1/models` (chat
+    catalog) does not include embedding models at all; OpenRouter lists
+    them at `GET /api/v1/embeddings/models` instead, with each entry
+    reporting its actual output `dimensions`. That field is the source of
+    truth this codebase uses to enforce the 1024-dim requirement for a
+    tenant's OpenRouter embedding pick — see model_config/service.py's
+    `upsert_config` and `list_cloud_embed_models`.
+
+    Same contract as `list_catalog`: None on transport failure, [] on a
+    200 with no models, otherwise the raw `data` array.
+    """
+    url = f"{_resolve_base_url(endpoint)}/embeddings/models"
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS) as client:
+            resp = await client.get(url, headers=_headers(api_key))
+            resp.raise_for_status()
+    except httpx.HTTPError as exc:
+        logger.warning("OpenRouter embedding catalog fetch failed: %s", exc)
+        return None
+
+    try:
+        body = resp.json()
+    except Exception:
+        logger.warning("OpenRouter /embeddings/models returned unparsable JSON")
+        return None
+
+    data = body.get("data")
+    return data if isinstance(data, list) else []

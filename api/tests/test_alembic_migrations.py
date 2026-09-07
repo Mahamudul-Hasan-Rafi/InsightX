@@ -265,15 +265,35 @@ def test_orm_metadata_is_populated():
     assert not missing, f"ORM metadata missing expected tables: {sorted(missing)}"
 
 
+# Tables created by a POST-BASELINE Alembic revision rather than by a replayed
+# legacy .sql file. The baseline can only ever contain what existed when it was
+# squashed, so it is not drift for these to be absent from it — `alembic upgrade
+# head` runs the later revision and creates them. `database/migrations/` is
+# frozen (see its README), so this is the only way a new table can arrive from
+# here on, and this list will grow.
+#
+# The exclusion is NOT taken on trust: test_alembic_only_tables_are_really_created
+# below asserts each name is genuinely created by some revision under
+# alembic/versions/, so a typo or an ORM table nobody ever wrote a migration for
+# still fails rather than hiding here.
+_ALEMBIC_CREATED_TABLES = {
+    # 0012_knowledge_graph_postgres — the Neo4j → Postgres discovery move.
+    "kg_column_embeddings",
+    "kg_relationship_candidates",
+}
+
+
 def test_baseline_sql_covers_every_orm_table():
     """
     STRUCTURAL DRIFT GUARD: every table the ORM declares must have a
-    `CREATE TABLE IF NOT EXISTS <name>` somewhere in the replayed baseline SQL.
+    `CREATE TABLE IF NOT EXISTS <name>` somewhere in the replayed baseline SQL,
+    unless it is listed in _ALEMBIC_CREATED_TABLES (created by a later
+    revision instead).
 
-    A table present in the ORM but absent from the baseline means a fresh
-    `alembic upgrade head` would build a DB that's missing it — and the first
-    `--autogenerate` would want to CREATE it. Catching that here (no DB needed)
-    is exactly the baseline↔ORM drift check.
+    A table present in the ORM but created by NEITHER the baseline NOR a later
+    revision means a fresh `alembic upgrade head` would build a DB that's
+    missing it — and the first `--autogenerate` would want to CREATE it.
+    Catching that here (no DB needed) is exactly the baseline↔ORM drift check.
     """
     import app.db.models  # noqa: F401
     from app.db.base import Base
@@ -282,15 +302,54 @@ def test_baseline_sql_covers_every_orm_table():
         "\n".join(p.read_text(encoding="utf-8") for p in _replayed_sql_files())
     )
 
-    orm_tables = set(Base.metadata.tables.keys())
+    orm_tables = set(Base.metadata.tables.keys()) - _ALEMBIC_CREATED_TABLES
     missing = sorted(
         name for name in orm_tables
         if f"create table if not exists {name} " not in all_sql
         and f"create table if not exists {name}(" not in all_sql
     )
     assert not missing, (
-        "ORM tables with no CREATE TABLE in the baseline SQL (baseline↔ORM drift): "
-        f"{missing}"
+        "ORM tables created by neither the baseline SQL nor a later revision "
+        f"(baseline↔ORM drift): {missing}. If one of these IS created by a "
+        "post-baseline revision, add it to _ALEMBIC_CREATED_TABLES."
+    )
+
+
+def test_alembic_only_tables_are_really_created_by_a_revision():
+    """
+    The companion to the exclusion above: every name in _ALEMBIC_CREATED_TABLES
+    must actually be created by some revision under alembic/versions/, and must
+    still be declared by the ORM.
+
+    Without this, _ALEMBIC_CREATED_TABLES would be a hole in the drift guard —
+    any table added to it would stop being checked by ANYTHING, which is the
+    exact failure mode the guard exists to prevent.
+    """
+    import app.db.models  # noqa: F401
+    from app.db.base import Base
+
+    revision_sql = _normalize_ws(
+        "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in sorted(_VERSIONS_DIR.glob("*.py"))
+            if p.name != _BASELINE_FILE.name
+        )
+    )
+
+    uncreated = sorted(
+        name for name in _ALEMBIC_CREATED_TABLES
+        if f"create table if not exists {name} " not in revision_sql
+        and f"create table if not exists {name}(" not in revision_sql
+    )
+    assert not uncreated, (
+        "Listed in _ALEMBIC_CREATED_TABLES but no revision creates them: "
+        f"{uncreated}"
+    )
+
+    stale = sorted(_ALEMBIC_CREATED_TABLES - set(Base.metadata.tables.keys()))
+    assert not stale, (
+        "Listed in _ALEMBIC_CREATED_TABLES but no longer declared by the ORM — "
+        f"remove them from the set: {stale}"
     )
 
 

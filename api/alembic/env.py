@@ -19,12 +19,14 @@ Design notes
 
 * Autogenerate safety guards (so a future `--autogenerate` never proposes a
   destructive change against the hand-written / extension-managed objects):
-    - Apache AGE lives in the `ag_catalog` schema → only `public` is reflected.
-    - The pgvector HNSW index (and any raw-SQL object not present in the ORM
-      metadata) is never dropped — see `include_object`.
-    - `m3_table_embeddings.embedding` is `vector(1024)` in the DB but mapped as
-      TEXT in the ORM (pgvector ops run via raw SQL) → its type is never diffed,
-      so autogenerate can never emit a destructive `ALTER ... TYPE TEXT`.
+    - Apache AGE lives in the `ag_catalog` schema, and each graph in a schema
+      named after it (`insightx_schema_graph`) → only `public` is reflected.
+    - The pgvector HNSW indexes (and any raw-SQL object not present in the ORM
+      metadata) are never dropped — see `include_object`.
+    - `m3_table_embeddings.embedding` and `kg_column_embeddings.embedding` are
+      `vector(1024)` in the DB but mapped as TEXT in the ORM (pgvector ops run
+      via raw SQL) → their type is never diffed, so autogenerate can never emit
+      a destructive `ALTER ... TYPE TEXT`. See `_PGVECTOR_TEXT_COLUMNS`.
 """
 from __future__ import annotations
 
@@ -90,11 +92,22 @@ def include_object(obj, name, type_, reflected, compare_to):
     return True
 
 
+# Every (table, column) that is `vector(N)` in the database but mapped as Text
+# in the ORM. All pgvector operations run through raw text() SQL so the ORM
+# never needs the real type — but autogenerate would otherwise see Text vs
+# vector and propose a destructive `ALTER ... TYPE TEXT`, silently discarding
+# every embedding. Add to this set whenever a new pgvector column appears.
+_PGVECTOR_TEXT_COLUMNS = {
+    ("m3_table_embeddings", "embedding"),
+    ("kg_column_embeddings", "embedding"),
+}
+
+
 def compare_type(context_, insp_col, meta_col, insp_type, meta_type):
-    # Leave the pgvector column alone (DB: vector(1024) ; ORM: Text). Returning
+    # Leave the pgvector columns alone (DB: vector(1024) ; ORM: Text). Returning
     # False = "types are equivalent, emit no change". None elsewhere = default.
     tbl = getattr(insp_col, "table", None)
-    if tbl is not None and tbl.name == "m3_table_embeddings" and insp_col.name == "embedding":
+    if tbl is not None and (tbl.name, insp_col.name) in _PGVECTOR_TEXT_COLUMNS:
         return False
     return None
 

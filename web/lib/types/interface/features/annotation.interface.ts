@@ -136,6 +136,25 @@ export interface DriftSummaryResult {
   drift_table_count: number;
 }
 
+/**
+ * Clear pending "needs review" flags. Mirrors MarkReviewedPayload.
+ */
+export interface MarkReviewedPayload {
+  /** Omit or null to clear the whole schema; a list scopes it to those tables. */
+  table_names?: string[] | null;
+  /** Also clear table-level flags. Defaults to true server-side. */
+  include_tables?: boolean;
+}
+
+export interface MarkReviewedResult {
+  datasource_id: string;
+  schema_name: string;
+  tables_cleared: number;
+  columns_cleared: number;
+  /** Tables targeted after per-table read-grant filtering. */
+  tables_targeted: number;
+}
+
 export interface ReconcileResult {
   datasource_id: string;
   schema_name: string;

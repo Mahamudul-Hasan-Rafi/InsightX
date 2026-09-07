@@ -475,12 +475,7 @@ def find_hallucinated_columns(
     if parsed is None or not known_columns:
         return []
 
-    alias_to_table: dict[str, str] = {}
-    for tbl in parsed.find_all(exp.Table):
-        if not tbl.name:
-            continue
-        alias = (tbl.alias or tbl.name).lower()
-        alias_to_table[alias] = tbl.name
+    alias_to_table, _sources = _source_tables(parsed)
 
     known_lower: dict[str, set[str]] = {
         table.lower(): {col.lower() for col in cols}
@@ -606,17 +601,123 @@ def find_restricted_columns(
     if parsed is None:
         raise ValueError("Empty SQL — nothing to check.")
 
+    alias_to_table, source_tables = _source_tables(parsed)
+
     found: set[str] = set()
     for col in parsed.find_all(exp.Column):
         name = col.name
         if not name:
             continue
-        # col.table is the qualifier when written as `t.col` or `alias.col`;
-        # empty for a bare reference. Both are checked — the bare form is why
-        # governance keys on the column name alone as well as table.column.
-        if is_restricted(name, col.table or None):
+        qualifier = (col.table or "").lower()
+        if qualifier:
+            # `t.col` or `alias.col` — resolve the alias, falling back to the
+            # literal qualifier when it is a real table name.
+            candidates = [alias_to_table.get(qualifier, col.table)]
+        else:
+            # Unqualified. sqlglot cannot narrow this further without a schema,
+            # so check every table THIS STATEMENT reads.
+            #
+            # This is the fix for what got governance disabled. The old code
+            # passed `None` here and ColumnGovernance fell back to a bare-name
+            # set spanning the whole schema, so tagging `applicant.name`
+            # restricted `country.name`, `district.name`, `role.name` and 7
+            # others. Scoping to the query's own FROM/JOIN sources is exact for
+            # a single-table query and, for a join, over-checks only within
+            # tables the user is already reading — and a bare column name that
+            # is genuinely ambiguous across two joined tables is SQL the engine
+            # would reject anyway.
+            candidates = source_tables
+        if any(is_restricted(name, t) for t in candidates):
             found.add(name)
 
     # A bare `SELECT *` cannot be expanded without the real schema, so it is
     # NOT caught here — output masking (layer 3) is what covers it.
     return sorted(found)
+
+
+def _source_tables(parsed) -> tuple[dict[str, str], list[str]]:
+    """
+    (alias-or-name -> real table name, [real table names]) for one statement.
+
+    Extracted so the three walkers that need it — find_hallucinated_columns,
+    find_restricted_columns and map_output_columns — share one definition
+    instead of three copies that can drift.
+    """
+    alias_to_table: dict[str, str] = {}
+    tables: list[str] = []
+    for tbl in parsed.find_all(exp.Table):
+        if not tbl.name:
+            continue
+        alias_to_table[(tbl.alias or tbl.name).lower()] = tbl.name
+        if tbl.name not in tables:
+            tables.append(tbl.name)
+    return alias_to_table, tables
+
+
+def map_output_columns(
+    sql: str,
+    engine: str = "postgresql",
+) -> tuple[dict[str, set[str]], list[str], bool]:
+    """
+    Bind each OUTPUT column name to the source table(s) its value can come from.
+
+    Returns (bindings, source_tables, has_star):
+      bindings      lower(output name) -> {real table names}
+      source_tables every table the statement reads — the fallback scope
+      has_star      the projection contains `*` or `t.*`, which sqlglot cannot
+                    expand without the real schema
+
+    This exists because a result set gives the masker column NAMES and nothing
+    else: `SELECT name FROM applicant` and `SELECT name FROM country` both come
+    back as a column called "name". Without the binding, masking one meant
+    masking both.
+
+    Uses `alias_or_name`, so `SELECT ssn AS x` binds `x` to the ssn column's
+    table — which also means a computed expression over a governed column
+    (`SELECT SUBSTR(name,1,1) AS initial FROM applicant`) is bound and masked.
+    That closes the residual gap this module's docstring used to concede.
+
+    NEVER RAISES. A parse failure returns ({}, [], True): no bindings, and
+    has_star set so the caller takes its widest fallback. That is the opposite
+    posture to find_restricted_columns, which refuses the query — deliberately,
+    because this feeds MASKING. Refusing to answer because the SQL is odd would
+    be worse than redacting a cell that did not need it.
+    """
+    dialect = _DIALECT_MAP.get(engine, "postgres")
+    try:
+        parsed = sqlglot.parse_one(sql, dialect=dialect)
+    except Exception:
+        return {}, [], True
+    if parsed is None:
+        return {}, [], True
+
+    alias_to_table, source_tables = _source_tables(parsed)
+    bindings: dict[str, set[str]] = {}
+    has_star = False
+
+    def _resolve(col) -> str | None:
+        qualifier = (col.table or "").lower()
+        if qualifier:
+            return alias_to_table.get(qualifier, col.table)
+        # Unqualified in the projection: any of the query's tables could own
+        # it. Bind to all of them — over-binding over-masks, the safe way.
+        return None
+
+    for select in parsed.find_all(exp.Select):
+        for expr in select.expressions:
+            if isinstance(expr, exp.Star) or (
+                isinstance(expr, exp.Column) and isinstance(expr.this, exp.Star)
+            ):
+                has_star = True
+                continue
+            out_name = (getattr(expr, "alias_or_name", "") or "").lower()
+            if not out_name:
+                continue
+            for col in expr.find_all(exp.Column):
+                if not col.name:
+                    continue
+                resolved = _resolve(col)
+                targets = [resolved] if resolved else source_tables
+                bindings.setdefault(out_name, set()).update(t for t in targets if t)
+
+    return bindings, source_tables, has_star

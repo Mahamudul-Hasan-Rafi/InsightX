@@ -181,15 +181,10 @@ async def lifespan(app: FastAPI):
     # --- Shutdown ---
     reaper_task.cancel()
     await pool_manager.close_all()
-    # Neo4j (knowledge-graph discovery pipeline) — close the shared async
-    # driver so it doesn't leak connections at process exit. Local import
-    # so a missing neo4j dep in an unusual dev environment doesn't stop
-    # the rest of the shutdown sequence from running.
-    try:
-        from app.modules.knowledge_graph.neo4j_client import close_driver
-        await close_driver()
-    except Exception:
-        logger.exception("Neo4j driver shutdown failed (non-fatal).")
+    # (The knowledge-graph discovery pipeline used to hold a shared async Neo4j
+    # driver that had to be closed here. It now runs entirely on Postgres —
+    # pgvector plus an Apache AGE projection — so there is no second database
+    # connection pool to shut down. See app/modules/knowledge_graph/graph_store.py.)
     await engine.dispose()
     # Flush buffered spans/metrics — without this the last batch is dropped
     # when the process exits, which is exactly the window a crash lives in.

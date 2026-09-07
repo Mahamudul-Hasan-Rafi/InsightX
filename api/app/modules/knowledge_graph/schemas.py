@@ -31,13 +31,13 @@ class CandidateItem(BaseModel):
     annotation from scratch.
 
     Naming convention on the containment fields:
-      *_ab is the raw "A → B" direction from the underlying Neo4j edge
-      (A is the node with the smaller elementId, not necessarily the "from"
-      side). *_ba is the reverse. The UI labels these literally as
-      "Contains A→B" / "Contains B→A" pills so a reviewer can inspect
-      overlap in both directions without needing to know which side ended
-      up as "from" (which is set by whichever direction had the higher
-      point estimate — see containment_verifier).
+      *_ab is the raw "A → B" direction of the stored row, where A is the
+      lexicographically smaller (table, column) endpoint — the canonical
+      storage order, NOT necessarily the "from" side. *_ba is the reverse.
+      The UI labels these literally as "Contains A→B" / "Contains B→A" pills
+      so a reviewer can inspect overlap in both directions without needing to
+      know which side ended up as "from" (which is set by whichever direction
+      had the higher point estimate — see containment_verifier).
 
     Sampling-related fields (v2):
       containment_*_lower is the ONE-SIDED 95% LOWER CONFIDENCE BOUND on
@@ -51,7 +51,10 @@ class CandidateItem(BaseModel):
       true distinct-value count, useful for tooltip context (e.g. "sampled
       2000 out of 47,392").
     """
-    candidate_id:     str    # Neo4j elementId of the SIMILAR_TO edge, used to approve/reject
+    # kg_relationship_candidates.id, used to approve/reject. Opaque to the
+    # client — it was a Neo4j elementId before the pipeline moved to Postgres
+    # and is a UUID string now; the frontend has never parsed it either way.
+    candidate_id:     str
     from_table:       str
     from_column:      str
     to_table:         str
@@ -61,10 +64,10 @@ class CandidateItem(BaseModel):
     similarity_score: float
     containment_ab:   float
     containment_ba:   float
-    # v2 sampling metadata — all default so older Neo4j edges written
-    # by v1 still deserialize (edges that were verified before the
-    # sampling upgrade have no is_exact_* / *_lower on them; treat
-    # them as exact with lower == ratio).
+    # v2 sampling metadata. Optional because every one of these columns is
+    # nullable — they are written only by containment verification. The
+    # frontend treats a null is_exact as "exact" (lower == ratio), which is
+    # also what kept pre-sampling-upgrade rows rendering correctly.
     containment_ab_lower: Optional[float] = None
     containment_ba_lower: Optional[float] = None
     is_exact_ab:          Optional[bool]  = None

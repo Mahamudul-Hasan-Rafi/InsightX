@@ -176,23 +176,29 @@ class Settings(BaseSettings):
     # (e.g. to point at a self-hosted OpenRouter-compatible proxy).
     openrouter_default_endpoint: str = "https://openrouter.ai/api/v1"
 
-    # ── Neo4j (schema-matching knowledge graph) ──────────────────────────────
+    # ── DEPRECATED: Neo4j — schema-matching knowledge graph ──────────────────
     #
-    # DELIBERATELY SEPARATE from the Apache AGE graph used by the live
-    # SQL-generation pipeline (`app/modules/nl_query/schema_graph.py`) — that
-    # graph is co-located in the same PostgreSQL that stores everything else
-    # and gets touched on every NL query. THIS Neo4j instance is an offline
-    # discovery graph: column-level similarity + value-overlap verification,
-    # only ever populated by the /api/v1/knowledge-graph pipeline, only ever
-    # read by the review-queue UI. Kept separate so future GDS work
-    # (community detection, centrality-based review prioritization) can grow
-    # here without touching the live join-path graph.
+    # NOTHING READS THESE. The schema-discovery pipeline used to run on an
+    # external Neo4j instance, and `neo4j_password` had NO DEFAULT — which made
+    # that second database a hard startup requirement for the entire
+    # application. It now runs entirely on this deployment's own PostgreSQL:
+    # per-column embeddings in a pgvector table with an HNSW cosine index,
+    # candidate rows in an ordinary table, and a projection into the EXISTING
+    # Apache AGE graph for graph queryability. See
+    # app/modules/knowledge_graph/graph_store.py and migration
+    # 0012_knowledge_graph_postgres.py.
     #
-    # Password has no default — set in .env. URI uses the modern `neo4j://`
-    # scheme (does bolt routing under the hood; works on single-node too).
-    neo4j_uri:      str = "neo4j://10.11.200.99:7687"
-    neo4j_user:     str = "neo4j"
-    neo4j_password: str
+    # They are KEPT AS DECLARED-BUT-UNUSED FIELDS, with defaults, purely for
+    # backward compatibility: this class does not set `extra=`, so
+    # pydantic-settings defaults to `extra="forbid"` and ANY unrecognised key
+    # in .env aborts startup. Deleting these three would therefore break every
+    # already-deployed .env that still lists NEO4J_* — turning a dependency
+    # removal into a coordinated-deployment problem for no benefit. Removing
+    # the NEO4J_* lines from .env is safe and encouraged; these fields can be
+    # deleted once no deployment carries them.
+    neo4j_uri:      str = ""
+    neo4j_user:     str = ""
+    neo4j_password: str = ""
 
     # ── M3 query execution safety limits ─────────────────────────────────────
     #
@@ -206,6 +212,20 @@ class Settings(BaseSettings):
 
     # asyncpg connection timeout (seconds).
     nl_query_connection_timeout_seconds: int = 10
+
+    # ── M3 column-level data governance (nl_query/column_governance.py) ──────
+    #
+    # Master switch for all three enforcement layers: context filtering, SQL
+    # reference rejection, and output masking. ON by default.
+    #
+    # It exists because this feature was already disabled ONCE by editing
+    # source — an unconditional `return _EMPTY` at the top of load_governance()
+    # plus three commented-out SQL clauses. That left the classification a
+    # compliance reviewer sets in the UI corresponding to no behaviour at all,
+    # with no signal anywhere that it had happened, and no test that would go
+    # red. If a bad classification blocks production again, flip this, fix the
+    # tag, flip it back — do not edit code.
+    column_governance_enabled: bool = True
 
     # ── MCP server (mcp/server.py) — exposes the NL-to-SQL pipeline as an ────
     # ── "ask_database" tool for external MCP clients (Claude Desktop, Claude ─

@@ -18,7 +18,7 @@ export interface DiscoveryPayload {
 export interface DiscoveryResult {
   datasource_id:    string;
   schema_name:      string;
-  /** Column annotations turned into Neo4j Column nodes with embeddings. */
+  /** Column annotations turned into kg_column_embeddings rows (pgvector). */
   columns_embedded: number;
   /** Semantic candidate edges created between columns (post-dedup). */
   candidates_found: number;
@@ -38,7 +38,7 @@ export interface DiscoveryResult {
  * the page or re-investigating the schema themselves.
  */
 export interface CandidateItem {
-  /** Neo4j elementId of the SIMILAR_TO edge — opaque to the frontend, used to approve/reject. */
+  /** kg_relationship_candidates.id — opaque to the frontend, used to approve/reject. */
   candidate_id:     string;
   /** The higher-containment side (values are a subset of the referenced side). */
   from_table:       string;
@@ -87,7 +87,16 @@ export interface ReviewDecisionResult {
   detail:       string;
 }
 
-/** Response for GET /health — public, no auth. */
+/**
+ * Response for GET /health — public, no auth.
+ *
+ * Was `{ neo4j_reachable }` until the discovery pipeline moved off Neo4j onto
+ * Postgres (pgvector + an Apache AGE projection). `graph_reachable` reports
+ * whether that backend is usable — pgvector installed, the kg_* tables
+ * present. It deliberately does NOT report on Apache AGE: the graph
+ * projection is a cache, and discovery/review/approve all work without it.
+ */
 export interface KGHealthResult {
-  neo4j_reachable: boolean;
+  graph_reachable: boolean;
+  backend: string;
 }

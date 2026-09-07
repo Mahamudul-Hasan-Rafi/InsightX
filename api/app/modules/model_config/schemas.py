@@ -13,10 +13,13 @@ DESIGN NOTES
   optional: absent = keep the existing key; empty string = wipe the key;
   non-empty string = replace the key.
 - `ollama_embed_model` is validated at the service layer against
-  `app/core/model_allowlist.EMBED_MODELS_1024D` — not here, because the
-  allow-list is a runtime-configurable list and we want the error to
+  `app/core/model_allowlist.OLLAMA_EMBED_MODELS_1024D` — not here, because
+  the allow-list is a runtime-configurable list and we want the error to
   come back as a 400 with a helpful message ("model X isn't 1024-dim,
-  which would break the vector index").
+  which would break the vector index"). `openrouter_embed_model` is
+  validated the same way but against OpenRouter's live
+  `GET /embeddings/models` catalog instead of a static list — see
+  `upsert_config` in `service.py`.
 """
 from __future__ import annotations
 
@@ -50,11 +53,16 @@ class ModelConfigResponse(BaseModel):
     openrouter_sql_model:        Optional[str] = None
     openrouter_narrative_model:  Optional[str] = None
     openrouter_annotation_model: Optional[str] = None
+    openrouter_embed_model:      Optional[str] = None
 
     # ── Per-task provider switches ──
     provider_sql:        Provider
     provider_narrative:  Provider
     provider_annotation: Provider
+    # Unlike the three above, an 'openrouter' pick here is verified against
+    # OpenRouter's live GET /embeddings/models catalog at save time (the
+    # dimensions field), not just a static allow-list — see upsert_config.
+    provider_embed:      Provider
 
     # ── M9 Story 115263 — monthly cloud-spend budget + live status ──
     # `monthly_budget_usd` is the admin-set threshold (NULL = no budget /
@@ -89,10 +97,12 @@ class ModelConfigUpsert(BaseModel):
     openrouter_sql_model:        Optional[str]  = Field(None, max_length=200)
     openrouter_narrative_model:  Optional[str]  = Field(None, max_length=200)
     openrouter_annotation_model: Optional[str]  = Field(None, max_length=200)
+    openrouter_embed_model:      Optional[str]  = Field(None, max_length=200)
 
     provider_sql:        Optional[Provider] = None
     provider_narrative:  Optional[Provider] = None
     provider_annotation: Optional[Provider] = None
+    provider_embed:      Optional[Provider] = None
 
     # ── M9 Story 115263 — the admin's monthly cloud-spend budget in USD ──
     # None = leave alone. A number ≥ 0 = set/replace. To CLEAR a budget
@@ -127,7 +137,7 @@ class AvailableLocalModel(BaseModel):
 
 class AvailableLocalModelsResponse(BaseModel):
     all_models:       list[AvailableLocalModel]
-    # Filtered subset — only models in `EMBED_MODELS_1024D`. Used to
+    # Filtered subset — only models in `OLLAMA_EMBED_MODELS_1024D`. Used to
     # populate the embedding-model dropdown.
     embed_candidates: list[AvailableLocalModel]
     # `None` when the Ollama server didn't answer — the frontend renders
@@ -151,6 +161,38 @@ class AvailableCloudModelsResponse(BaseModel):
     models:        list[AvailableCloudModel]
     # `None` when the caller has no saved key (400 instead) or the
     # OpenRouter server didn't answer.
+    error_message: Optional[str] = None
+
+
+class AvailableCloudEmbedModel(BaseModel):
+    """
+    One OpenRouter EMBEDDING catalog entry (`GET /api/v1/embeddings/models`
+    — a separate endpoint from the chat catalog `GET /api/v1/models`, which
+    doesn't list embedding models at all). Deliberately a separate schema
+    from `AvailableCloudModel` rather than a bolt-on field: the two
+    catalogs describe genuinely different things (a chat model has
+    `context_length`/`completion_price`/tool-support; an embedding model
+    has `dimensions` and no completion side at all).
+    """
+    id:            str
+    name:          str
+    # Best-effort dimension(s) this model can produce, parsed from
+    # OpenRouter's free-text model `description` — the live catalog has NO
+    # structured dimensions field at all (confirmed by inspecting the raw
+    # response directly; earlier design assumed one existed and was wrong).
+    # A list because some models (e.g. voyageai/voyage-4) support several
+    # selectable output sizes. Empty list = the description didn't mention
+    # a parseable dimension count — NOT proof of incompatibility, just
+    # unconfirmed by this heuristic. The frontend picker shows a model
+    # unless its dimensions are CONFIRMED to exclude 1024; the real
+    # authority is the live embed-and-measure check at save time (see
+    # service._verify_openrouter_embed_dimension).
+    dimensions:    list[int]       = []
+    prompt_price:  Optional[float] = None
+
+
+class AvailableCloudEmbedModelsResponse(BaseModel):
+    models:        list[AvailableCloudEmbedModel]
     error_message: Optional[str] = None
 
 

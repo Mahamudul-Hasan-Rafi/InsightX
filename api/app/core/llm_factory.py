@@ -18,7 +18,7 @@ call sites across 13 files. This module replaces all of that:
         stop=["###", "---", "\\n\\n\\n"],
     )
 
-    # For embedding (always local, never cloud — see below):
+    # For embedding (Ollama or OpenRouter, 1024-dim only — see below):
     embedder = await get_embeddings(tenant_id, db=db)
 
 RESOLUTION RULES
@@ -40,8 +40,16 @@ bootstrap" documented in `013_create_tenant_model_config.sql`), then:
     guard is a defense-in-depth check.
 
 - Embeddings (get_embeddings):
-  - Always returns `OllamaEmbeddings` — see `013_*.sql`'s block comment
-    for why (pgvector column is dim-locked).
+  - Picks `provider_embed` from the config row, same `use_cloud` override
+    as the chat purposes.
+  - If provider == "ollama": returns `OllamaEmbeddings`.
+  - If provider == "openrouter": returns `_OpenRouterEmbeddings` (a direct
+    httpx client, not `OpenAIEmbeddings` — see that class for why).
+  - EITHER WAY the model must produce 1024 dimensions. The pgvector
+    columns are dim-locked and `upsert_config` refuses a cloud embedding
+    model that fails a live dimension probe, so a mismatch can never reach
+    the index. See `0011_openrouter_embed_provider.py` and
+    `app/core/model_allowlist.py`.
 
 CACHING
 ───────
@@ -75,6 +83,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal, Optional
 
+import httpx
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 from langchain_ollama import ChatOllama, OllamaEmbeddings
@@ -276,9 +285,11 @@ async def resolve_model_name(*, purpose: Purpose, tenant_id: str, db: AsyncSessi
 
 async def get_embeddings(*, tenant_id: str, db: AsyncSession) -> Embeddings:
     """
-    Return the LangChain embeddings model for this tenant. Always Ollama
-    — see this file's module docstring and `013_*.sql`'s block comment
-    for why cloud embeddings aren't offered.
+    Return the LangChain embeddings model for this tenant. Either Ollama or
+    OpenRouter, but 1024-dim ONLY on both sides — see
+    `0011_openrouter_embed_provider.py` and `app/core/model_allowlist.py` for
+    how each side enforces that. The dimension lock is not a style choice: it
+    is what stops a provider switch from invalidating every stored vector.
 
     Wrapped in EmbeddingUsageTap (M9 Story 115263) so embedding calls show
     up in the token-usage dashboard's use_case breakdown — see that class's
@@ -288,15 +299,32 @@ async def get_embeddings(*, tenant_id: str, db: AsyncSession) -> Embeddings:
     from app.modules.model_config import service as model_cfg_service
 
     cfg = await model_cfg_service.get_effective_config(tenant_id=tenant_id, db=db)
-    real = OllamaEmbeddings(
-        model=cfg.ollama_embed_model,
-        base_url=cfg.ollama_base_url,
-        # See the matching comment in _build_ollama_chat(): without this the
-        # underlying httpx client has no timeout at all, so a busy Ollama host
-        # hangs table selection (which embeds every question) forever.
-        client_kwargs={"timeout": settings.ollama_timeout_seconds},
+
+    # The global cloud kill-switch overrides the per-task switch, exactly as
+    # it does for sql/narrative/annotation in get_chat().
+    use_openrouter = (cfg.provider_embed == "openrouter" and cfg.use_cloud)
+    if use_openrouter:
+        real: Embeddings = _build_openrouter_embeddings(cfg)
+        model_name = cfg.openrouter_embed_model
+        provider_name = "openrouter"
+    else:
+        real = OllamaEmbeddings(
+            model=cfg.ollama_embed_model,
+            base_url=cfg.ollama_base_url,
+            # See the matching comment in _build_ollama_chat(): without this the
+            # underlying httpx client has no timeout at all, so a busy Ollama host
+            # hangs table selection (which embeds every question) forever.
+            client_kwargs={"timeout": settings.ollama_timeout_seconds},
+        )
+        model_name = cfg.ollama_embed_model
+        provider_name = "ollama"
+
+    return EmbeddingUsageTap(
+        real,
+        tenant_id=tenant_id,
+        provider_name=provider_name,
+        model_name=model_name,
     )
-    return EmbeddingUsageTap(real, tenant_id=tenant_id, model_name=cfg.ollama_embed_model)
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -514,3 +542,115 @@ def _build_openrouter_chat(  # noqa: PLR0913
         kwargs.setdefault("model_kwargs", {})["response_format"] = {"type": "json_object"}
     kwargs.update(extra_kwargs)
     return ChatOpenAI(**kwargs)
+
+
+class _OpenRouterEmbeddings(Embeddings):
+    """
+    Direct httpx client for OpenRouter's `POST /embeddings` — deliberately
+    NOT `langchain_openai.OpenAIEmbeddings`. That class silently discards
+    the response's `usage` field internally (it only ever returns the raw
+    embedding vectors to the caller), which would leave `EmbeddingUsageTap`
+    with no real token counts to log — a real gap for OpenRouter embedding
+    calls specifically, since unlike Ollama they're genuinely billed. This
+    class exposes `last_prompt_tokens`/`last_total_tokens` as plain
+    attributes after each call so `EmbeddingUsageTap` can read them.
+
+    Implements all four `Embeddings` methods (not just the async pair every
+    real call site in this codebase actually uses) — `embed_documents`/
+    `embed_query` are `@abstractmethod` on the ABC regardless of whether
+    anything calls them today, and leaving them half-implemented would be
+    a landmine for a future sync caller.
+    """
+
+    def __init__(self, *, model: str, api_key: str, base_url: str) -> None:
+        self._model = model
+        self._api_key = api_key
+        self._base_url = base_url.rstrip("/")
+        self.last_prompt_tokens: Optional[int] = None
+        self.last_total_tokens: Optional[int] = None
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self._api_key}",
+            # Same attribution headers _build_openrouter_chat sends.
+            "HTTP-Referer": settings.frontend_url or "http://localhost:3000",
+            "X-Title":      "InsightX",
+        }
+
+    def _record_usage(self, body: dict[str, Any]) -> None:
+        usage = body.get("usage") or {}
+        self.last_prompt_tokens = usage.get("prompt_tokens")
+        self.last_total_tokens = usage.get("total_tokens")
+
+    def _parse_vectors(self, body: dict[str, Any]) -> list[list[float]]:
+        return [item["embedding"] for item in body["data"]]
+
+    async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(
+                f"{self._base_url}/embeddings",
+                headers=self._headers(),
+                json={"model": self._model, "input": texts},
+            )
+            resp.raise_for_status()
+            body = resp.json()
+        self._record_usage(body)
+        return self._parse_vectors(body)
+
+    async def aembed_query(self, text: str) -> list[float]:
+        return (await self.aembed_documents([text]))[0]
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        with httpx.Client(timeout=30.0) as client:
+            resp = client.post(
+                f"{self._base_url}/embeddings",
+                headers=self._headers(),
+                json={"model": self._model, "input": texts},
+            )
+            resp.raise_for_status()
+            body = resp.json()
+        self._record_usage(body)
+        return self._parse_vectors(body)
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.embed_documents([text])[0]
+
+
+def _build_openrouter_embeddings(cfg) -> "_OpenRouterEmbeddings":
+    """
+    Mirrors `_build_openrouter_chat`'s decrypt-the-key-and-build pattern
+    exactly, for the embedding side.
+    """
+    encrypted_key = cfg.openrouter_encrypted_api_key
+    if not encrypted_key:
+        raise RuntimeError(
+            "Tenant is configured with provider_embed='openrouter' but has no "
+            "saved API key. Save an OpenRouter API key in Settings before "
+            "enabling cloud."
+        )
+
+    from app.modules.datasources.credential_encryptor import decrypt as decrypt_creds
+
+    plaintext_key: str
+    decrypted = decrypt_creds(encrypted_key)
+    if isinstance(decrypted, dict):
+        plaintext_key = str(decrypted.get("api_key") or "")
+    else:  # pragma: no cover — belt-and-braces path
+        plaintext_key = str(decrypted)
+
+    if not plaintext_key:
+        raise RuntimeError("Decrypted OpenRouter API key is empty — refusing to send request.")
+
+    if not cfg.openrouter_embed_model:
+        raise RuntimeError(
+            "Tenant is configured with provider_embed='openrouter' but has no "
+            "cloud embedding model chosen. Pick a model in Settings before "
+            "enabling cloud."
+        )
+
+    base_url = cfg.openrouter_endpoint or settings.openrouter_default_endpoint
+    return _OpenRouterEmbeddings(
+        model=cfg.openrouter_embed_model,
+        api_key=plaintext_key,
+        base_url=base_url,
+    )

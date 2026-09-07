@@ -2369,8 +2369,17 @@ class EngineDriver(ABC):
         self.config = config
 
     @abstractmethod
-    async def inspect(self) -> dict:
-        """Return all visible schemas with table/view groups."""
+    async def inspect(self, schema_name: str | None = None) -> dict:
+        """Return visible schemas with table/view groups.
+
+        schema_name=None: EVERY schema the DB user can see — needed by the
+        Schema Discovery tab, which must enumerate all of them so a user can
+        pick one.
+        schema_name=<name>: scoped to just that one schema, same WHERE-filter
+        shape browse()/search() already use below. Callers that only ever
+        consume ONE namespace from the result (deviation detection,
+        connection preview) MUST pass this — see §9.1.4.
+        """
 
     @abstractmethod
     async def browse(self, schema_name: str, offset: int, limit: int) -> dict:
@@ -2380,6 +2389,10 @@ class EngineDriver(ABC):
     async def search(self, schema_name: str, search_query: str) -> dict:
         """Return tables/views matching a name search within a schema."""
 ```
+
+> **UPDATE (2026-09):** `inspect()`'s signature above reflects a fix, not the original v2
+> design — it originally took no parameters at all (unconditionally whole-instance). See
+> §9.1.8 for why the optional `schema_name` was added and which callers must supply it.
 
 **Why ABC/Strategy over v1's procedural dispatch?**
 
@@ -2609,6 +2622,22 @@ class OracleDriver(EngineDriver):
 
 Oracle's `ALL_TABLES.NUM_ROWS` is populated by `DBMS_STATS.GATHER_TABLE_STATS` (analogous to PostgreSQL's autovacuum). It may be NULL if statistics were never gathered, hence the `NVL(..., 0)` default.
 
+> **UPDATE (2026-09) — NULL is not the only failure mode, and it isn't even the interesting
+> one.** `NUM_ROWS` can also be **badly stale but non-NULL**: unlike PostgreSQL's autovacuum,
+> which the analogy above implies is equivalent, `DBMS_STATS` has no automatic per-DML update at
+> all — a table whose stats haven't been gathered since a bulk delete (or ever) reports whatever
+> `NUM_ROWS` was last written, with no signal that it's wrong. Confirmed in production: a table
+> showing **1,708** rows in this browser when Oracle itself (queried directly) had **37**. Both
+> `browse()` and `search()` on `OracleDriver` now overwrite `row_count` with a live `SELECT
+> COUNT(*)` for any `TABLE` object whose `NUM_ROWS` estimate is small enough to make that cheap
+> (`_ORACLE_LIVE_COUNT_MAX_ESTIMATE = 10_000` in `schema_inspector.py`) — gated on the estimate,
+> not unconditional, because live-counting every table on a page timed out the whole request
+> against a real 118-table schema that also had a few genuinely large tables. Each attempted
+> count carries its own short timeout as a backstop for the reverse case (a stale LOW estimate
+> hiding an actually-huge table); on any failure it silently falls back to the `NUM_ROWS`
+> estimate shown here. See the tracked `CLAUDE.md`'s "Schema inspector" section (Module 1) for
+> the full writeup, and §9.1.8 below for the separate `inspect()`-scoping fix this pass also made.
+
 `UPPER(:schema_name)` is necessary because Oracle stores object names in UPPERCASE by default. Passing a lowercase schema name would return zero results without this conversion.
 
 #### 9.1.5 MSSQLDriver — Synchronous + Thread Pool
@@ -2781,6 +2810,46 @@ async def search_datasource_tables(
     )
     return SearchTableResponse(**result)
 ```
+
+#### 9.1.8 `inspect()` schema scoping — added 2026-09, not in the original v2 design
+
+The `EngineDriver.inspect()` shown in §9.1.1 originally took no parameters — it was
+*unconditionally* whole-instance on every call, enumerating every schema/table/view the DB user
+could see. That is correct and necessary for exactly one caller,
+`GET /{datasource_id}/schema` (§9.1.7) — a user must be able to see every schema to pick one from
+the Schema Discovery tab. But two OTHER callers were paying that same whole-instance cost while
+only ever reading a single matching namespace back out of the result:
+
+- `deviation_detector._scan()` (M2 schema-drift detect/reconcile — see the tracked `CLAUDE.md`)
+- `datasources/service.py::preview_connection_update` (the connection-repoint dry run — this
+  feature postdates this document's M1 deep-dive; see the tracked `CLAUDE.md`'s "Connection
+  update — repointing a datasource" section under Module 1)
+
+Both already did `next(ns for ns in live["namespaces"] if ns["name"] == schema_name)` — discarding
+every other namespace immediately. On a real production Oracle instance backing **15 schemas /
+249 tables / 2,266 views**, the unscoped `OracleDriver.inspect()` (§9.1.4) — one correlated
+`ALL_TAB_COLUMNS` COUNT(*) subquery per row, across every schema — took the deviation-detector
+path past `_SCHEMA_TIMEOUT` (30s) entirely. That meant `POST /{ds}/{schema}/detect-deviations`,
+and therefore the Schema Drift tab's "Run discovery" button, could never complete on that
+instance — silently, since a timeout error looks the same as any other failure to the caller.
+
+**Fix:** `inspect()` gained an optional `schema_name: str | None = None` parameter (default
+preserves the original whole-instance behavior exactly — `get_datasource_schema` passes nothing).
+Every engine's `inspect()` (Postgres §9.1.3, Oracle §9.1.4, MSSQL §9.1.5) grew a second SQL
+branch: an extra `WHERE table_schema = $1` / `WHERE ao.owner = UPPER(:schema_name)` / `WHERE
+t.TABLE_SCHEMA = ?` clause added ONLY when `schema_name` is given, otherwise identical to the
+original query. `_build_result()` (§9.1.6) needed no change at all — it already groups rows into
+namespaces generically by whatever `schema`/`table_schema` value each row carries, so a
+schema-filtered query just happens to produce a `namespaces` list with one entry instead of
+fifteen. `discover_schema()`, the `asyncio.wait_for`-wrapped public entry point both callers go
+through, threads the same optional parameter straight to `driver.inspect(schema_name)`.
+
+Verified directly against the same production instance: `deviation_detector.detect_deviations()`
+for the ORBHRM schema went from timing out (>30s, unconditionally) to completing in **~18s**,
+correctly reporting three tables (`PYEMPMAS1`, `PYLEVAPR1`, `PYLEVDTL1`) as `dropped_table` — a
+real drift condition that had been undetectable until this fix. `get_datasource_schema`
+(unscoped, §9.1.7) was re-verified unchanged: same instance, same ~17.8s, same 15/249/2,266
+summary counts.
 
 ---
 

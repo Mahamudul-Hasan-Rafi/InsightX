@@ -50,6 +50,7 @@ from fastapi import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clearance import Clearance
 from app.core.config import settings
 from app.core.guards import require_role
 from app.core.rate_limiter import client_ip_key, rate_limiter
@@ -347,6 +348,17 @@ async def external_query(
             # See guard.py: a key carries no per-table Keycloak roles, so there
             # is no set to derive. Keys are tenant- and capability-scoped only.
             allowed_tables=None,
+            # And no DATA clearance either — explicitly, not by omission.
+            #
+            # Note the asymmetry with the line above: allowed_tables=None means
+            # UNRESTRICTED, while Clearance.none() means the strictest possible
+            # treatment. That is deliberate. An API key is an unattended
+            # integration with no human accountable at request time, so it may
+            # reach any table this tenant exposes but never reads a value the
+            # governance policy masks. Granting clearance to a key would need a
+            # new API-key scope and a deliberate decision; it is not something
+            # to inherit by default.
+            clearance=Clearance.none(),
         )
         await db.commit()
 

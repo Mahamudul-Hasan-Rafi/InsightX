@@ -78,7 +78,7 @@ import re
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.datasources.service import get_datasource_runtime_config
-from app.modules.knowledge_graph.neo4j_client import run_query, run_write
+from app.modules.knowledge_graph import graph_store
 from app.modules.nl_query.executor import execute_sql
 
 logger = logging.getLogger(__name__)
@@ -197,8 +197,8 @@ def _is_lob_incompatible_error(exc: Exception) -> bool:
     # anyway — these columns are payloads, not keys.
     #
     # Matched on the message rather than by pre-reading column types: the
-    # verifier works from Neo4j column nodes and has no type metadata to hand,
-    # and this keeps the LOB and JSON cases on one code path.
+    # verifier works from candidate rows, which carry no type metadata, and
+    # this keeps the LOB and JSON cases on one code path.
     if "could not identify an equality operator for type" in msg:
         return True
     return False
@@ -211,27 +211,26 @@ async def verify_all_candidates(
     db:            AsyncSession,
 ) -> dict:
     """
-    Run containment verification on every unverified SIMILAR_TO candidate
-    edge for this datasource/schema.
+    Run containment verification on every unverified candidate pair for this
+    datasource/schema.
 
     Writes containment_ab / containment_ba (point estimates, always the
     exact ratio when is_exact_ab/is_exact_ba is true) AND
     containment_ab_lower / containment_ba_lower (what's actually compared
-    against CONTAINMENT_THRESHOLD) back onto each edge, along with
+    against CONTAINMENT_THRESHOLD) back onto each row, along with
     is_exact_ab/is_exact_ba so the review UI can distinguish "100% exact"
     from "92% estimated, >=88% at 95% confidence".
 
+    The "ab" direction is the row's CANONICAL storage order — (a_table,
+    a_column) is the lexicographically smaller endpoint — which is what the
+    old Neo4j `elementId(a) < elementId(b)` filter approximated, and which
+    now needs no filter at all because one row IS one pair.
+
     Returns {"checked": int, "promoted": int, "rejected": int, "errors": int}.
     """
-    candidates = await run_query(
-        """
-        MATCH (a:Column {datasource_id: $ds_id, schema_name: $schema})
-              -[r:SIMILAR_TO]-(b:Column)
-        WHERE r.status = 'candidate' AND elementId(a) < elementId(b)
-        RETURN elementId(a) AS id_a, a.table_name AS table_a, a.column_name AS col_a,
-               elementId(b) AS id_b, b.table_name AS table_b, b.column_name AS col_b
-        """,
-        ds_id=datasource_id, schema=schema_name,
+    candidates = await graph_store.list_unverified_candidates(
+        datasource_id=datasource_id, tenant_id=tenant_id,
+        schema_name=schema_name, db=db,
     )
 
     if not candidates:
@@ -256,13 +255,18 @@ async def verify_all_candidates(
     checked = promoted = rejected = errors = lob_skipped = 0
 
     for c in candidates:
+        # a/b here are the row's canonical storage order, so "ab" always means
+        # the same direction for a given pair across runs — the containment
+        # figures the review UI labels "Contains A→B" stay stable.
+        table_a, col_a = c["a_table"], c["a_column"]
+        table_b, col_b = c["b_table"], c["b_column"]
         try:
             result_ab, q_ab = await _compute_containment(
-                config, c["table_a"], c["col_a"], c["table_b"], c["col_b"],
+                config, table_a, col_a, table_b, col_b,
                 column_cache=column_cache, engine=engine,
             )
             result_ba, q_ba = await _compute_containment(
-                config, c["table_b"], c["col_b"], c["table_a"], c["col_a"],
+                config, table_b, col_b, table_a, col_a,
                 column_cache=column_cache, engine=engine,
             )
             query_count += q_ab + q_ba
@@ -270,7 +274,7 @@ async def verify_all_candidates(
             # Some column types can never participate in DISTINCT: Oracle
             # CLOB/BLOB, and PostgreSQL `json` (which defines no equality
             # operator — `jsonb` does). Both are permanent structural
-            # constraints, not transient failures. Flip the Neo4j edge to a
+            # constraints, not transient failures. Flip the row to a
             # distinct 'rejected_lob_incompatible' status so subsequent
             # discovery runs skip it (verify only picks status='candidate')
             # rather than retrying the same broken query every time. Counted
@@ -278,21 +282,20 @@ async def verify_all_candidates(
             # errors in the "something unexpected went wrong" sense.
             #
             # (The status name is kept as-is rather than renamed to something
-            # type-neutral: it is already persisted on edges in every existing
-            # Neo4j graph, and renaming would strand those as unrecognised.)
+            # type-neutral: it is the name used in the logs, the docs and the
+            # CHECK constraint, and renaming it now would only break the
+            # continuity of all three.)
             if _is_lob_incompatible_error(exc):
+                # SAVEPOINT: the failure above came from the TARGET datasource
+                # (a separate connection pool), so the metadata-DB transaction
+                # is intact — but this write must not be the thing that breaks
+                # it either, or every remaining candidate in the loop would
+                # fail on an aborted transaction rather than on its own merits.
                 try:
-                    await run_write(
-                        """
-                        MATCH (a:Column) WHERE elementId(a) = $id_a
-                        MATCH (b:Column) WHERE elementId(b) = $id_b
-                        MATCH (a)-[r:SIMILAR_TO]-(b)
-                        SET r.status = 'rejected_lob_incompatible',
-                            r.rejection_reason = $reason
-                        """,
-                        id_a=c["id_a"], id_b=c["id_b"],
-                        reason=str(exc)[:250],
-                    )
+                    async with db.begin_nested():
+                        await graph_store.mark_lob_incompatible(
+                            candidate_id=c["id"], reason=str(exc), db=db,
+                        )
                 except Exception as mark_exc:
                     logger.warning(
                         "Failed to mark LOB-incompatible pair — will retry next run: %s",
@@ -302,13 +305,13 @@ async def verify_all_candidates(
                     "DISTINCT-incompatible column type detected — marking "
                     "%s.%s <-> %s.%s as permanently rejected "
                     "(won't retry on future runs).",
-                    c["table_a"], c["col_a"], c["table_b"], c["col_b"],
+                    table_a, col_a, table_b, col_b,
                 )
                 lob_skipped += 1
             else:
                 logger.warning(
                     "Containment check failed for %s.%s <-> %s.%s: %s",
-                    c["table_a"], c["col_a"], c["table_b"], c["col_b"], exc,
+                    table_a, col_a, table_b, col_b, exc,
                 )
                 errors += 1
             continue
@@ -326,38 +329,28 @@ async def verify_all_candidates(
         # is for the threshold decision, not for choosing direction) is
         # the FK ("from") side.
         if result_ab["ratio"] >= result_ba["ratio"]:
-            from_table, from_col = c["table_a"], c["col_a"]
-            to_table,   to_col   = c["table_b"], c["col_b"]
+            from_table, from_col = table_a, col_a
+            to_table,   to_col   = table_b, col_b
         else:
-            from_table, from_col = c["table_b"], c["col_b"]
-            to_table,   to_col   = c["table_a"], c["col_a"]
+            from_table, from_col = table_b, col_b
+            to_table,   to_col   = table_a, col_a
 
-        await run_write(
-            """
-            MATCH (a:Column) WHERE elementId(a) = $id_a
-            MATCH (b:Column) WHERE elementId(b) = $id_b
-            MATCH (a)-[r:SIMILAR_TO]-(b)
-            SET r.containment_ab        = $c_ab,
-                r.containment_ba        = $c_ba,
-                r.containment_ab_lower  = $c_ab_lower,
-                r.containment_ba_lower  = $c_ba_lower,
-                r.is_exact_ab           = $exact_ab,
-                r.is_exact_ba           = $exact_ba,
-                r.population_size_ab    = $pop_ab,
-                r.population_size_ba    = $pop_ba,
-                r.status = $status,
-                r.suggested_from_table  = $ft,
-                r.suggested_from_column = $fc,
-                r.suggested_to_table    = $tt,
-                r.suggested_to_column   = $tc
-            """,
-            id_a=c["id_a"], id_b=c["id_b"],
-            c_ab=result_ab["ratio"], c_ba=result_ba["ratio"],
-            c_ab_lower=result_ab["lower_bound"], c_ba_lower=result_ba["lower_bound"],
-            exact_ab=result_ab["is_exact"], exact_ba=result_ba["is_exact"],
-            pop_ab=result_ab["population_size"], pop_ba=result_ba["population_size"],
+        await graph_store.record_verification(
+            candidate_id=c["id"],
+            containment_ab=result_ab["ratio"],
+            containment_ba=result_ba["ratio"],
+            containment_ab_lower=result_ab["lower_bound"],
+            containment_ba_lower=result_ba["lower_bound"],
+            is_exact_ab=result_ab["is_exact"],
+            is_exact_ba=result_ba["is_exact"],
+            population_size_ab=result_ab["population_size"],
+            population_size_ba=result_ba["population_size"],
             status=("verified" if is_verified else "rejected_low_containment"),
-            ft=from_table, fc=from_col, tt=to_table, tc=to_col,
+            suggested_from_table=from_table,
+            suggested_from_column=from_col,
+            suggested_to_table=to_table,
+            suggested_to_column=to_col,
+            db=db,
         )
 
         if is_verified:

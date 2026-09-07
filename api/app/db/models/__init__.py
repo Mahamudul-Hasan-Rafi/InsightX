@@ -21,6 +21,7 @@ from . import (  # noqa: F401
     insight_audit,    # insight_audit_log
     insight_share,    # insight_shares
     insight_version,  # insight_versions
+    knowledge_graph,  # kg_column_embeddings, kg_relationship_candidates
     model_config,     # tenant_model_config
     nl_query,         # nl_query_history, nl_query_examples, m3_table_embeddings
     token_usage,      # token_usage_log

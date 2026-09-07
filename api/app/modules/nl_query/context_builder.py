@@ -89,10 +89,13 @@ from langchain_core.messages import BaseMessage, HumanMessage
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clearance import Clearance
 from app.core.config import settings
 from app.core.llm_factory import get_embeddings
+from app.modules.nl_query.column_governance import hide_restricted_columns
 from app.modules.nl_query.schema_graph import (
     build_schema_graph_sync, dedup_edges, find_join_paths_sync,
+    purge_schema_graph_sync,
 )
 
 logger = logging.getLogger(__name__)
@@ -147,6 +150,49 @@ def format_conversation_history(messages: list[BaseMessage]) -> str:
     return "\n".join(lines)
 
 MAX_TABLES_IN_CONTEXT = 12
+
+
+# Every annotation row that is a CANDIDATE for indexing, plus the one fact
+# is_indexable_table() needs to judge it. Shared verbatim by index_schema and
+# reconcile_index_membership so the two can never disagree about what is in
+# the index — a disagreement there would have one path evict exactly what the
+# other re-adds, forever. tests/test_retrieval_quality.py pins that they share
+# the Python predicate; this constant is the SQL half of the same guarantee.
+_ANNOTATION_ROWS_SQL = """
+    SELECT t.table_name,
+           t.description AS table_description,
+           EXISTS (
+               SELECT 1 FROM column_annotations c
+                WHERE c.datasource_id = t.datasource_id
+                  AND c.tenant_id     = t.tenant_id
+                  AND c.schema_name   = t.schema_name
+                  AND c.table_name    = t.table_name
+                  AND COALESCE(TRIM(c.annotation), '') <> ''
+                  AND (c.is_stale = false OR c.is_stale IS NULL)
+           ) AS has_annotated_column
+    FROM table_annotations t
+    WHERE t.datasource_id = :ds_id AND t.tenant_id = :tid AND t.schema_name = :schema
+      AND (t.is_stale = false OR t.is_stale IS NULL)
+    ORDER BY t.table_name
+"""
+
+
+def is_indexable_table(description: Optional[str], has_annotated_column: bool) -> bool:
+    """
+    Whether a table carries enough curated signal to belong in the vector index.
+
+    A table with no description AND no annotated column has nothing a human
+    wrote about it. `_build_table_document` then renders it as a bare list of
+    identifiers, which is not a weak retrieval candidate but a dangerously
+    strong one: every token is a potential query term with no prose diluting
+    it, so it beats properly documented tables whose signal is spread over
+    kilobytes. Since the context is a fixed top-12, each one admitted evicts a
+    real business table.
+
+    Shared by index_schema and index_single_table so a single-table save can
+    never re-introduce a row a full reindex just evicted.
+    """
+    return bool((description or "").strip() or has_annotated_column)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -243,11 +289,38 @@ _DB_SQL_NOTES_STATIC: dict[str, str] = {
 # 1.  Offline indexing  (called by /index endpoint + annotation save hook)
 # ─────────────────────────────────────────────────────────────────────────────
 
+def needs_reembed(new_doc: str, stored_doc: Optional[str]) -> bool:
+    """
+    Should this table be embedded again?
+
+    Compares the document that WOULD be embedded against the one that WAS.
+    This is authoritative rather than heuristic: the vector is a pure function
+    of the document, so identical text means an identical vector and the
+    embedding call is pure waste.
+
+    Chosen over a timestamp comparison
+    (GREATEST(table_annotations.updated_at, MAX(column_annotations.updated_at))
+    > m3_table_embeddings.indexed_at) because that misses two real cases and
+    needs no extra query to beat:
+      - a DELETED column annotation or table_relationships row bumps no
+        updated_at anywhere, yet shortens the document;
+      - generate_annotations() writes annotations and indexes in the SAME
+        transaction, so both timestamps get the identical NOW() and any
+        >= comparison marks every AI-generated table permanently stale.
+
+    Requires the document to be deterministic — see the DISTINCT + ORDER BY on
+    the relationships query, without which every multi-FK table looks changed
+    on every run.
+    """
+    return stored_doc != new_doc
+
+
 async def index_schema(
     datasource_id: str,
     schema_name:   str,
     tenant_id:     str,
     db:            AsyncSession,
+    force:         bool = False,
 ) -> dict:
     """
     Build pgvector embeddings for every annotated table in the schema.
@@ -289,7 +362,12 @@ async def index_schema(
     """
     ds_uuid  = uuid.UUID(datasource_id)
     ds_id_str = str(ds_uuid)
-    params   = {"ds_id": ds_id_str, "tid": tenant_id, "schema": schema_name}
+    params   = {
+        "ds_id": ds_id_str, "tid": tenant_id, "schema": schema_name,
+        # No clearance: this index is shared by every caller, so it is built at
+        # the strictest setting. See the column query's own comment below.
+        "hide_restricted": hide_restricted_columns(None),
+    }
 
     # ── 1. Fetch all annotated tables from table_annotations ─────────────────
     # table_annotations always has exactly one row per table — the PUT
@@ -301,23 +379,92 @@ async def index_schema(
     # context — otherwise NL-to-SQL would keep referencing a dropped table
     # or column. Every schema today has zero is_stale=true rows (the column
     # defaults false), so this is purely additive/backward-compatible.
-    tbl_result = await db.execute(
-        text("""
-            SELECT table_name, description AS table_description
-            FROM table_annotations
-            WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
-              AND (is_stale = false OR is_stale IS NULL)
-            ORDER BY table_name
-        """),
-        params,
-    )
-    tables = tbl_result.mappings().all()
+    # CONTENT FILTER — a table with no description AND no annotated column is
+    # NOT indexed.
+    #
+    # This is the same stance knowledge_graph/column_embedder.py already takes
+    # for columns, in its own words: an unannotated column "has no text to embed
+    # meaningfully and — more importantly — has no curated signal to match
+    # against; it would just add noise". It applies at least as strongly to a
+    # whole table.
+    #
+    # WHY IT MATTERS, measured rather than assumed. reconcile_deviations
+    # (US 116892) creates a stub table_annotations row — description NULL, no
+    # column annotations — for EVERY live table and view, with no name
+    # filtering, and the same request fires a full reindex. Without this filter
+    # every scratch table in the source schema becomes a retrieval candidate.
+    # On the EKYC datasource that meant 6 of 45 indexed tables were content-free
+    # (TEST_PRIV, TEST_NASER, naser, TEMP_NRB_TO_RB, TEMP_FOREIGN_TO_RB,
+    # TEMP_PEP_IP_MAKE_NO), and _build_table_document renders such a table as a
+    # bare keyword list:
+    #
+    #     TABLE: TEMP_NRB_TO_RB / SCHEMA: EKYC / COLUMNS:
+    #       - ACCOUNT_NUMBER  - ACCOUNT_OPEN_DATE  - DISTRICT  - GENDER ...
+    #
+    # That is not a weak match, it is a DANGEROUSLY STRONG one: every token is a
+    # query term with no prose diluting it, while a properly documented table
+    # spreads its signal over kilobytes of description. Measured on
+    # nl_query_history.tables_selected, these six were displacing real business
+    # tables out of the fixed top-12 in 63-100% of questions — `applicant` and
+    # `account` were being evicted from questions that needed exactly them.
+    #
+    # Deliberately NOT keyed on a name pattern (TEMP_/TEST_): brittle, and it
+    # would have missed `naser`. "Has a human written anything about it" is the
+    # property that actually matters.
+    #
+    # The stub table_annotations rows are left alone — they are M2's "here is
+    # what is undocumented" signal and the Schema Drift tab renders them. Only
+    # the EMBEDDING is withheld, and annotating the table makes it eligible
+    # again on the next index with no further action.
+    tbl_result = await db.execute(text(_ANNOTATION_ROWS_SQL), params)
+    all_annotation_rows = tbl_result.mappings().all()
+
+    tables = [
+        r for r in all_annotation_rows
+        if is_indexable_table(r["table_description"], r["has_annotated_column"])
+    ]
+    _kept = {r["table_name"] for r in tables}
+    skipped_undocumented = [
+        r["table_name"] for r in all_annotation_rows if r["table_name"] not in _kept
+    ]
+    if skipped_undocumented:
+        logger.info(
+            "index_schema: skipping %d undocumented table(s) for ds=%s schema=%s "
+            "— no description and no annotated columns, so they carry no curated "
+            "signal and would only displace documented tables in retrieval: %s",
+            len(skipped_undocumented), datasource_id, schema_name,
+            sorted(skipped_undocumented),
+        )
 
     if not tables:
-        logger.warning(
-            "index_schema: no annotated tables for ds=%s schema=%s.",
-            datasource_id, schema_name,
-        )
+        # FAIL CLOSED, but say WHY.
+        #
+        # Two distinct situations reach here and they need different messages,
+        # because "0 tables indexed" on its own reads as a broken product:
+        #   - nothing is annotated at all (a schema nobody has touched), or
+        #   - annotation ROWS exist for every table but not one of them carries
+        #     a description or a single annotated column — the shape
+        #     reconcile_deviations produces on a freshly-onboarded datasource.
+        # The second is by far the more confusing, because the Tables grid is
+        # full and the Schema Drift tab looks healthy, yet retrieval finds
+        # nothing. Naming the cause turns it into an instruction.
+        if skipped_undocumented:
+            reason = (
+                f"all {len(skipped_undocumented)} table annotation(s) are "
+                f"undocumented — none has a description or any annotated column"
+            )
+            logger.warning(
+                "index_schema: nothing indexed for ds=%s schema=%s — %s. "
+                "Annotate at least one table (or run AI-assisted generation) "
+                "before querying this schema.",
+                datasource_id, schema_name, reason,
+            )
+        else:
+            reason = "no annotated tables found"
+            logger.warning(
+                "index_schema: no annotated tables for ds=%s schema=%s.",
+                datasource_id, schema_name,
+            )
         # US 116892 — the degenerate case of the eviction below: EVERY table in
         # the schema is now stale (or its annotations were removed), so nothing
         # should remain indexed. Returning early without this would leave every
@@ -348,7 +495,7 @@ async def index_schema(
         return {
             "indexed_tables": 0,
             "evicted_tables": evicted,
-            "age_graph": "skipped (no annotations found)",
+            "age_graph": f"skipped ({reason})",
         }
 
     # ── 2. Fetch ALL column annotations for the schema in one query ───────────
@@ -364,12 +511,16 @@ async def index_schema(
               -- schema context, so indexing it here is equivalent to showing
               -- it to the model. See column_governance.py for the policy and
               -- why this is only one of three layers.
-              -- TEMP: enforcement disabled at the user's request (column
-              -- classification was blocking legitimate queries too eagerly).
-              -- TODO(next sprint): re-enable — restore this line:
-              --   AND sensitivity_tag IS DISTINCT FROM 'restricted'
-              -- and see column_governance.py::load_governance() and this
-              -- file's other two occurrences of the same clause.
+              --
+              -- NO CLEARANCE IS PASSED HERE, deliberately. m3_table_embeddings
+              -- is ONE index shared by every caller, so it has to be built at
+              -- the strictest setting — a cleared user reaching a restricted
+              -- column through a per-request DDL is fine, an uncleared one
+              -- reaching it through a shared index is not. Retrieval only
+              -- picks TABLES, so nothing is lost by omitting the column here.
+              -- index_single_table below must agree, or a single-table save
+              -- would re-add exactly what a full reindex removed.
+              AND (NOT :hide_restricted OR sensitivity_tag IS DISTINCT FROM 'restricted')
             ORDER BY table_name, column_name
         """),
         params,
@@ -379,11 +530,27 @@ async def index_schema(
         cols_by_table.setdefault(row["table_name"], []).append(dict(row))
 
     # ── 3. Fetch FK relationships for the schema in one query ─────────────────
+    # DISTINCT + ORDER BY are both load-bearing, for different reasons.
+    #
+    # DISTINCT: table_relationships genuinely holds duplicates — measured 38
+    # rows for 19 distinct relationships on EKYC, 14 for 7 on InsightX, with a
+    # single table carrying 14 FK rows. Each duplicate renders another
+    # identical line in the document's RELATIONSHIPS section, diluting the
+    # table's real signal with repetition.
+    #
+    # ORDER BY: without it Postgres may return these rows in any order, so
+    # _build_table_document emits the FK lines in a different sequence run to
+    # run. That is harmless while every table is re-embedded unconditionally,
+    # but the incremental path below decides what to re-embed by comparing the
+    # new document against the stored one — an unordered query would make
+    # every table with more than one FK look changed on every single run,
+    # silently defeating the optimisation.
     rel_result = await db.execute(
         text("""
-            SELECT from_table, from_column, to_table, to_column
+            SELECT DISTINCT from_table, from_column, to_table, to_column
             FROM table_relationships
             WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
+            ORDER BY from_table, from_column, to_table, to_column
         """),
         params,
     )
@@ -405,22 +572,72 @@ async def index_schema(
         table_names.append(tname)
         doc_texts.append(doc)
 
-    # ── 5. Batch embed all documents in a single Ollama call ──────────────────
-    # M9 — factory picks the tenant's chosen embed model + base_url.
-    embedder = await get_embeddings(tenant_id=tenant_id, db=db)
+    # ── 4b. Skip tables whose document is byte-identical to what is indexed ───
+    #
+    # This routine used to re-embed every table on every call, and it is called
+    # far more often than "a schema changed": the chat page fires it on every
+    # datasource+schema selection. On a 29-table schema that is ~13s of work
+    # against an Ollama host this deployment shares across models from 3B to
+    # 120B parameters, to produce vectors identical to the ones already stored.
+    #
+    # embedded_text holds the exact document that produced each stored vector,
+    # so comparing against it catches description edits, column annotation
+    # edits, FK changes AND deletions uniformly, with no new column, no
+    # migration and no timestamp bookkeeping. See needs_reembed().
+    existing_docs: dict[str, str] = {}
+    if not force:
+        try:
+            existing_docs = {
+                r["table_name"]: r["embedded_text"]
+                for r in (await db.execute(
+                    text("""
+                        SELECT table_name, embedded_text
+                        FROM m3_table_embeddings
+                        WHERE datasource_id = :ds_id
+                          AND tenant_id     = :tid
+                          AND schema_name   = :schema
+                    """),
+                    params,
+                )).mappings().all()
+            }
+        except Exception as exc:
+            # Fall back to re-embedding everything: correct, just slower. A
+            # failure to read the CACHE must never fail the index itself.
+            logger.warning(
+                "Could not read existing embedding documents for %s (%s) — "
+                "re-embedding the whole schema.", schema_name, exc,
+            )
+            existing_docs = {}
 
-    try:
-        vectors: list[list[float]] = await embedder.aembed_documents(doc_texts)
-    except Exception as exc:
-        logger.error(
-            "Batch embedding failed for schema %s/%s: %s — index aborted.",
-            datasource_id, schema_name, exc,
+    pending = [
+        (tname, doc)
+        for tname, doc in zip(table_names, doc_texts)
+        if force or needs_reembed(doc, existing_docs.get(tname))
+    ]
+    skipped_unchanged = len(table_names) - len(pending)
+
+    # ── 5. Batch embed the changed documents in a single Ollama call ──────────
+    # M9 — factory picks the tenant's chosen embed model + base_url.
+    vectors: list[list[float]] = []
+    if pending:
+        embedder = await get_embeddings(tenant_id=tenant_id, db=db)
+        try:
+            vectors = await embedder.aembed_documents([d for _, d in pending])
+        except Exception as exc:
+            logger.error(
+                "Batch embedding failed for schema %s/%s: %s — index aborted.",
+                datasource_id, schema_name, exc,
+            )
+            return {"indexed_tables": 0, "age_graph": "skipped (embedding error)"}
+    else:
+        logger.info(
+            "Schema index for %s/%s: all %d table document(s) unchanged — "
+            "nothing to embed.", datasource_id, schema_name, len(table_names),
         )
-        return {"indexed_tables": 0, "age_graph": "skipped (embedding error)"}
 
     # ── 6. Upsert each (document, vector) pair into m3_table_embeddings ───────
     indexed = 0
-    for tname, doc_text, vector in zip(table_names, doc_texts, vectors):
+    for (tname, doc_text), vector in zip(pending, vectors):
         vec_str = "[" + ",".join(str(v) for v in vector) + "]"
         try:
             await db.execute(
@@ -496,6 +713,15 @@ async def index_schema(
                   AND schema_name   = :schema
                   AND table_name <> ALL(:keep)
             """),
+            # `table_names` — the FULL indexable set — NOT `pending`.
+            #
+            # This is the single most dangerous line in the incremental path.
+            # `pending` holds only the tables whose document changed, so
+            # passing it here would delete every UNCHANGED table's embedding
+            # on every run: the better the incremental skip works, the more of
+            # the index it would destroy, and a 39-table schema would silently
+            # collapse to whatever was edited last. Pinned by
+            # tests/test_index_freshness.py.
             {**params, "keep": table_names},
         )
         evicted = evict.rowcount or 0
@@ -516,12 +742,204 @@ async def index_schema(
 
     await db.flush()
     logger.info(
-        "Schema index complete — ds=%s schema=%s: %d/%d tables indexed.",
-        datasource_id, schema_name, indexed, len(table_names),
+        "Schema index complete — ds=%s schema=%s: %d table(s) indexed "
+        "(%d re-embedded, %d unchanged), %d evicted.",
+        datasource_id, schema_name,
+        indexed + skipped_unchanged, indexed, skipped_unchanged, evicted,
     )
 
-    age_status = await _build_age_graph(ds_uuid, tenant_id, schema_name, db)
-    return {"indexed_tables": indexed, "evicted_tables": evicted, "age_graph": age_status}
+    # Rebuild the AGE join graph only when something actually moved.
+    #
+    # _build_age_graph PURGES this datasource+schema's slice and rebuilds it,
+    # and its own documented failure mode is that a failed rebuild leaves the
+    # slice EMPTY — join hints silently vanish until the next successful
+    # index. That was an acceptable risk when indexing was a deliberate,
+    # occasional admin action; it is not one to take on every chat message now
+    # that this routine is cheap enough to call routinely. Nothing that feeds
+    # the graph (table_relationships) can have changed if no document changed
+    # and nothing was evicted.
+    if force or pending or evicted:
+        age_status = await _build_age_graph(ds_uuid, tenant_id, schema_name, db)
+    else:
+        age_status = "skipped (nothing changed)"
+
+    return {
+        # Tables present in the index after this run — NOT the number embedded.
+        # Callers and the UI use this as "how much of the schema is queryable",
+        # which must not drop to 0 just because a run had nothing to do.
+        "indexed_tables":    indexed + skipped_unchanged,
+        "reembedded_tables": indexed,
+        "skipped_unchanged": skipped_unchanged,
+        "evicted_tables":    evicted,
+        "age_graph":         age_status,
+    }
+
+
+async def reconcile_index_membership(
+    datasource_id: str,
+    schema_name:   str,
+    tenant_id:     str,
+    db:            AsyncSession,
+) -> dict:
+    """
+    CHEAP. Answer "is the index made of the right tables?" and fix it if not.
+
+    Metadata-DB only - no embedding model, no live datasource connection, no
+    AGE. Two SELECTs and a conditional DELETE, all on indexed columns. That is
+    what makes it safe to run inline on every question, which is the point: an
+    embedding row for a table that should no longer be indexed does not merely
+    go unused, it actively competes for the fixed 12 retrieval slots and
+    evicts a real business table from the prompt. Measured on this deployment,
+    89 undocumented ORBHRM tables were doing exactly that, and the only way to
+    clear them was an admin remembering to call POST /index by hand.
+
+    Deliberately MEMBERSHIP, not content freshness. Whether a table's
+    description changed is already covered by index_single_table (fired on
+    every annotation save) and by the now-incremental index_schema; asking
+    that question here would put a multi-way timestamp join on the latency
+    path of every chat message to detect something another trigger already
+    handles.
+
+    Returns {"evicted", "indexable_count", "embedded_count", "missing"}.
+    """
+    ds_id_str = str(uuid.UUID(datasource_id))
+    params = {"ds_id": ds_id_str, "tid": tenant_id, "schema": schema_name}
+
+    rows = (await db.execute(text(_ANNOTATION_ROWS_SQL), params)).mappings().all()
+    # The same Python predicate index_schema uses - not a re-expression of it
+    # in SQL, which is how the two would drift apart.
+    indexable = {
+        r["table_name"] for r in rows
+        if is_indexable_table(r["table_description"], r["has_annotated_column"])
+    }
+
+    embedded = {
+        r[0] for r in (await db.execute(
+            text("""
+                SELECT table_name FROM m3_table_embeddings
+                WHERE datasource_id = :ds_id
+                  AND tenant_id     = :tid
+                  AND schema_name   = :schema
+            """),
+            params,
+        )).all()
+    }
+
+    to_evict = embedded - indexable
+    evicted = 0
+    if to_evict:
+        # Only issue the DELETE when there is something to delete. This runs
+        # inside the live query's transaction, which then goes on to make
+        # several multi-second LLM calls - an unconditional DELETE would take
+        # row locks on m3_table_embeddings and hold them for that whole time,
+        # on every question, to accomplish nothing.
+        result = await db.execute(
+            text("""
+                DELETE FROM m3_table_embeddings
+                WHERE datasource_id = :ds_id
+                  AND tenant_id     = :tid
+                  AND schema_name   = :schema
+                  AND table_name    = ANY(:evict)
+            """),
+            {**params, "evict": sorted(to_evict)},
+        )
+        evicted = result.rowcount or 0
+        await db.flush()
+        logger.info(
+            "Evicted %d embedding row(s) for ds=%s schema=%s - no longer "
+            "indexable (stale, or annotations removed): %s",
+            evicted, datasource_id, schema_name, sorted(to_evict),
+        )
+
+    return {
+        "evicted":         evicted,
+        "indexable_count": len(indexable),
+        "embedded_count":  len(embedded - to_evict),
+        "missing":         sorted(indexable - embedded),
+    }
+
+
+async def ensure_index_fresh(
+    datasource_id: str,
+    schema_name:   str,
+    tenant_id:     str,
+    db:            AsyncSession,
+) -> dict:
+    """
+    The single place the query path keeps its retrieval index honest.
+
+    Called from context_loader (and the SQL-preview path), so it covers socket
+    chat, REST /query, resumed conversations AND the external API - every one
+    of which routes through the graph. Previously the only automatic trigger
+    was the chat page firing POST /index on datasource selection, which misses
+    a resumed conversation entirely and cannot cover the external API at all.
+
+    Two tiers, because they have very different costs:
+      - membership is always reconciled (cheap, and a stale row actively
+        poisons retrieval, so it must never be skipped);
+      - embedding runs inline ONLY when there is nothing to retrieve with at
+        all, which is the pre-existing behaviour for an unindexed schema. If
+        the index is merely incomplete the question proceeds against what is
+        already there rather than blocking on Ollama, and the gap is closed by
+        the next annotation save or /index call.
+
+    Never raises: table_selector already degrades to an alphabetical listing,
+    so a failure here must cost retrieval quality, not the user's question.
+    """
+    try:
+        membership = await reconcile_index_membership(
+            datasource_id, schema_name, tenant_id, db
+        )
+    except Exception as exc:
+        logger.warning(
+            "Index membership check failed for %s/%s (%s) - proceeding with "
+            "the index as-is.", datasource_id, schema_name, exc,
+        )
+        return {"evicted": 0, "indexed": 0, "status": "check-failed"}
+
+    if membership["indexable_count"] == 0:
+        # Fail closed, and say why - the same distinction index_schema draws.
+        # Silence here reads as "retrieval is broken" when the real answer is
+        # "nothing in this schema has been documented yet".
+        logger.warning(
+            "No indexable tables for ds=%s schema=%s - none has a description "
+            "or any annotated column. Annotate at least one table (or run "
+            "AI-assisted generation) before querying this schema.",
+            datasource_id, schema_name,
+        )
+        return {**membership, "indexed": 0, "status": "nothing-indexable"}
+
+    if membership["embedded_count"] == 0 and membership["missing"]:
+        # Nothing to retrieve with. Block, exactly as the old
+        # `emb_count == 0` auto-index did - the first question on a fresh
+        # schema has always paid this, and the alternative is answering it
+        # against an empty index.
+        logger.info(
+            "Schema %s/%s has no usable embeddings - indexing inline.",
+            datasource_id, schema_name,
+        )
+        try:
+            result = await index_schema(datasource_id, schema_name, tenant_id, db)
+            return {**membership, "indexed": result.get("indexed_tables", 0),
+                    "status": "indexed-inline"}
+        except Exception as exc:
+            logger.warning(
+                "Auto-index failed (%s) - proceeding without embeddings.", exc,
+            )
+            return {**membership, "indexed": 0, "status": "index-failed"}
+
+    if membership["missing"]:
+        # Partial index. Usable, so do not make the user wait; just say so.
+        logger.info(
+            "Schema %s/%s is missing %d table(s) from its index (%s) - "
+            "answering with the %d already indexed. They will be picked up by "
+            "the next annotation save or /index call.",
+            datasource_id, schema_name, len(membership["missing"]),
+            membership["missing"][:10], membership["embedded_count"],
+        )
+        return {**membership, "indexed": 0, "status": "partial"}
+
+    return {**membership, "indexed": 0, "status": "fresh"}
 
 
 async def index_single_table(
@@ -545,6 +963,8 @@ async def index_single_table(
         "tid":    tenant_id,
         "schema": schema_name,
         "tname":  table_name,
+        # Same shared index, same strictest setting as index_schema.
+        "hide_restricted": hide_restricted_columns(None),
     }
 
     # Table description
@@ -572,29 +992,55 @@ async def index_single_table(
             WHERE datasource_id = :ds_id AND tenant_id = :tid
               AND schema_name = :schema AND table_name = :tname
               AND (is_stale = false OR is_stale IS NULL)
-              -- Governance — see index_schema's equivalent filter.
-              -- TEMP: enforcement disabled, see that filter's comment.
-              -- TODO(next sprint): restore AND sensitivity_tag IS DISTINCT FROM 'restricted'
+              -- Governance — see index_schema's equivalent filter, including
+              -- why this one also takes no clearance: same shared index, so
+              -- the two must agree exactly.
+              AND (NOT :hide_restricted OR sensitivity_tag IS DISTINCT FROM 'restricted')
             ORDER BY column_name
         """),
         params,
     )
     cols = [dict(r) for r in col_result.mappings().all()]
 
-    # FK relationships for this table
+    # FK relationships for this table.
+    #
+    # DISTINCT + ORDER BY for the same two reasons index_schema's equivalent
+    # query carries them, and this path needs them just as much: it runs on
+    # every annotation save. table_relationships genuinely holds duplicate rows
+    # (measured 38 for 19 distinct relationships on EKYC), each of which
+    # renders another identical line in the document's RELATIONSHIPS section;
+    # and without an explicit order Postgres may return them differently run to
+    # run, which makes needs_reembed() see a changed document for every table
+    # with more than one FK and re-embed it pointlessly.
     rel_result = await db.execute(
         text("""
-            SELECT from_table, from_column, to_table, to_column
+            SELECT DISTINCT from_table, from_column, to_table, to_column
             FROM table_relationships
             WHERE datasource_id = :ds_id AND tenant_id = :tid
               AND schema_name = :schema AND from_table = :tname
+            ORDER BY from_table, from_column, to_table, to_column
         """),
         params,
     )
     rels = [dict(r) for r in rel_result.mappings().all()]
 
-    if not tdesc and not cols:
-        # US 116892 — reached when this table is now stale (the is_stale
+    # WIDENED from `not tdesc and not cols` to also cover the case where column
+    # ROWS exist but not one of them carries any annotation text.
+    #
+    # That is exactly the shape reconcile_deviations produces: a stub
+    # TableAnnotation with description=NULL plus one ColumnAnnotation per live
+    # column, each with annotation=NULL but a real data_type. The old condition
+    # saw a non-empty `cols` and indexed the table, whose document then rendered
+    # as a bare keyword list — the strongest possible false match for a
+    # keyword-shaped question, and measurably displacing real business tables
+    # out of the fixed top-12. See index_schema's content-filter comment for the
+    # full measurement.
+    #
+    # Both paths must agree on what "indexable" means, or a single-table save
+    # would silently re-introduce a row that a full reindex had just evicted.
+    has_annotated_column = any((c.get("annotation") or "").strip() for c in cols)
+    if not is_indexable_table(tdesc, has_annotated_column):
+        # US 116892 — also reached when this table is now stale (the is_stale
         # filters above matched nothing) or its annotations were deleted.
         # Either way it must not stay in the vector index: the row would keep
         # being retrieved for NL-to-SQL with its old, now-wrong content. Same
@@ -753,11 +1199,59 @@ async def _build_age_graph(
         if not relationships:
             return "skipped (no relationships in table_relationships)"
 
-        loop   = asyncio.get_event_loop()
+        loop = asyncio.get_event_loop()
+        sync_url = settings.database_url.replace("+asyncpg", "")
+
+        # PURGE BEFORE REBUILD — do not remove this, and do not "optimise" it
+        # away because build_schema_graph_sync uses MERGE.
+        #
+        # AGE's MERGE does NOT reliably upsert. Measured on the live shared
+        # database: 154 Table vertices for 77 distinct tables (every one
+        # duplicated), and 50 JOINS_ON edges that were exact duplicates —
+        # identical endpoints AND identical properties. Each reindex had been
+        # appending another copy rather than matching the existing one.
+        #
+        # That is not merely untidy. It BREAKS find_join_paths_sync outright:
+        # AGE's variable-length traversal keeps a local vertex cache keyed by
+        # id, and a duplicated logical vertex makes it abort the whole query
+        # with 'insert_vertex_entry: failed due to duplicate'. The per-pair
+        # exception handler there logs at DEBUG and moves on, so the symptom
+        # was silent — every join-path lookup for the affected datasource fell
+        # back to flat SQL, exactly as if no graph existed. This is the same
+        # family of AGE defect as the shortestPath() and path-variable bugs
+        # already documented in schema_graph.py, and it is why that module
+        # avoids anything cleverer than a plain MATCH.
+        #
+        # Purging first makes the rebuild idempotent BY CONSTRUCTION instead of
+        # relying on MERGE semantics AGE does not honour. Nothing is lost: this
+        # function rebuilds every relationship for the (datasource, tenant,
+        # schema) it just purged, from table_relationships, which is the single
+        # source of truth for that graph. It is the same purge-then-write shape
+        # `_purge_stale_graphs` already uses on a connection repoint, and that
+        # the knowledge-graph AGE projection uses on every discovery run.
+        #
+        # FAILURE MODE, deliberately chosen: if the purge succeeds and the
+        # rebuild below then fails, this datasource+schema is left with an
+        # EMPTY graph slice rather than the previous one. That is the better of
+        # the two outcomes. An empty slice makes find_join_paths_sync find
+        # nothing and fall through to the flat `table_relationships` query,
+        # which is the documented graceful fallback and returns CORRECT data; a
+        # surviving stale slice feeds the SQL generator join hints for foreign
+        # keys that may no longer exist. The next successful index run restores
+        # it either way.
+        await loop.run_in_executor(
+            None,
+            purge_schema_graph_sync,
+            sync_url,
+            str(ds_uuid),
+            tenant_id,
+            schema_name,
+        )
+
         result = await loop.run_in_executor(
             None,
             build_schema_graph_sync,
-            settings.database_url.replace("+asyncpg", ""),
+            sync_url,
             relationships,
             str(ds_uuid),
             tenant_id,
@@ -867,6 +1361,7 @@ async def get_known_columns(
     tenant_id:     str,
     table_names:   list[str],
     db:            AsyncSession,
+    clearance:     Optional[Clearance] = None,
 ) -> dict[str, set[str]]:
     """
     Returns {table_name: {column_name, ...}} for exactly the columns that get
@@ -899,8 +1394,24 @@ async def get_known_columns(
               -- model that somehow named one look legitimate. Excluding them
               -- means such a reference is flagged — the filtering reinforces
               -- itself rather than depending on a single check.
+              --
+              -- This comment described a filter that WAS NEVER HERE. Verified
+              -- against git history: the commit that added the clause to the
+              -- three sibling queries never added it to this one, so the claim
+              -- was aspirational from the first day. The clause below is what
+              -- finally makes it true.
+              --
+              -- MUST receive the same clearance as build_schema_context for
+              -- the same request. If they disagree, a cleared user's perfectly
+              -- legitimate reference to a restricted column is reported as a
+              -- hallucination and the turn fails for a reason nobody can see.
+              AND (NOT :hide_restricted OR sensitivity_tag IS DISTINCT FROM 'restricted')
         """),
-        {"ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name, "tables": table_names},
+        {
+            "ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name,
+            "tables": table_names,
+            "hide_restricted": hide_restricted_columns(clearance),
+        },
     )
     known: dict[str, set[str]] = {}
     for r in result.mappings().all():
@@ -1005,6 +1516,7 @@ async def build_schema_context(
     table_names:   list[str],
     db:            AsyncSession,
     engine:        str = "postgresql",   # NEW — controls Oracle identifier quoting
+    clearance:     Optional[Clearance] = None,
 ) -> tuple[str, list[dict]]:
     """
     Build the schema context string passed to the LLM.
@@ -1059,12 +1571,18 @@ async def build_schema_context(
               -- twin of the index-time filter above — both are needed,
               -- because an index built before a column was classified would
               -- otherwise keep leaking it until someone reindexed.
-              -- TEMP: enforcement disabled, see the other two occurrences'
-              -- comments in this file. TODO(next sprint): restore
-              --   AND sensitivity_tag IS DISTINCT FROM 'restricted'
+              --
+              -- PER-REQUEST clearance, unlike the two index queries: this
+              -- output goes to one caller, so a cleared one may see it.
+              -- get_known_columns must be called with the same clearance.
+              AND (NOT :hide_restricted OR sensitivity_tag IS DISTINCT FROM 'restricted')
             ORDER BY table_name, column_name
         """),
-        {"ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name, "tables": table_names},
+        {
+            "ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name,
+            "tables": table_names,
+            "hide_restricted": hide_restricted_columns(clearance),
+        },
     )
     col_annots: dict[str, list[dict]] = {}
     for r in ca_result.mappings().all():
@@ -1218,6 +1736,10 @@ async def _get_join_paths(
             return None
         return {**edge, "from_table": ft, "to_table": tt}
 
+    # Initialised here so the union at the bottom is reachable on EVERY path,
+    # including the one where AGE raises.
+    age_edges: list[dict] = []
+
     try:
         loop  = asyncio.get_event_loop()
         raw_paths = await loop.run_in_executor(
@@ -1257,23 +1779,21 @@ async def _get_join_paths(
                 "— they have no DDL in this prompt (B2).",
                 dropped, out_of_scope,
             )
+        age_edges = in_scope
         if in_scope:
             logger.warning(
                 "Join paths resolved via Apache AGE: %d edge(s) for tables %s.",
                 len(in_scope), table_names,
             )
-            return in_scope
-        # Everything was out of scope — fall through to the SQL fallback,
-        # which applies the same selected-tables filter.
- 
-        # AGE ran without raising, but shortestPath found no edges at all —
-        # this happens when the graph is empty, or none of the selected
-        # tables have a JOINS_ON path between them yet.
-        logger.warning(
-            "Apache AGE returned no join paths for tables %s — falling back "
-            "to table_relationships.",
-            table_names,
-        )
+        else:
+            # AGE ran without raising but found no usable edges — the graph is
+            # empty for this datasource, or none of the selected tables have a
+            # JOINS_ON path between them yet.
+            logger.warning(
+                "Apache AGE returned no join paths for tables %s — using "
+                "table_relationships only.",
+                table_names,
+            )
     except Exception as e:
         # AGE unavailable: extension not loaded, LOAD 'age' permission
         # denied, graph doesn't exist, or any other connection/query error.
@@ -1289,11 +1809,38 @@ async def _get_join_paths(
     # branch above before the scope check, so a casing mismatch can't zero
     # this out the same way it zeroed out AGE.
     fallback_edges = [c for c in (_canonicalize(r) for r in sql_fallback) if c is not None]
+
+    # UNION, not fallback. This used to `return in_scope` the moment AGE
+    # produced anything, so the flat table_relationships result was consulted
+    # only when AGE came back empty or raised.
+    #
+    # The two sources are not substitutes, they are complementary:
+    #   - AGE walks JOINS_ON up to max_hops and returns the SHORTEST path per
+    #     pair, then dedup_edges collapses it further — roughly a spanning
+    #     tree. Its unique value is MULTI-HOP bridges, which a one-hop SQL
+    #     query cannot see at all.
+    #   - The flat query returns EVERY direct FK among the selected tables.
+    #     Its unique value is completeness at one hop.
+    #
+    # Preferring AGE therefore threw away real join hints. Measured on a live
+    # 12-table selection: AGE 4 edges vs the flat query's 12, for the same
+    # tables — and the model only ever saw the 4. That deficit was invisible
+    # while AGE was broken (it returned nothing, so the flat result was always
+    # used); repairing AGE is what exposed it.
+    #
+    # The union is a strict superset of either source, so this can only ADD
+    # correct hints. dedup_edges collapses the overlap on a
+    # direction-agnostic (table, column) key, which is what keeps this from
+    # reintroducing the duplicate spam that made pre-dedup logs report 54
+    # edges for what was really a handful.
+    edges = dedup_edges(age_edges + fallback_edges)
     logger.warning(
-        "Join paths resolved via flat SQL fallback: %d edge(s) for tables %s.",
-        len(fallback_edges), table_names,
+        "Join paths for tables %s: %d edge(s) — %d from Apache AGE (multi-hop), "
+        "%d from table_relationships (direct FKs), %d after dedup.",
+        table_names, len(edges), len(age_edges), len(fallback_edges),
+        len(edges),
     )
-    return fallback_edges
+    return edges
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 4.  Build the LLM prompt

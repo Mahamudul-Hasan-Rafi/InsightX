@@ -25,6 +25,7 @@ from app.modules.nl_query.result_cache import (
 )
 from app.modules.nl_query.agent.graph import get_graph
 from app.modules.nl_query.service import _initial_state
+from app.core.clearance import Clearance
 
 logger = logging.getLogger(__name__)
 
@@ -436,6 +437,7 @@ async def run_message_pipeline(
     user_name:       str | None = None,
     ip_address:      str | None = None,
     allowed_tables:  set[str] | None = None,
+    clearance:       Clearance | None = None,
     glossary_term_ids: list[str] | None = None,
 ) -> AsyncGenerator[tuple[str, dict], None]:
     """
@@ -563,10 +565,16 @@ async def run_message_pipeline(
             # than resurrecting stale context past the invalidation.
             ctx_version = await get_context_version(str(datasource_id), db)
             cache_key = make_cache_key(
+                # Clearance is part of the key for the same reason
+                # allowed_tables is: without it, an uncleared user could be
+                # served a cleared colleague's UNMASKED rows straight from the
+                # cache, never reaching the executor that would have masked
+                # them. See result_cache.make_key().
                 question=question,
                 datasource_id=str(datasource_id),
                 schema_name=schema_name,
                 allowed_tables=allowed_tables,
+                clearance=clearance,
                 context_version=ctx_version,
             )
             cached = cache.get(cache_key)
@@ -591,6 +599,7 @@ async def run_message_pipeline(
                 datasource_id, schema_name, question, tenant_id, user_id,
                 history=history_messages,
                 allowed_tables=allowed_tables,
+                clearance=clearance,
                 glossary_context=glossary_context,
                 conversation_id=str(conv_uuid),
             )

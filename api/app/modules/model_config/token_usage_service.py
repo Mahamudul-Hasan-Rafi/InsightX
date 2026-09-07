@@ -90,9 +90,26 @@ async def _get_pricing_map(
     Returns {model_id: ModelPricing} for the current tenant, cached for
     _CATALOG_TTL_SECONDS.
 
-    Returns an empty dict on any failure — the caller treats "no known
-    price" as $0.00, which is safe (a cost of 0 is honest for unknown
-    models rather than blocking the log write).
+    Merges TWO OpenRouter catalogs into one map: the chat catalog
+    (`list_catalog`, `GET /models`) and the embedding catalog
+    (`list_embed_catalog`, `GET /embeddings/models` — a genuinely separate
+    endpoint; the chat catalog doesn't list embedding models at all, so
+    without this an OpenRouter embed call would always price at $0). Model
+    ids are unique across OpenRouter's whole catalog, so merging into one
+    dict is safe — a chat id like `openai/gpt-4o` cannot collide with an
+    embed id like `baai/bge-m3`. Embedding entries carry `completion=None`
+    and `cache_read=None` because embeddings have no output-token side and
+    no prompt cache; `_estimate_cost_usd` already skips both terms when they
+    are None, so it needed no change.
+
+    Each fetch is guarded independently so a temporary failure in one
+    doesn't blank out pricing for the other. Only if BOTH produce nothing
+    does this fall back to the stale cached map — stale-but-real pricing
+    beats silently costing every call at $0.
+
+    Returns an empty dict when there is no key to fetch with — the caller
+    treats "no known price" as $0.00, which is honest for an unknown model
+    rather than blocking the log write.
     """
     now = time.monotonic()
     hit = _catalog_cache.get(tenant_id)
@@ -117,37 +134,71 @@ async def _get_pricing_map(
         if not api_key:
             _catalog_cache[tenant_id] = (now, {})
             return {}
-        raw = await openrouter_client.list_catalog(api_key, cfg.openrouter_endpoint)
-        if raw is None:
-            # Non-fatal: reuse the previous cached map if we have one, else
-            # empty. This means a temporary OpenRouter outage doesn't blank
-            # out cost estimates.
-            if hit is not None:
-                return hit[1]
-            _catalog_cache[tenant_id] = (now, {})
-            return {}
     except Exception:  # pragma: no cover — belt-and-braces
-        logger.exception("Failed to refresh OpenRouter catalog price cache for %s", tenant_id)
+        logger.exception(
+            "Failed to resolve OpenRouter credentials for the pricing cache for %s",
+            tenant_id,
+        )
         if hit is not None:
             return hit[1]
         return {}
 
     pricing: dict[str, ModelPricing] = {}
-    for entry in raw:
-        model_id = entry.get("id")
-        if not model_id:
-            continue
-        p = entry.get("pricing") or {}
-        pricing[model_id] = ModelPricing(
-            prompt     = _safe_float(p.get("prompt")),
-            completion = _safe_float(p.get("completion")),
-            # Cache reads are billed at a steep discount (often ~10% of the
-            # prompt rate, sometimes free). Ignoring this field meant every
-            # cached input token was charged at full price — a systematic
-            # OVER-estimate, and the account this was measured against runs
-            # a cache hit rate in the tens of percent.
-            cache_read = _safe_float(p.get("input_cache_read")),
+
+    # ── Chat catalog ────────────────────────────────────────────────────
+    try:
+        raw_chat = await openrouter_client.list_catalog(api_key, cfg.openrouter_endpoint)
+        for entry in (raw_chat or []):
+            model_id = entry.get("id")
+            if not model_id:
+                continue
+            p = entry.get("pricing") or {}
+            pricing[model_id] = ModelPricing(
+                prompt     = _safe_float(p.get("prompt")),
+                completion = _safe_float(p.get("completion")),
+                # Cache reads are billed at a steep discount (often ~10% of the
+                # prompt rate, sometimes free). Ignoring this field meant every
+                # cached input token was charged at full price — a systematic
+                # OVER-estimate, and the account this was measured against runs
+                # a cache hit rate in the tens of percent.
+                cache_read = _safe_float(p.get("input_cache_read")),
+            )
+    except Exception:  # pragma: no cover — belt-and-braces
+        logger.warning(
+            "Failed to refresh OpenRouter CHAT catalog pricing for %s", tenant_id,
+            exc_info=True,
         )
+
+    # ── Embedding catalog ───────────────────────────────────────────────
+    # Separate endpoint, merged into the SAME map (see the docstring for why
+    # that's safe). completion/cache_read stay None: an embedding call has no
+    # output tokens and no prompt cache, and _estimate_cost_usd drops both
+    # terms when they're None.
+    try:
+        raw_embed = await openrouter_client.list_embed_catalog(api_key, cfg.openrouter_endpoint)
+        for entry in (raw_embed or []):
+            model_id = entry.get("id")
+            if not model_id:
+                continue
+            p = entry.get("pricing") or {}
+            pricing[model_id] = ModelPricing(
+                prompt     = _safe_float(p.get("prompt")),
+                completion = None,
+                cache_read = None,
+            )
+    except Exception:  # pragma: no cover — belt-and-braces
+        logger.warning(
+            "Failed to refresh OpenRouter EMBED catalog pricing for %s", tenant_id,
+            exc_info=True,
+        )
+
+    if not pricing and hit is not None:
+        # Both fetches came back empty or failed — prefer stale-but-real
+        # pricing over blanking every cost estimate to zero. Deliberately does
+        # NOT overwrite the cache, so the next call retries rather than
+        # locking the empty result in for a full TTL window.
+        return hit[1]
+
     _catalog_cache[tenant_id] = (now, pricing)
     return pricing
 

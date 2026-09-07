@@ -38,6 +38,7 @@ from langchain_core.runnables import RunnableConfig
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.llm_factory import get_chat, resolve_model_name
+from app.core.clearance import Clearance
 from app.modules.nl_query import context_builder
 from app.modules.nl_query.agent.state import (
     MAX_EXECUTION_RETRIES,
@@ -94,6 +95,10 @@ async def sql_generator_node(
         table_names=selected_tables,
         db=db,
         engine=engine,
+        # MUST match what syntax_validator passes to get_known_columns for this
+        # same turn. If the two disagree, a cleared caller's legitimate
+        # reference to a restricted column is reported as a hallucination.
+        clearance=Clearance.from_state(state),
     )
     conversation_history = context_builder.format_conversation_history(
         state.get("messages") or []

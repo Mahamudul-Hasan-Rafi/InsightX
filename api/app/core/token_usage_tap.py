@@ -231,34 +231,55 @@ class EmbeddingUsageTap(Embeddings):
     thread one through. Composition instead — delegate every call to the
     real embedder, then fire-and-forget a usage row.
 
-    No token counts: Ollama's embeddings API doesn't return usage the way
-    its chat completions do, so prompt/completion/total are always None and
-    cost is always $0 (record_usage_safe treats missing counts the same way
-    TokenUsageTap does for a provider that omits them) — this only restores
-    the call-count signal, not cost tracking.
+    Token counts come from one of two places depending on the provider, and
+    the difference is visible in the row's `is_estimated` flag:
+
+      - OpenRouter — `inner` is `llm_factory._OpenRouterEmbeddings`, which
+        exists precisely so the response's `usage` block survives; it exposes
+        `last_prompt_tokens`/`last_total_tokens` after each call. Those are
+        REAL counts, so the row is recorded with `is_estimated=False` and,
+        combined with `_get_pricing_map` now also loading OpenRouter's
+        embedding catalog, gets a real non-zero cost. This matters because
+        unlike Ollama, OpenRouter embeddings are genuinely billed.
+      - Ollama — no usage is reachable (see `_record` below), so the count is
+        approximated from input size and flagged `is_estimated=True`. Cost is
+        unaffected either way: local embeddings are free.
+
+    The attributes are read with `getattr(..., None)`, which keeps this class
+    generic over any inner implementation — `OllamaEmbeddings` simply doesn't
+    have them and the lookup returns None, falling through to the estimate.
 
     One row per embed_documents()/embed_query() CALL, not per document — a
-    batch embed of many columns (see column_embedder.py) logs as one row.
-    Accepted as the "lightweight" scope for this fix; no per-item batching
-    convention exists elsewhere in this codebase to model a finer-grained
-    approach on.
+    batch embed of many columns (see column_embedder.py) logs as one row
+    carrying that call's total usage. Accepted as the "lightweight" scope for
+    this fix; no per-item batching convention exists elsewhere in this
+    codebase to model a finer-grained approach on.
 
     Implements all four Embeddings methods (embed_documents/embed_query are
     @abstractmethod on the ABC even though every real call site in this
     codebase only ever calls the async pair).
     """
 
-    def __init__(self, inner: Embeddings, *, tenant_id: str, model_name: str) -> None:
-        self._inner      = inner
-        self._tenant_id   = tenant_id
-        self._model_name  = model_name
+    def __init__(
+        self,
+        inner: Embeddings,
+        *,
+        tenant_id: str,
+        provider_name: str,
+        model_name: str,
+    ) -> None:
+        self._inner         = inner
+        self._tenant_id      = tenant_id
+        self._provider_name  = provider_name
+        self._model_name     = model_name
 
     def _record(self, texts: list[str]) -> None:
         """
-        Log one embed call, with an ESTIMATED input-token count.
+        Log one embed call, preferring the provider's REAL token counts and
+        falling back to an estimate only when they're unreachable.
 
-        Why estimated: Ollama's /api/embed response does carry
-        `prompt_eval_count`, but langchain-ollama throws it away —
+        Why an estimate is ever needed: Ollama's /api/embed response does
+        carry `prompt_eval_count`, but langchain-ollama throws it away —
         OllamaEmbeddings.aembed_documents returns `response["embeddings"]`
         and nothing else, so the real number is genuinely unreachable
         without bypassing the client we deliberately route everything
@@ -267,23 +288,37 @@ class EmbeddingUsageTap(Embeddings):
         to a real and sometimes large workload, e.g. a full-schema reindex —
         approximate from input size and mark the row `is_estimated`.
 
-        This never affects COST: embeddings are local-only by design
-        (get_embeddings never returns a cloud embedder) and priced at $0.
-        It only stops the token count from silently omitting them.
+        OpenRouter needs no such fallback: `_OpenRouterEmbeddings` was
+        written specifically to keep the response's `usage` block, so its
+        counts are exact and the row is marked as such. Getting this
+        distinction right is what lets a future cost discrepancy be
+        attributed rather than guessed at — the same reason `is_estimated`
+        exists on the chat side.
         """
         from app.modules.model_config.token_usage_service import record_usage_safe
 
-        estimated = sum(len(t) for t in texts) // _ESTIMATED_CHARS_PER_TOKEN or None
+        real_prompt = getattr(self._inner, "last_prompt_tokens", None)
+        real_total  = getattr(self._inner, "last_total_tokens", None)
+
+        if real_prompt is not None or real_total is not None:
+            prompt_tokens = real_prompt
+            total_tokens  = real_total
+            is_estimated  = False
+        else:
+            estimated = sum(len(t) for t in texts) // _ESTIMATED_CHARS_PER_TOKEN or None
+            prompt_tokens = estimated
+            total_tokens  = estimated
+            is_estimated  = True
 
         _fire_and_forget(record_usage_safe(
             tenant_id     = self._tenant_id,
-            provider_name = "ollama",
+            provider_name = self._provider_name,
             use_case      = "embed",
             model_name    = self._model_name,
-            prompt_tokens     = estimated,
+            prompt_tokens     = prompt_tokens,
             completion_tokens = None,   # embeddings generate no output tokens
-            total_tokens      = estimated,
-            is_estimated      = True,
+            total_tokens      = total_tokens,
+            is_estimated      = is_estimated,
         ))
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:

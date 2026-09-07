@@ -99,7 +99,6 @@ minio==7.2.20
 multidict==6.6.4
 multiprocess==0.70.19
 mypy_extensions==1.1.0
-neo4j==5.26.0
 nest-asyncio==1.6.0
 networkx==3.6.1
 numexpr==2.14.1

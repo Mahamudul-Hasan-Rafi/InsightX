@@ -11,7 +11,13 @@ import uuid
 from typing import Any, AsyncGenerator
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from sqlalchemy import delete as sa_delete, select
+from sqlalchemy import (
+    delete as sa_delete,
+    or_ as sa_or,
+    select,
+    text,
+    update as sa_update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -20,6 +26,7 @@ from app.db.models.annotation import ColumnAnnotation, TableAnnotation, TableRel
 from app.db.session import AsyncSessionLocal
 from app.modules.annotations.schemas import (
     ColumnAnnotationItem,
+    MarkReviewedPayload,
     RelationshipCreatePayload,
     TableAnnotationPutPayload,
 )
@@ -209,6 +216,118 @@ async def get_schema_drift_summary(
         "schema_name":       schema_name,
         "tables":            tables,
         "drift_table_count": len(drift_tables),
+    }
+
+
+async def clear_needs_review(
+    datasource_id:  str,
+    schema_name:    str,
+    tenant_id:      str,
+    payload:        MarkReviewedPayload,
+    db:             AsyncSession,
+    allowed_tables: set[str] | None = None,
+) -> dict:
+    """
+    Clear pending review flags for a schema, or for specific tables in it.
+
+    WHY THIS EXISTS. `needs_review` had exactly two clear sites, both inside
+    put_table_annotations() — a manual per-table save. That is the right
+    "I reviewed this" signal for one table and completely unworkable for a
+    schema-wide flood: the pre-baseline detector flagged 485 of 494 EKYC
+    column rows, i.e. every column of every table, and clearing them meant
+    opening 44 tables and pressing Save on each.
+
+    WHAT IT MUST NOT TOUCH, and why each one matters:
+      - is_stale          structural fact — only a reconcile finding the item
+                          live again may clear it (see put_table_annotations'
+                          own comment). Clearing it here would resurrect
+                          dropped tables into the M3 context.
+      - data_type /       the baseline. Blanking these would make the very
+        last_verified_at  next scan re-report the whole schema as drift — the
+                          exact bug this endpoint exists to clean up after.
+      - annotation /      a human's work.
+        pii_flag /
+        sensitivity_tag
+
+    So this writes ONE boolean column on two tables and nothing else.
+
+    Filtering on `needs_review == True` means rowcount reports rows genuinely
+    changed rather than rows merely visited, which is what the caller reports
+    back to the user.
+    """
+    ds_uuid = _parse_uuid(datasource_id)
+
+    # Resolve the target set. `allowed_tables is None` is the unrestricted
+    # sentinel used throughout this codebase (guards.py) — an empty SET means
+    # "this user may see nothing", which is a real and different state.
+    requested: set[str] | None = (
+        {t for t in payload.table_names if t and t.strip()}
+        if payload.table_names is not None else None
+    )
+    targets: set[str] | None
+    if requested is not None and allowed_tables is not None:
+        targets = requested & allowed_tables
+    elif requested is not None:
+        targets = requested
+    elif allowed_tables is not None:
+        # Whole-schema clear by a caller with only partial table grants: scope
+        # to what they can actually see. Filtered IN the statement rather than
+        # after it, so an ungranted table is never written in the first place.
+        targets = set(allowed_tables)
+    else:
+        targets = None  # whole schema, unrestricted caller
+
+    if targets is not None and not targets:
+        # Nothing this caller may touch. Not an error — an empty result.
+        return {
+            "datasource_id": datasource_id, "schema_name": schema_name,
+            "tables_cleared": 0, "columns_cleared": 0, "tables_targeted": 0,
+        }
+
+    def _scope(model):
+        clauses = [
+            model.datasource_id == ds_uuid,
+            model.schema_name   == schema_name,
+            model.tenant_id     == tenant_id,
+            model.needs_review.is_(True),
+        ]
+        if targets is not None:
+            clauses.append(model.table_name.in_(sorted(targets)))
+        return clauses
+
+    col_res = await db.execute(
+        sa_update(ColumnAnnotation)
+        .where(*_scope(ColumnAnnotation))
+        .values(needs_review=False)
+        .execution_options(synchronize_session=False)
+    )
+    columns_cleared = col_res.rowcount or 0
+
+    tables_cleared = 0
+    if payload.include_tables:
+        tbl_res = await db.execute(
+            sa_update(TableAnnotation)
+            .where(*_scope(TableAnnotation))
+            .values(needs_review=False)
+            .execution_options(synchronize_session=False)
+        )
+        tables_cleared = tbl_res.rowcount or 0
+
+    await db.flush()
+
+    logger.info(
+        "Cleared needs_review for ds=%s schema=%s scope=%s: %d column(s), %d table(s).",
+        datasource_id, schema_name,
+        "all tables" if targets is None else f"{len(targets)} table(s)",
+        columns_cleared, tables_cleared,
+    )
+
+    return {
+        "datasource_id":   datasource_id,
+        "schema_name":     schema_name,
+        "tables_cleared":  tables_cleared,
+        "columns_cleared": columns_cleared,
+        "tables_targeted": len(targets) if targets is not None else 0,
     }
 
 
@@ -658,6 +777,27 @@ async def create_relationship(
 ) -> dict:
     ds_uuid = _parse_uuid(datasource_id)
 
+    # Idempotence guard. This endpoint had none: POSTing the same body twice
+    # stored the relationship twice, permanently, and because the duplicate is
+    # is_discovered=False the FK sync's cleanup never removes it either.
+    #
+    # Returning the EXISTING row rather than raising is deliberate — the caller
+    # asked for this relationship to exist, and it does. A 409 would make a
+    # double-submit look like a failure when nothing is wrong.
+    existing = (await db.execute(
+        select(TableRelationship).where(
+            TableRelationship.datasource_id == ds_uuid,
+            TableRelationship.tenant_id     == tenant_id,
+            TableRelationship.schema_name   == schema_name,
+            TableRelationship.from_table    == payload.from_table,
+            TableRelationship.from_column   == payload.from_column,
+            TableRelationship.to_table      == payload.to_table,
+            TableRelationship.to_column     == payload.to_column,
+        )
+    )).scalars().first()
+    if existing is not None:
+        return _rel_to_dict(existing)
+
     ids_by_name = await _table_annotation_ids_by_name(
         ds_uuid, schema_name, tenant_id, {payload.from_table, payload.to_table}, db,
     )
@@ -672,6 +812,11 @@ async def create_relationship(
         to_column=payload.to_column,
         relationship_type=payload.relationship_type,
         is_discovered=False,
+        # Stamp the real provenance. The column defaults to 'fk_constraint' at
+        # the DB level, and until discovery_method was mapped on the ORM every
+        # hand-created relationship silently claimed to have come from a
+        # foreign key — the migration that added the column says as much.
+        discovery_method="manual",
         from_table_annotation_id=ids_by_name.get(payload.from_table),
         to_table_annotation_id=ids_by_name.get(payload.to_table),
     )
@@ -725,15 +870,54 @@ async def sync_discovered_relationships(
 
     ds_uuid = _parse_uuid(datasource_id)
 
+    # Serialise concurrent syncs for this (datasource, schema).
+    #
+    # This function is DELETE-then-INSERT and used to run with no lock at all,
+    # from a fire-and-forget BackgroundTask. Two syncs firing together — which
+    # React StrictMode's dev double-invoke produced on every mount of the table
+    # browser — each opened their own session, and under READ COMMITTED neither
+    # DELETE could see the other's uncommitted INSERTs, so BOTH batches
+    # survived. That is the whole explanation for the duplicates found in
+    # production: 74 rows for 48 relationships, every duplicate pair written
+    # 10.2 ms apart.
+    #
+    # A transaction-scoped advisory lock is the right tool rather than a unique
+    # constraint: the duplicates are a concurrency artefact, not a modelling
+    # error, and this releases automatically on commit or rollback so a crashed
+    # sync cannot wedge the next one. hashtext() collapses the key into the
+    # int8 the lock API takes; a collision would only ever mean two unrelated
+    # syncs briefly serialise.
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+        {"lock_key": f"sync_relationships:{ds_uuid}:{schema_name}"},
+    )
+
     discovered = await discover_schema_relationships(config, schema_name)
 
-    # Delete all previously auto-discovered rows for this schema in one shot.
+    # Delete the rows THIS function owns — foreign keys it discovered on a
+    # previous run — and nothing else.
+    #
+    # The discovery_method filter is load-bearing, not tidiness. This used to
+    # delete every is_discovered row, and knowledge_graph.approve_candidate
+    # writes its human-approved relationships with is_discovered=true and
+    # discovery_method='value_overlap_verified'. So every FK sync silently
+    # destroyed every relationship a reviewer had approved through the Schema
+    # Discovery queue — work that costs a containment run and a human decision
+    # to produce, deleted by an unrelated button.
     await db.execute(
         sa_delete(TableRelationship).where(
             TableRelationship.datasource_id == ds_uuid,
             TableRelationship.schema_name   == schema_name,
             TableRelationship.tenant_id     == tenant_id,
             TableRelationship.is_discovered == True,  # noqa: E712
+            # NULL is included deliberately: rows written before
+            # discovery_method was mapped on the ORM took the column default
+            # at the DB level, but any that predate migration 014 are NULL and
+            # are FK-sync rows too.
+            sa_or(
+                TableRelationship.discovery_method == "fk_constraint",
+                TableRelationship.discovery_method.is_(None),
+            ),
         )
     )
 
@@ -759,6 +943,7 @@ async def sync_discovered_relationships(
             to_column=rel["to_column"],
             relationship_type="many-to-one",
             is_discovered=True,
+            discovery_method="fk_constraint",
             from_table_annotation_id=ids_by_name.get(rel["from_table"]),
             to_table_annotation_id=ids_by_name.get(rel["to_table"]),
         ))

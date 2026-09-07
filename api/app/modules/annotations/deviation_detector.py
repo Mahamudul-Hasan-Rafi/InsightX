@@ -45,6 +45,13 @@
 #     notification's fire/count — see the `genuine`-tagging in _scan() and
 #     genuine_count in reconcile_deviations().
 #
+#     "Drift" is measured against a BASELINE, and a table has one only once a
+#     scan has run for it — recorded by ColumnAnnotation.last_verified_at,
+#     whose sole writer is this module. See is_genuine_new_column() for why
+#     the earlier signal ("does a TableAnnotation row exist?") was wrong and
+#     what it cost: it flagged every column of every table on any schema that
+#     was annotated before drift detection was first run.
+#
 # Services only db.flush() here, never db.commit() — matches get_db()'s
 # auto-commit-on-clean-return convention already used by every route in
 # this module's router.
@@ -63,6 +70,88 @@ from app.modules.datasources.schema_inspector import discover_schema, inspect_ta
 from app.modules.datasources.service import get_datasource_runtime_config
 
 logger = logging.getLogger(__name__)
+
+
+def baselined_table_names(
+    cols_by_table: dict[str, dict[str, Any]],
+) -> set[str]:
+    """
+    Which tables has a previous scan already established a baseline for?
+
+    `last_verified_at` is the ONLY field in this schema whose sole writer is
+    reconcile_deviations itself (three sites: the new-column insert, the
+    revive/re-baseline branch, and type_changed). put_table_annotations
+    explicitly refuses to touch it ("Never touch is_stale/data_type/
+    last_verified_at here"), scripts/backfill_column_types.py deliberately
+    doesn't either, and generate_annotations goes through
+    put_table_annotations. So this bit cannot be forged by documentation work
+    or by the type backfill — it means exactly "a scan has run here", which is
+    the only thing that makes a later diff meaningful.
+
+    Pure function over already-loaded rows so it costs no extra query and can
+    be unit-tested without a database (same reason context_builder.py extracts
+    is_indexable_table).
+    """
+    return {
+        tname for tname, cols in cols_by_table.items()
+        if any(getattr(c, "last_verified_at", None) is not None for c in cols.values())
+    }
+
+
+def is_genuine_new_column(
+    *,
+    row_exists:         bool,
+    row_is_stale:       bool,
+    table_is_baselined: bool,
+) -> bool:
+    """
+    Is this new_column entry real DRIFT, or just a baseline being established?
+
+    A column that has never been baselined is not drift — there was nothing to
+    change against. Only once a scan has run for that table does a subsequently
+    missing row mean "someone added a column".
+
+    THE BUG THIS REPLACES, because the old expression looked reasonable:
+
+        "genuine": (row is not None) or not table_is_undocumented
+
+    where `table_is_undocumented` meant "has no TableAnnotation row". Both
+    halves were wrong, and together they flagged 485 of 494 EKYC column
+    annotations — every column of every table, which is what the Schema Drift
+    tab rendered as "44 tables need review".
+
+      - `row is not None` fired for every column annotated BEFORE migration 019
+        added `data_type` (nullable, with no backfill). Such a row has
+        data_type IS NULL, so it reaches this classification via the
+        `row.data_type is None` disjunct and is then declared genuine. That is
+        a one-time baseline backfill reported as a schema change: measured, 432
+        of the 485 EKYC flags, all carrying real human annotation text, all
+        stamped in a single reconcile run.
+
+      - `not table_is_undocumented` fired because reconcile CREATES a
+        description-less TableAnnotation stub for a new table. On the next run
+        that table has a row, so it self-certifies as "documented" and every
+        one of its columns becomes genuine drift. The remaining 53 EKYC flags
+        were exactly this, all on six scratch tables whose stubs a previous
+        reconcile had created.
+
+    Keying on last_verified_at fixes both, plus the latent third case: a table
+    a human described but only partly annotated column-by-column, whose
+    remaining columns would otherwise be reported as newly added.
+
+    This restores what this module's own docstring has always claimed —
+    "'Undocumented' is not the same thing as 'drift', and only the latter sets
+    needs_review=True".
+    """
+    if not table_is_baselined:
+        # First scan of this table, however well documented it is. Reconcile
+        # still creates the stub rows (so the columns are visible and
+        # editable), but nothing is flagged: this is a baseline, not a change.
+        return False
+    # A baseline exists, so a missing or revived row is a genuine difference
+    # against it. A row that merely lacks data_type at this point was created
+    # by a human between scans — documentation, not drift.
+    return (not row_exists) or row_is_stale
 
 
 async def _scan(
@@ -130,15 +219,16 @@ async def _scan(
         if n not in tbl_by_name or tbl_by_name[n].is_stale
     )
     # Used only by reconcile_deviations() to decide needs_review, never
-    # exposed on the public DeviationReport shape. A table with NO row at
-    # all has never been reviewed once — that's "undocumented", not drift,
-    # since there's nothing to compare against. A table whose row IS
-    # present but is_stale genuinely came back after being dropped — that
-    # IS drift. Collapsing these two into one needs_review=True bucket is
-    # what used to flood the dictionary with review flags on every
-    # never-annotated table the first time Reconcile ran on a real,
-    # partly-documented schema.
-    undocumented_table_names = {n for n in new_table_names if n not in tbl_by_name}
+    # exposed on the public DeviationReport shape.
+    #
+    # This used to be `{n for n in new_table_names if n not in tbl_by_name}` —
+    # "undocumented" meaning "has no TableAnnotation row". That signal is
+    # self-erasing: reconcile creates that very row for a new table, so on the
+    # next run the table certifies itself as documented and every one of its
+    # columns is reported as newly added. See is_genuine_new_column() for the
+    # full measurement. What actually matters is whether a SCAN has run here,
+    # which is what last_verified_at records.
+    baselined_tables = baselined_table_names(cols_by_table)
     # A table counts as dropped if we track ANY non-stale annotation for it —
     # a TableAnnotation row, or only ColumnAnnotation rows — and it is no
     # longer live.
@@ -185,7 +275,7 @@ async def _scan(
 
         live_col_names = {c["name"] for c in live_cols}
         stored_cols = cols_by_table.get(tname, {})
-        table_is_undocumented = tname in undocumented_table_names
+        table_is_baselined = tname in baselined_tables
 
         for col in live_cols:
             cname = col["name"]
@@ -193,14 +283,15 @@ async def _scan(
             if row is None or row.is_stale or row.data_type is None:
                 new_columns.append({
                     "table_name": tname, "column_name": cname, "new_type": col["type"],
-                    # A missing row on an already-tracked table is a genuine
-                    # new column (real drift). A missing row on a table
-                    # nobody has ever annotated is just that table's
-                    # first-ever nudge — not drift. Revived (is_stale) and
-                    # re-baselined (data_type IS NULL but has real content)
-                    # rows are always genuine: something concrete already
-                    # changed, or needs a human re-confirming it post-baseline.
-                    "genuine": (row is not None) or not table_is_undocumented,
+                    # Drift only counts against an established baseline — a
+                    # first scan records one instead of reporting against it.
+                    # The predicate is a module-level pure function so the
+                    # rule can be unit-tested without a live schema.
+                    "genuine": is_genuine_new_column(
+                        row_exists=row is not None,
+                        row_is_stale=bool(row is not None and row.is_stale),
+                        table_is_baselined=table_is_baselined,
+                    ),
                 })
             elif row.data_type != col["type"]:
                 type_changed.append({

@@ -5,7 +5,7 @@ Prefix: /api/v1/knowledge-graph
 Tags:   ["Knowledge Graph — Schema Matching"]
 
 Endpoints:
-  GET  /health                                  — Neo4j connectivity check (PUBLIC — matches
+  GET  /health                                  — discovery-backend check (PUBLIC — matches
                                                   the /api/v1/nl-query/health convention;
                                                   never gated so container-level readiness
                                                   probes can hit it without auth)
@@ -28,8 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.guards import get_allowed_datasources, require_role
 from app.db.session import AsyncSessionLocal, get_db
-from app.modules.knowledge_graph import service
-from app.modules.knowledge_graph.neo4j_client import verify_connectivity
+from app.modules.knowledge_graph import graph_store, service
 from app.modules.knowledge_graph.schemas import (
     CandidateItem,
     CandidateListResponse,
@@ -52,19 +51,25 @@ async def _require_datasource_access(current_user: dict, datasource_id: str) -> 
 
     Every route in this router previously gated ONLY on the coarse
     ``api:datasource:read`` role and then passed the URL's ``datasource_id``
-    straight through to Neo4j. Two consequences, both real: a holder of that
+    straight through to the graph. Two consequences, both real: a holder of that
     role could read another datasource's review queue (table names, column
     names and annotation text), and could `reject` — destroying that queue — or
     `approve`, which writes a row into ``table_relationships`` stamped with the
     CALLER's tenant_id and then feeds the live NL-to-SQL join graph.
 
-    Neo4j is tenant-blind by construction here (``:Column`` nodes are keyed on
-    datasource_id/schema/table/column with no tenant property), so this check at
-    the HTTP boundary is what scopes the module.
+    This check remains the DATASOURCE-level boundary and is still required. It
+    used to be the ONLY boundary, because Neo4j ``:Column`` nodes carried no
+    tenant property at all — the store was tenant-blind by construction, so
+    nothing below this line could re-check. That is no longer true: both
+    ``kg_column_embeddings`` and ``kg_relationship_candidates`` carry
+    ``tenant_id``, and every query in ``graph_store`` filters on it. The two
+    layers now reinforce each other rather than one carrying all the weight.
 
-    Opens its own short-lived session: two of the four routes have no ``db``
-    parameter, and adding one would change their signatures. Mirrors
-    ``annotations/router.py::_require_table_access``, which does the same.
+    Opens its own short-lived session, mirroring
+    ``annotations/router.py::_require_table_access``. Kept as-is even though all
+    four routes now have a ``db`` parameter: reusing the request session here
+    would put an authorization read in the same transaction as the mutation it
+    guards, for no benefit.
     """
     async with AsyncSessionLocal() as _db:
         from app.modules.datasources.service import get_datasource_name
@@ -79,15 +84,27 @@ async def _require_datasource_access(current_user: dict, datasource_id: str) -> 
 
 @router.get(
     "/health",
-    summary="Check Neo4j connectivity",
+    summary="Check the discovery backend",
     description=(
-        "Public — no auth. Returns whether the discovery-graph Neo4j is "
-        "reachable. Matches the convention used by /api/v1/nl-query/health."
+        "Public — no auth. Returns whether the schema-discovery backend is "
+        "usable: pgvector installed and the kg_* tables present. Matches the "
+        "convention used by /api/v1/nl-query/health."
     ),
 )
-async def health():
-    ok = await verify_connectivity()
-    return {"neo4j_reachable": ok}
+async def health(db: DB):
+    """
+    Reports on Postgres only. Apache AGE is deliberately NOT checked: the AGE
+    projection of the discovery graph is a cache, and discovery, review and
+    approval all work without it — failing this probe because an optional
+    projection is missing would be a false alarm.
+
+    (This used to report `neo4j_reachable`. The field is renamed rather than
+    aliased because there is no Neo4j left to be reachable, and a field that
+    says "neo4j" while describing Postgres is worse than a rename. The one
+    frontend consumer, SchemaDiscoveryTab, is updated in the same change.)
+    """
+    ok = await graph_store.backend_available(db)
+    return {"graph_reachable": ok, "backend": "postgres"}
 
 
 @router.post(
@@ -137,15 +154,34 @@ async def discover(
 async def list_candidates(
     datasource_id: str,
     schema_name:   str,
+    db:            DB,
     limit:         int = Query(10, ge=1, le=100),
     offset:        int = Query(0, ge=0),
+    search:        str | None = Query(
+        None,
+        max_length=200,
+        description=(
+            "Case-insensitive substring filter over the candidate's table and "
+            "column names. Applied server-side to both the page and the total "
+            "count — the queue is paginated, so a client-side filter would only "
+            "ever see the 10 rows of the current page."
+        ),
+    ),
     current_user:  dict = Depends(require_role("api:datasource:read")),
 ) -> CandidateListResponse:
     # Outside the try below: these handlers map a bare Exception to 500,
     # which would disguise a deliberate 403 as a server error.
     await _require_datasource_access(current_user, datasource_id)
     try:
-        items, total = await service.list_review_queue(datasource_id, schema_name, limit, offset)
+        items, total = await service.list_review_queue(
+            datasource_id=datasource_id,
+            schema_name=schema_name,
+            tenant_id=current_user["tenant_id"],
+            db=db,
+            limit=limit,
+            offset=offset,
+            search=search,
+        )
     except Exception as exc:
         logger.exception("Review-queue listing failed for ds=%s schema=%s",
                          datasource_id, schema_name)
@@ -207,13 +243,20 @@ async def reject(
     datasource_id: str,
     candidate_id:  str,
     schema_name:   str,
+    db:            DB,
     current_user:  dict = Depends(require_role("api:datasource:read")),
 ) -> ReviewDecisionResponse:
     # Outside the try below: these handlers map a bare Exception to 500,
     # which would disguise a deliberate 403 as a server error.
     await _require_datasource_access(current_user, datasource_id)
     try:
-        await service.reject_candidate(candidate_id, datasource_id, schema_name)
+        await service.reject_candidate(
+            candidate_id=candidate_id,
+            datasource_id=datasource_id,
+            schema_name=schema_name,
+            tenant_id=current_user["tenant_id"],
+            db=db,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     return ReviewDecisionResponse(candidate_id=candidate_id, decision="rejected", detail="Discarded.")

@@ -28,12 +28,18 @@ import useSWRMutation from "swr/mutation";
 import Icon from "@/app/component/common/Icon";
 import { post } from "@/lib/utils/fetch.utils";
 import { toast } from "@/lib/utils/toast.utils";
-import { postDetectDeviations, postReconcileDeviations } from "@/config/url.config";
+import {
+  postDetectDeviations,
+  postMarkReviewed,
+  postReconcileDeviations,
+} from "@/config/url.config";
 import type { DatasourceRecord, SchemaObject } from "@/lib/types/interface/features/datasource.interface";
 import type {
   DeviationItem,
   DeviationReport,
   DriftSummaryResult,
+  MarkReviewedPayload,
+  MarkReviewedResult,
   ReconcileResult,
 } from "@/lib/types/interface/features/annotation.interface";
 
@@ -159,6 +165,46 @@ export default function SchemaDriftTab({
     }
   }
 
+  const { trigger: runMarkReviewed, isMutating: isClearing } = useSWRMutation<
+    MarkReviewedResult,
+    Error,
+    string,
+    MarkReviewedPayload
+  >(postMarkReviewed(source.id, schema), (url, { arg }) =>
+    post<MarkReviewedResult, MarkReviewedPayload>(url, arg),
+  );
+
+  /**
+   * Dismiss review flags.
+   *
+   * `tableName` omitted = the whole schema. This exists because clearing a
+   * flag used to require opening a table and pressing "Save annotations" —
+   * fine for one table, unusable for the 44 this schema had flagged.
+   *
+   * Acknowledges review state ONLY: nothing here re-scans, reconciles or
+   * re-indexes, and stale/dropped items keep their own separate badge.
+   */
+  async function handleMarkReviewed(tableName?: string) {
+    try {
+      const result = await runMarkReviewed(
+        tableName ? { table_names: [tableName] } : {},
+      );
+      onReconciled?.();
+      const cleared = result.columns_cleared + result.tables_cleared;
+      if (cleared === 0) {
+        toast.info("Nothing to clear — no pending review flags here.");
+      } else {
+        toast.success(
+          tableName
+            ? `Marked ${tableName} reviewed.`
+            : `Cleared ${cleared} review flag${cleared === 1 ? "" : "s"}.`,
+        );
+      }
+    } catch (exc) {
+      toast.error(exc instanceof Error ? exc.message : "Could not clear review flags.");
+    }
+  }
+
   async function handleReconcile() {
     try {
       const result = await runReconcile();
@@ -174,7 +220,7 @@ export default function SchemaDriftTab({
     }
   }
 
-  const isBusy = isDetecting || isReconciling;
+  const isBusy = isDetecting || isReconciling || isClearing;
   const hasPendingDiff = !!lastReport && lastReport.total_count > 0 && !lastReconcile;
 
   // Same predicate datasource/page.tsx already uses for drift_table_count,
@@ -229,6 +275,19 @@ export default function SchemaDriftTab({
           <div className="row" style={{ alignItems: "center", gap: 8, marginBottom: 10 }}>
             <h3 style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>Pending review</h3>
             <span className="pill pill-amber">{pendingReviewTables.length}</span>
+            {/* Dismiss the whole backlog. The per-table action below is the
+                precise tool; this is for the case where a scan flagged far
+                more than a human will ever walk through one by one. */}
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ marginLeft: "auto", fontSize: 12.5 }}
+              disabled={isBusy}
+              onClick={() => void handleMarkReviewed()}
+              title="Clear the review flag on every table in this schema. Does not re-scan, reconcile or re-index, and does not clear stale markers."
+            >
+              {isClearing ? "Clearing…" : "Mark all reviewed"}
+            </button>
           </div>
           <div className="grid" style={{ gap: 6 }}>
             {pendingReviewTables.map((t) => (
@@ -256,10 +315,27 @@ export default function SchemaDriftTab({
                   </span>
                 )}
                 {(t.needs_review || t.needs_review_column_count > 0) && (
-                  <span className="pill pill-amber" style={{ fontSize: 10.5 }}>
-                    Needs review
-                    {t.needs_review_column_count > 0 ? ` (${t.needs_review_column_count})` : ""}
-                  </span>
+                  <>
+                    <span className="pill pill-amber" style={{ fontSize: 10.5 }}>
+                      Needs review
+                      {t.needs_review_column_count > 0 ? ` (${t.needs_review_column_count})` : ""}
+                    </span>
+                    {/* stopPropagation: the whole row is a click target that
+                        opens the table's annotations. */}
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ fontSize: 11, padding: "2px 8px" }}
+                      disabled={isBusy}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleMarkReviewed(t.table_name);
+                      }}
+                      title={`Clear the review flag on ${t.table_name}`}
+                    >
+                      Mark reviewed
+                    </button>
+                  </>
                 )}
               </div>
             ))}

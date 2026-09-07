@@ -21,6 +21,7 @@ factory doesn't circularly depend on any single module's router).
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Optional
 
 import httpx
@@ -30,14 +31,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.model_allowlist import (
-    EMBED_MODELS_1024D,
     EXPORT_TOOL_CAPABLE_HINTS,
+    OLLAMA_EMBED_MODELS_1024D,
     intersect_available_embed_models,
 )
 from app.db.models.model_config import TenantModelConfig
 from app.modules.datasources.credential_encryptor import encrypt as encrypt_creds
 from app.modules.model_config import openrouter_client
 from app.modules.model_config.schemas import (
+    AvailableCloudEmbedModel,
+    AvailableCloudEmbedModelsResponse,
     AvailableCloudModel,
     AvailableCloudModelsResponse,
     AvailableLocalModel,
@@ -90,6 +93,7 @@ async def get_effective_config(*, tenant_id: str, db: AsyncSession) -> TenantMod
         provider_sql                = "ollama",
         provider_narrative          = "ollama",
         provider_annotation         = "ollama",
+        provider_embed              = "ollama",
     )
     db.add(row)
     try:
@@ -152,9 +156,11 @@ def _to_response(
         openrouter_sql_model        = row.openrouter_sql_model,
         openrouter_narrative_model  = row.openrouter_narrative_model,
         openrouter_annotation_model = row.openrouter_annotation_model,
+        openrouter_embed_model      = row.openrouter_embed_model,
         provider_sql                = row.provider_sql,           # type: ignore[arg-type]
         provider_narrative          = row.provider_narrative,     # type: ignore[arg-type]
         provider_annotation         = row.provider_annotation,    # type: ignore[arg-type]
+        provider_embed              = row.provider_embed,         # type: ignore[arg-type]
         # `monthly_budget_usd` on the row is Decimal (NUMERIC column); coerce
         # to float for the wire — the response schema types it as float.
         monthly_budget_usd          = (
@@ -198,12 +204,12 @@ async def upsert_config(
         # Enforce the 1024-dim allow-list at the write boundary — the
         # frontend picker already filters to this list, but a rogue API
         # client would otherwise be able to break the pgvector index.
-        if embed not in EMBED_MODELS_1024D:
+        if embed not in OLLAMA_EMBED_MODELS_1024D:
             raise ValueError(
                 f"Embedding model {embed!r} is not in the 1024-dim allow-list "
                 f"(see app/core/model_allowlist.py). Changing to a differently-sized "
                 f"model would invalidate every row in m3_table_embeddings. "
-                f"Allowed: {sorted(EMBED_MODELS_1024D)}"
+                f"Allowed: {sorted(OLLAMA_EMBED_MODELS_1024D)}"
             )
         row.ollama_embed_model = embed
 
@@ -218,6 +224,8 @@ async def upsert_config(
         row.openrouter_narrative_model = payload.openrouter_narrative_model.strip() or None
     if payload.openrouter_annotation_model is not None:
         row.openrouter_annotation_model = payload.openrouter_annotation_model.strip() or None
+    if payload.openrouter_embed_model is not None:
+        row.openrouter_embed_model = payload.openrouter_embed_model.strip() or None
 
     # None = leave key alone. Empty string = wipe. Non-empty = replace.
     if payload.openrouter_api_key is not None:
@@ -236,6 +244,8 @@ async def upsert_config(
         row.provider_narrative = payload.provider_narrative
     if payload.provider_annotation is not None:
         row.provider_annotation = payload.provider_annotation
+    if payload.provider_embed is not None:
+        row.provider_embed = payload.provider_embed
 
     # ── M9 Story 115263 — monthly cloud budget threshold ──
     # 0 (or a negative-clamped-to-0 value) → clear the budget (banner off).
@@ -258,6 +268,7 @@ async def upsert_config(
         row.provider_sql        = "ollama"
         row.provider_narrative  = "ollama"
         row.provider_annotation = "ollama"
+        row.provider_embed      = "ollama"
 
     # If cloud is on and a provider is set to openrouter, both a key and
     # a model must exist for that provider — refuse to save an obviously
@@ -273,6 +284,25 @@ async def upsert_config(
                     raise ValueError(
                         f"provider_{purpose}='openrouter' but no cloud model chosen for '{purpose}'."
                     )
+
+        # Embed gets a STRONGER check than the three above: a wrong
+        # dimension silently breaks the pgvector column and the Neo4j
+        # knowledge-graph index, rather than just degrading gracefully
+        # the way a wrong tool-calling pick does for sql/narrative/
+        # annotation. So beyond "is a model chosen", the chosen model's
+        # actual output dimension is verified against OpenRouter's live
+        # GET /embeddings/models catalog before the save is allowed to
+        # persist — see _verify_openrouter_embed_dimension below.
+        if row.provider_embed == "openrouter":
+            if not row.openrouter_embed_model:
+                raise ValueError(
+                    "provider_embed='openrouter' but no cloud embedding model chosen."
+                )
+            await _verify_openrouter_embed_dimension(
+                model_id=row.openrouter_embed_model,
+                encrypted_api_key=row.openrouter_encrypted_api_key,
+                endpoint=row.openrouter_endpoint,
+            )
 
     await db.flush()
     await db.refresh(row)
@@ -290,6 +320,7 @@ async def wipe_openrouter_key(*, tenant_id: str, db: AsyncSession) -> ModelConfi
     row.provider_sql                 = "ollama"
     row.provider_narrative           = "ollama"
     row.provider_annotation          = "ollama"
+    row.provider_embed               = "ollama"
     await db.flush()
     await db.refresh(row)
     return await _response_with_budget(row, tenant_id=tenant_id, db=db)
@@ -410,6 +441,195 @@ async def list_cloud_models(*, tenant_id: str, db: AsyncSession) -> AvailableClo
             )
         )
     return AvailableCloudModelsResponse(models=models)
+
+
+# Matches a run of one or more numbers (comma- and/or "and"-separated)
+# immediately preceding the word "dimension(s)". Handles both the common
+# single-value phrasing ("...into a 1024-dimensional dense vector...",
+# where the connector is a bare hyphen) and the list phrasing multi-size
+# models use ("...supports embeddings in 2048, 1024, 512, and 256
+# dimensions...", where the connector between the last number and the word
+# is a space, not a hyphen) — verified against real catalog description
+# text for both shapes before shipping; a plain single-number pattern
+# missed every entry in the list-phrasing shape entirely (it only matched
+# the LAST number before "dimensions", silently excluding this codebase's
+# real target models like the voyage-4 family that list 1024 alongside
+# other sizes).
+_DIMENSION_MENTION_PATTERN = re.compile(
+    r"((?:\d{2,5}\s*,?\s*(?:and\s+)?[\s-]*)+)dimension", re.IGNORECASE,
+)
+
+
+def _extract_dimensions_from_description(description: Optional[str]) -> list[int]:
+    """
+    Best-effort dimension extraction from an OpenRouter embedding model's
+    free-text `description`.
+
+    OpenRouter's `GET /embeddings/models` catalog has NO structured
+    dimensions field at all — confirmed by inspecting the live response
+    directly (an earlier design assumed one existed, was wrong, and
+    silently filtered out every real model as a result). Descriptions
+    reliably mention output size in prose instead — either a single value
+    ("...into a 1024-dimensional dense vector space...") or, for
+    configurable models, a list ("...supports embeddings in 2048, 1024,
+    512, and 256 dimensions..."). Returns every number found in whichever
+    shape matches — a list because some models support several selectable
+    sizes. Returns [] when nothing parses; that is NOT proof the model is
+    incompatible, just unconfirmed by this heuristic (see
+    AvailableCloudEmbedModel.dimensions's docstring for how callers should
+    treat an empty result).
+    """
+    if not description:
+        return []
+    match = _DIMENSION_MENTION_PATTERN.search(description)
+    if not match:
+        return []
+    return [int(n) for n in re.findall(r"\d{2,5}", match.group(1))]
+
+
+async def list_cloud_embed_models(*, tenant_id: str, db: AsyncSession) -> AvailableCloudEmbedModelsResponse:
+    """
+    Fetch OpenRouter's EMBEDDING catalog using the tenant's saved API key.
+
+    Mirrors `list_cloud_models` exactly, but calls the separate embeddings-
+    catalog endpoint (see `openrouter_client.list_embed_catalog` — the chat
+    catalog `GET /api/v1/models` doesn't list embedding models at all) and
+    exposes each entry's best-effort `dimensions` (parsed from its
+    description — see `_extract_dimensions_from_description`) instead of
+    chat-only fields. The frontend picker shows a model unless its
+    dimensions are CONFIRMED to exclude 1024 (empty/unconfirmed models are
+    shown, not hidden); `upsert_config` separately re-verifies the chosen
+    model's ACTUAL dimension with a real embed call at save time (see
+    `_verify_openrouter_embed_dimension`) rather than trusting this
+    listing alone.
+    """
+    row = await get_effective_config(tenant_id=tenant_id, db=db)
+    if not row.openrouter_encrypted_api_key:
+        return AvailableCloudEmbedModelsResponse(
+            models=[],
+            error_message="No OpenRouter API key saved. Add one in Settings to see cloud embedding models.",
+        )
+
+    from app.modules.datasources.credential_encryptor import decrypt as decrypt_creds
+    decrypted = decrypt_creds(row.openrouter_encrypted_api_key)
+    api_key = str(decrypted.get("api_key") or "") if isinstance(decrypted, dict) else str(decrypted)
+    if not api_key:
+        return AvailableCloudEmbedModelsResponse(
+            models=[],
+            error_message="Saved API key is empty. Re-enter your OpenRouter key in Settings.",
+        )
+
+    raw = await openrouter_client.list_embed_catalog(api_key, row.openrouter_endpoint)
+    if raw is None:
+        return AvailableCloudEmbedModelsResponse(
+            models=[],
+            error_message="Could not reach OpenRouter. Check network access and the endpoint URL.",
+        )
+
+    models: list[AvailableCloudEmbedModel] = []
+    for entry in raw:
+        model_id = entry.get("id")
+        if not model_id:
+            continue
+        pricing = entry.get("pricing") or {}
+        models.append(
+            AvailableCloudEmbedModel(
+                id=model_id,
+                name=entry.get("name") or model_id,
+                dimensions=_extract_dimensions_from_description(entry.get("description")),
+                prompt_price=_safe_float(pricing.get("prompt")),
+            )
+        )
+    return AvailableCloudEmbedModelsResponse(models=models)
+
+
+def _decrypt_api_key(encrypted: Optional[str]) -> Optional[str]:
+    """
+    Decrypt a stored OpenRouter key, returning None if absent or empty.
+    Shared by call sites that need the plaintext key to hit OpenRouter's
+    API directly at save/verify time (as opposed to `list_cloud_models`/
+    `list_cloud_embed_models`, which keep their own inline decrypt so they
+    can distinguish "no key saved" from "saved key decrypts empty" in their
+    user-facing error messages).
+    """
+    if not encrypted:
+        return None
+    from app.modules.datasources.credential_encryptor import decrypt as decrypt_creds
+    decrypted = decrypt_creds(encrypted)
+    api_key = str(decrypted.get("api_key") or "") if isinstance(decrypted, dict) else str(decrypted)
+    return api_key or None
+
+
+async def _verify_openrouter_embed_dimension(
+    *, model_id: str, encrypted_api_key: Optional[str], endpoint: Optional[str],
+) -> None:
+    """
+    Confirms `model_id` ACTUALLY produces a 1024-dimensional embedding
+    before `upsert_config` is allowed to persist it.
+
+    This makes one REAL embedding call with a trivial test string and
+    measures the returned vector's length — the only source of truth
+    OpenRouter actually gives us. An earlier version of this function
+    trusted a `dimensions` field on the `GET /embeddings/models` catalog
+    entry; that field doesn't exist (confirmed by inspecting the live
+    response directly), so that version silently rejected every model,
+    always. Catalog descriptions mention dimension count in free text
+    (see `_extract_dimensions_from_description`), which is good enough for
+    the frontend picker's best-effort filter, but not rigorous enough for
+    a hard save-time gate — a live, measured vector length is.
+
+    This is a genuine, small, billed API call (unlike the metadata-only
+    GETs elsewhere in this module), but `upsert_config` is an infrequent
+    admin action, and correctness here directly protects the pgvector
+    columns (m3_table_embeddings and kg_column_embeddings) from a silent
+    dimension
+    mismatch. Raises `ValueError` (mapped to a 400 by the router, same as
+    every other validation failure in this module) if the key can't be
+    decrypted, OpenRouter can't be reached, the response is unparsable, or
+    the measured dimension isn't 1024.
+    """
+    api_key = _decrypt_api_key(encrypted_api_key)
+    if not api_key:
+        raise ValueError("Cannot verify an OpenRouter embedding model without a saved API key.")
+
+    base_url = (endpoint or settings.openrouter_default_endpoint).rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(
+                f"{base_url}/embeddings",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "HTTP-Referer": settings.frontend_url or "http://localhost:3000",
+                    "X-Title": "InsightX",
+                },
+                json={"model": model_id, "input": "dimension check"},
+            )
+            resp.raise_for_status()
+            body = resp.json()
+    except httpx.HTTPError as exc:
+        raise ValueError(
+            f"Could not verify OpenRouter embedding model {model_id!r}: "
+            f"{exc.__class__.__name__}. Check the model id and your network "
+            f"access, then try again."
+        ) from exc
+
+    try:
+        vector = body["data"][0]["embedding"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise ValueError(
+            f"OpenRouter returned an unexpected response while verifying "
+            f"{model_id!r} — could not read its embedding vector."
+        ) from exc
+
+    if len(vector) != 1024:
+        raise ValueError(
+            f"OpenRouter embedding model {model_id!r} produced a "
+            f"{len(vector)}-dimensional vector, not 1024. Using a "
+            f"differently-sized embedder would invalidate every row in "
+            f"m3_table_embeddings and kg_column_embeddings. Pick "
+            f"a model that produces exactly 1024 dimensions instead (e.g. "
+            f"baai/bge-m3)."
+        )
 
 
 def _safe_float(value: Any) -> Optional[float]:

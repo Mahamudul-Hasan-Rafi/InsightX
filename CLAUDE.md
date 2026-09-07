@@ -34,7 +34,7 @@ Only `web/` and `api/` are active today. `infra/`, `job/`, and `mcp/` are placeh
 | M7 — Notifications & Alerts        | ✅ Complete        | Real `activity_log` + `notifications` tables, suspicious-activity detection rules, admin-only Activity Log page, `NotificationsDrawer` wired to live SWR-polled data (see Module 7 section below)                                                     |
 | M8 — Tools Glossary                | 🟡 Partial         | CRUD + datasource scoping + chat "@" mention integration done; no full-text search, CSV/JSON import-export, or term versioning                                                                                                                         |
 | M9 — Model Configuration           | 🟡 Partial         | Per-tenant Ollama + OpenRouter provider selection, encrypted OpenRouter API key, live re-config (no restart). Settings modal in the frontend is real. No LM Studio, no other cloud providers, no token usage tracking, no per-provider benchmarking UI |
-| M10 — Auth & RBAC/ABAC             | 🟡 Partial         | Real Keycloak OIDC/PKCE + coarse RBAC + per-resource (datasource/table) scoping; no true ABAC (PII/sensitivity tags are captured but never enforced), no SAML, no MFA, no permission-matrix UI, no auth audit log                                      |
+| M10 — Auth & RBAC/ABAC             | 🟡 Partial         | Real Keycloak OIDC/PKCE + coarse RBAC + per-resource (datasource/table) scoping, plus **column-level ABAC** — the four `sensitivity_tag` tiers and `pii_flag` are enforced at runtime with two clearance roles (see Module 2). No ROW-level filtering, no SAML, no MFA, no permission-matrix UI, no auth audit log                                      |
 | M11 — API/SDK/Widgets              | 🟡 Partial         | Real external NL-to-SQL API (`/api/v1/external/nl-query`) gated by hashed API keys, admin key-management UI on the Developers page, per-key rate limiting, filtered Swagger docs at `/external/docs`. No SDK package, no GraphQL, no webhooks (see Module 11 section below) |
 
 ---
@@ -117,6 +117,8 @@ OLLAMA_TIMEOUT_SECONDS=120
 
 `OLLAMA_*` values act as the **bootstrap defaults** for any tenant that has no `tenant_model_config` row yet (M9). Once an admin opens the Settings modal and saves picks, the runtime resolves the model per-request from that table via `app/core/llm_factory.py` — no restart needed. See the M9 section below for the full flow. `OPENROUTER_DEFAULT_ENDPOINT` is the only OpenRouter env var; API keys are stored encrypted per tenant, never in `.env`.
 
+`OLLAMA_TIMEOUT_SECONDS` is a real, load-bearing setting — every `ChatOllama`/`OllamaEmbeddings` built in `llm_factory.py` passes it through as `client_kwargs={"timeout": settings.ollama_timeout_seconds}`. Without this, the underlying `ollama` package's own httpx client defaults to `timeout=None` (no timeout at all), so a busy or wedged Ollama host — this deployment shares one Ollama instance across models from 3B to 120B parameters — hangs any call indefinitely with no client-side escape. That is exactly what a stalled pipeline with no further log line after `intent_classifier` looks like. If you ever see that symptom again, confirm `client_kwargs` is still present before assuming a new bug — it has been silently dropped once already during a merge.
+
 ---
 
 ## Architecture
@@ -184,6 +186,64 @@ Docker Compose maps the frontend to host port `5500` (container listens on `5500
   rather than erroring — only `.find()` actually required an array). Any
   endpoint read from more than one component gets a shared hook that owns the
   key AND the fetcher — see `web/lib/hooks/useDatasources.ts`.
+- **"Show more" pagination grows a LIMIT, not an offset — and the URL helper for it needs a
+  matcher, not a bare `mutate(url)`.** The sidebar's chat-history and saved-insights lists both
+  used to hard-truncate at a fixed page size with no way to reach anything past it (once a chat
+  history has 20+ conversations, older ones become permanently unreachable). `Sidebar.tsx` now
+  keeps a `historyLimit`/`savedLimit` in component state, grown by a plain-text "Show more"
+  control, and re-requests the SAME endpoint with a bigger limit each time — never an
+  offset-paged second page. This matters specifically for conversations: they sort by
+  `updated_at DESC` and every new message reorders them, so offset paging over an unstable order
+  silently duplicates some rows and skips others; re-requesting a longer prefix from the top is
+  self-consistent. Because `getConversations` therefore became a function of `limit` instead of a
+  bare constant URL, every `mutate(getConversations)` call site had to change too — a literal
+  key only invalidates that one exact limit, silently missing whatever limit the sidebar has
+  since grown to. `matchesConversationsList` (a `startsWith` predicate, same shape as the
+  pre-existing `matchesInsightsList`) is the fix: `mutate(matchesConversationsList)` invalidates
+  every limit variant of that key. `keepPreviousData: true` on both SWR hooks avoids the list
+  blanking to its empty state on every "Show more" click, since SWR clears `data` on any key
+  change by default. The conversations endpoint returns a bare array with no total, so the
+  sidebar asks for `limit + 1` and treats "got the extra row" as "there's more" rather than
+  guessing from `length === limit` (which offers a dead-end "Show more" whenever the true count
+  lands exactly on a page boundary); saved insights DOES return a total, so that one compares
+  against it directly.
+- **A popover/mention-picker's own trigger button must `stopPropagation()` on its toggle click,
+  and the outside-click listener must be on `"click"`, not `"mousedown"`.** `mousedown` fires
+  BEFORE the trigger's own `click`, so opening a popover and then clicking the same button to
+  close it ran: `mousedown` → the listener's `onClose()` (state false) → `click` → the toggle
+  reads `false` → `true` — the popover closed and instantly reopened, and the trigger could never
+  dismiss its own popover. Both `DownloadOrSharePopup.tsx` and `GlossaryMentionPicker.tsx` had
+  this; fixed by switching their listener to `"click"` and adding `e.stopPropagation()` on each
+  trigger button (chart/table download popups, the "@" glossary picker), so the trigger's own
+  click never reaches the document-level listener at all while every other outside click still
+  closes it normally.
+- **A response for a slow, superseded async request must be dropped, not applied — a null check
+  alone isn't enough.** `insight/page.tsx::loadConversation` used to apply whatever
+  `triggerLoadConversation`/`triggerLoadDatasources` resolved to unconditionally; both are keyed
+  on constant `useSWRMutation` strings, so nothing dedupes or cancels per-conversation. Clicking
+  conversation A (slow) then B (fast) let A's response land last and overwrite B's
+  `messages`/`datasource`/`conversationId` — the URL and sidebar said B while the transcript was
+  A, and the next message posted into A. Fixed with a monotonic `loadSeqRef`: claim a sequence
+  number on entry, drop the response if the ref no longer matches by the time it resolves. The
+  same shape of bug hit the socket handlers that build the final assistant message from
+  `pendingTurn`/`streamingNarrative` — those are read from the closure captured at the last
+  COMMITTED render, which goes stale when two socket events (e.g. `narrative` + `done`) arrive in
+  the same batched React task, which is routine on the HTTP long-polling fallback transport.
+  `pendingTurnRef`/`streamingNarrativeRef` (kept current via a `useEffect`) fix it the same way a
+  functional `setState(prev => ...)` would for state — read a ref, which by definition is never
+  stale, instead of a value closed over at render time.
+- **Search inputs need a debounce AND a response-sequencing guard — a null/empty check on the
+  query string is not enough.** `/datasource`'s table search fired one request per keystroke with
+  neither, so typing a 7-character term issued 7 concurrent queries against the target database's
+  `information_schema`/`ALL_OBJECTS`, and whichever response landed last won — a stale response
+  for an earlier, shorter prefix could overwrite the grid after the user had already typed
+  further. Fixed with a 300ms `setTimeout` debounce plus a `searchSeqRef` sequence counter (same
+  pattern as the conversation-load guard above): only the response matching the CURRENT sequence
+  number is applied, and only that response may clear the loading spinner. The same page's search
+  pagination was also being silently hidden — `!searchResults && totalPages > 1` is falsy for ANY
+  non-null search result (an empty array is still truthy), so a search matching more than one
+  page of tables rendered only the first `PAGE_SIZE` with no way to reach the rest despite the
+  results header correctly reporting the true total.
 - **Drill-down / tab state belongs in the URL, not `useState`.** `/insight`
   (`?chat=`, `?insight=`), `/datasource` (`?ds=`, `?table=`, `?tab=`, `?sub=`),
   `/developers` and `/users` (`?tab=`) all derive their view from search params
@@ -211,7 +271,7 @@ Docker Compose maps the frontend to host port `5500` (container listens on `5500
   itself; that would need `global-error.tsx`, deliberately not added.
 - **Data fetching is SWR-only.** Every wired page (`datasource`, `glossary`, `insight`, sidebar conversation/insight lists) uses `useSWR`/`useSWRMutation` exclusively — there is no separate "getter/fetcher" abstraction layer beyond `fetch.utils.ts`. When adding a new module's frontend, follow this same pattern: add URLs to `url.config.ts`, call `get`/`post`/`del` as the SWR fetcher, don't write a bespoke `useEffect` fetch.
 - **Redux Toolkit is present but effectively unused for product state.** `lib/redux/store.ts` only registers the leftover demo `counterSlice`, and `useAppSelector`/`useAppDispatch` appear nowhere outside `component/dev/ReduxTest.tsx`. Real app state lives in React Context (auth — `AuthProvider.tsx`), SWR caches (almost everything else), or local `useState`/`useRef` (chat state in `insight/page.tsx`). Don't reach for Redux for a new feature unless explicitly asked — it isn't the established pattern despite being in `package.json`.
-- **TypeScript types** live in `web/lib/types/interface/features/` (e.g. `datasource.interface.ts`, `auth.interface.ts`, `annotation.interface.ts`, `glossary.interface.ts`, `chat.interface.ts`, `insight.interface.ts`, `artifact.interface.ts`, `visualization.interface.ts`). These mirror the backend Pydantic models — keep them in sync when changing schemas. (NL-query response types are the one exception — they're currently inlined in `insight/page.tsx` rather than a dedicated interface file.)
+- **TypeScript types** live in `web/lib/types/interface/features/` (e.g. `datasource.interface.ts`, `auth.interface.ts`, `annotation.interface.ts`, `glossary.interface.ts`, `chat.interface.ts`, `insight.interface.ts`, `artifact.interface.ts`, `visualization.interface.ts`). These mirror the backend Pydantic models — keep them in sync when changing schemas. (NL-query response types are the one exception — they're currently inlined in `insight/page.tsx` rather than a dedicated interface file.) "Mirror" means nullability too, not just field names/shapes: `DatasourceResponse.default_schema` was typed as a bare `string` while the backend column is `nullable=True` and the Pydantic response model declares `Optional[str] = None` — the create-PAYLOAD interface correctly keeps it required (the backend does too, `min_length=1`), but the RESPONSE interface didn't. That let call sites pass it into URL builders unguarded, producing `?schema_name=null`, an empty state literally reading "No objects in null", and a drift-tab `localStorage` key ending in `.null`.
 - **Engine metadata** (`web/config/engines.ts`) is mirrored in `api/app/config/engines_config.py` — update **both** when adding a new engine.
 - **Placeholder pages — do not assume these are wired up:** `dashboard/page.tsx` (static empty-state), `users/page.tsx` (static empty-state, no user list or role assignment, no matching backend endpoints), `developers/page.tsx` (renders hardcoded API keys/endpoints from `lib/dummy-data.ts`; buttons have no handlers). The Settings modal and Notifications drawer in `component/modal/Modals.tsx` are also static mocks fed from `dummy-data.ts` — no `useSWR`, no API calls, "Save"/"Mark all read" buttons don't do anything.
 - `component/insight/BarChart.tsx` and `component/insight/LineChart.tsx` are orphaned legacy components from an earlier mock UI — superseded by `component/visualization/*`. Nothing imports them; don't build on them.
@@ -241,9 +301,21 @@ Active modules today: `datasources`, `annotations`, `nl_query` (+ `agent/` LangG
 - `require_role(role)` — coarse, all-or-nothing dependency factory for a single named client role (e.g. `Depends(require_role("feat:datasource:create"))`). 403s the whole request if the caller lacks it.
 - `get_allowed_datasources(current_user)` / `get_allowed_tables(current_user, ds_id)` — fine-grained, derive the _set_ of resource names a user may see from `feat:{datasource_name}:read` / `table:{table_name}:read` client roles, and are threaded into service-layer functions to filter results (list datasources, chat/insight queries) rather than reject the request outright. `None` return means "unrestricted" (the admin-bypass sentinel) — an empty set would incorrectly mean "no access to anything." **This is the app's only ABAC-like mechanism, and it's datasource/table-level only** — there is no row-level or column-level enforcement (see PII/sensitivity note under Module 2).
 
+  `get_allowed_datasources` scoping was extended, using this exact same mechanism (no new role,
+  no new code path — just the check `list_datasources` already applied), to three route groups
+  that previously gated only on the coarse `api:datasource:read` role and let any holder of it
+  reach a datasource they had no `feat:{name}:read` grant for: the four
+  `/api/v1/knowledge-graph/{ds_id}/*` routes, `/api/v1/datasources/{id}/{schema,tables,search}`,
+  and the six schema-scoped `/api/v1/annotations/{ds_id}/{schema}/*` routes (`/relationships` and
+  its children, `/detect-deviations`, `/reconcile`, `/drift-summary`). See each module's own
+  section for the specific blast radius each gap had. `annotations/router.py` gained a sibling
+  helper, `_require_datasource_access`, alongside the existing table-level
+  `_require_table_access` — use the datasource-level one for any route with no single
+  `table_name` to check against.
+
 These per-resource roles aren't hand-provisioned in Keycloak — `api/app/core/keycloak_roles.py` derives and syncs them automatically by live-introspecting each registered datasource's `default_schema` (not gated on M2 annotations). It runs on every backend startup (`main.py`'s `lifespan()`), right after a new datasource is created, and via `api/scripts/publish_keycloak_roles.py` for a manual dry-run/apply. It authenticates to Keycloak's Admin REST API with a separate realm-admin service account (`settings.keycloak_admin_*`), not the InsightX client's own OAuth credentials.
 
-New modules that need mutation-gating but don't have a role provisioned yet (e.g. glossary, and annotations' `/generate` endpoint which requires `feat:annotation:generate` — also not auto-provisioned) currently fall back to plain `Depends(get_current_user)` for writes, or require manually creating the role in Keycloak — see the module docstring in `api/app/modules/glossary/router.py` before tightening this.
+New modules that need mutation-gating but don't have a role provisioned yet (e.g. glossary, and annotations' `/generate` endpoint which requires `feat:annotation:generate` — also not auto-provisioned) currently fall back to plain `Depends(get_current_user)` for writes, or require manually creating the role in Keycloak. **The two data-clearance roles `data:confidential:read` and `data:restricted:read` are in the same category** — they are not schema-derived, so `keycloak_roles.py` cannot introspect them into existence; create them by hand. Until they exist nobody holds them, which fails safe (values masked, not exposed) — see the module docstring in `api/app/modules/glossary/router.py` before tightening this.
 
 **Credential security:** credentials are encrypted with AES-256-GCM in `credential_encryptor.py` before any DB write, and decrypted only at connection-test time. The format stored in the DB is `iv:tag:ciphertext` (all hex).
 
@@ -273,6 +345,31 @@ Key files: `api/app/modules/auth/router.py`, `api/app/core/security.py`, `api/ap
 
 **Keycloak registration requirement:** `REDIRECT_URI` must be added to the Keycloak client's valid Redirect URIs. Default dev value: `http://localhost:8091/api/auth/callback`.
 
+**`GET /me` verifies the access token before trusting anything in it — it used to be a bare
+base64 payload decode with no signature/expiry/issuer check.** That meant an EXPIRED session
+still reported itself as live (so a stale-but-valid-looking identity stuck around while every
+real API call 401'd, since nothing ever triggered a refresh or re-login), and `roles` — which
+gates admin-only UI — came from a payload anyone could hand-craft. `/me` now calls the same
+`_verify_token` (JWKS-backed, `api/app/core/security.py`) every other authenticated request goes
+through, on the `access_token` cookie, BEFORE reading `realm_access`/`resource_access`/
+`tenant_id` from it. The `id_token` is still decoded unverified afterward, but only for cosmetic
+display claims (`name`/`email`/`given_name`) — never trusted until the access token has already
+proven the session is genuine. Response shape and the dev-mode branch (`KEYCLOAK_URL` empty) are
+both unchanged. Because this means an ordinary token expiry now surfaces as a real 401 from `/me`
+on page load, `AuthProvider.tsx` was extended to attempt the existing silent refresh (shared with
+`auth-fetch.utils.ts` via its now-exported `refreshAccessToken()`, which de-dupes concurrent
+refresh calls into one) before redirecting to `/login` — so hardening `/me` costs no extra
+Keycloak round-trips for a normal, still-refreshable session.
+
+**`POST /refresh` returns its failure as a `JSONResponse` it clears cookies onto, not a `raise
+HTTPException` after clearing them separately.** FastAPI only merges an injected `Response`
+parameter's accumulated headers into the reply on the RETURN path — raising `HTTPException`
+discards that object and builds a fresh one, so the three `Set-Cookie` deletions
+`_clear_token_cookies` wrote never reached the browser. A revoked/expired refresh token therefore
+left the dead cookies in place and the client kept replaying the same revoked token on every
+retry. Status code and body (`401`, `{"detail": "Refresh token expired or revoked"}`) are
+unchanged — only the header-delivery mechanism is.
+
 **User directory (`GET /api/v1/users`, admin-only).** Backs the Users page's
 Directory tab by listing realm users through Keycloak's Admin REST API, reusing
 `_get_admin_token()` from `api/app/core/keycloak_roles.py` so there is exactly
@@ -285,7 +382,7 @@ Always returns HTTP 200: an absent or unreachable Keycloak comes back as
 `directory_available: false` with a reason, so the page explains itself instead
 of showing an empty table that reads as "no users exist".
 
-**What's not here (M10 gaps):** no SAML 2.0, no local username/password + MFA (auth is exclusively Keycloak OIDC), no permission-matrix admin UI (role assignment happens only in Keycloak's own admin console or via the auto-sync script above), no persisted auth audit log (only `print()` statements in `auth/router.py`), no API-key management for service accounts. `users/page.tsx` in the frontend is a placeholder for what a permission-matrix UI would eventually need to become.
+**What's not here (M10 gaps):** no SAML 2.0, no local username/password + MFA (auth is exclusively Keycloak OIDC), no permission-matrix admin UI (role assignment happens only in Keycloak's own admin console or via the auto-sync script above), no API-key management for service accounts. `users/page.tsx` in the frontend is a placeholder for what a permission-matrix UI would eventually need to become. (Login/logout/callback events ARE persisted — see M7's `activity_log` below; `auth/router.py` no longer uses bare `print()` for these, it logs through the module `logger` and never logs the raw OAuth authorization `code` or reflects Keycloak's raw error body back to the client.)
 
 ---
 
@@ -352,6 +449,99 @@ that is genuinely contention.
 
 **Auth methods per engine** (`api/app/core/engines_config.py`, mirrored in `web/config/engines.ts`): PostgreSQL → password/LDAP (+ mTLS via client cert/key); Oracle → password/wallet/Kerberos; MSSQL → password/Windows/Azure AD. All drivers implement their listed methods **except Kerberos**, which requires Oracle Thick Mode (`oracledb.init_oracle_client()`) — that init call does not exist anywhere in `main.py` today, so any Kerberos attempt deterministically returns `UNSUPPORTED_CONFIG`. Wiring Thick Mode init is the only remaining gap in this module.
 
+### Deleting a datasource — what cascades, and the one thing that cannot
+
+Seven tables carry `ON DELETE CASCADE` on `datasource_id` since migration `0010`
+(`table_annotations`, `column_annotations`, `table_relationships`,
+`m3_table_embeddings`, `kg_column_embeddings`, `kg_relationship_candidates`,
+`glossary_terms`). Three are deliberately `SET NULL` (`insights`,
+`nl_query_history`, `nl_query_examples` — audit and user data that must outlive
+the source), and `chat_conversations` is deliberately unconstrained.
+
+**Apache AGE cannot participate in any of that.** Its four label tables store
+`datasource_id` inside an `agtype` property, so no foreign key can reach them.
+`delete_datasource` therefore purges the graph explicitly, via the same
+`_purge_stale_graphs` helper the connection-repoint path uses, for every schema
+the datasource left state under — collected from the annotation/embedding/
+relationship tables **before** the delete, because the CASCADE removes the very
+rows that record the answer. `default_schema` alone is not enough: a repoint
+rewrites `schema_name` on the annotation rows and an older name can still own a
+slice of the graph.
+
+This is not housekeeping. Orphaned vertices are what caused the join-path outage
+migration `0013` repaired: 49 of 91 `Table` vertices belonged to datasources
+that no longer existed, and duplicate graphids among that dead weight made AGE's
+variable-length-edge engine abort EVERY traversal, for every datasource, with
+`insert_vertex_entry: failed due to duplicate`. **A deleted datasource's
+leftovers break the live ones.** `tests/test_datasource_health.py`'s
+`check_orphan_graph_slices` covers all four labels at FAIL severity for exactly
+that reason — an orphan now means the purge is broken.
+
+### `table_relationships` — three writers, and how duplicates happened
+
+Writers: `annotations/service.py::create_relationship` (manual),
+`::sync_discovered_relationships` (FK introspection),
+`knowledge_graph/service.py::approve_candidate` (a reviewed discovery). There is
+**no unique constraint** on the table — deliberately, since `A→B` and `B→A` are
+distinct rows describing one relationship and FK direction is load-bearing for
+`build_schema_graph_sync`'s directed `MERGE`.
+
+Duplicates were a concurrency artefact, not a modelling error.
+`sync_discovered_relationships` is DELETE-then-INSERT and ran with no lock from
+a fire-and-forget BackgroundTask; two syncs firing together (React StrictMode's
+dev double-invoke produced one per mount) each opened their own session, and
+under READ COMMITTED neither DELETE saw the other's uncommitted INSERTs, so both
+batches survived. Measured: 74 rows for 48 relationships, every duplicate pair
+written 10.2 ms apart. Now guarded by a transaction-scoped
+`pg_advisory_xact_lock` in the sync and an existence check in
+`create_relationship`; `scripts/dedupe_table_relationships.py` cleared the
+backlog.
+
+**The DELETE in `sync_discovered_relationships` is scoped to
+`discovery_method = 'fk_constraint'`, and that filter is load-bearing.** It used
+to delete every `is_discovered` row, and `approve_candidate` writes its
+human-approved relationships with `is_discovered=true,
+discovery_method='value_overlap_verified'` — so **every FK sync silently
+destroyed every relationship a reviewer had approved** through the Schema
+Discovery queue. `discovery_method` had to be mapped on the ORM model for that
+scoping to be expressible at all; while it was unmapped every ORM write took the
+column default, which is also why `'manual'` was never written by anything
+despite being in the documented vocabulary.
+
+### Schema inspector (`schema_inspector.py`) — two fixes worth knowing before touching it
+
+**Oracle row counts are live for small tables, stats-based for large ones — not simply `NUM_ROWS`.**
+`ALL_TABLES.NUM_ROWS` is populated ONLY by `DBMS_STATS` (a manual or scheduled gather-stats job) —
+unlike PostgreSQL's `n_live_tup` or MSSQL's `sys.partitions.rows`, which the engine itself keeps
+current as ordinary DML bookkeeping, Oracle has no automatic equivalent. If the stats job hasn't
+run since a bulk delete (or never ran at all for that table), `NUM_ROWS` can be off by any factor
+and stays wrong indefinitely — confirmed in production as a table showing **1,708** rows in the
+browser when Oracle itself (via TOAD) reported **37**. `browse()`/`search()` on `OracleDriver` now
+replace the estimate with a live `SELECT COUNT(*)` for any `TABLE` object whose *existing* estimate
+is ≤ `_ORACLE_LIVE_COUNT_MAX_ESTIMATE` (10,000) — gated on the estimate, not unconditional, because
+live-counting every table on a page timed out the whole request against a real 118-table schema
+with a few genuinely large tables. Each attempted count also carries its own short timeout
+(`_ORACLE_LIVE_COUNT_TIMEOUT`, 8s) as a backstop for a stale LOW estimate hiding an actually-huge
+table; on any failure it falls back to the stats estimate rather than failing the page. PostgreSQL
+and MSSQL are untouched — their approximations update automatically and don't share this failure
+mode.
+
+**`EngineDriver.inspect()` takes an optional `schema_name` — pass it whenever the caller only
+consumes ONE namespace.** Unscoped (`schema_name=None`, the default), it enumerates every
+table/view across EVERY schema the DB user can see — on Oracle this means `ALL_OBJECTS` with a
+correlated `ALL_TAB_COLUMNS` COUNT(*) subquery per row, across every schema on the instance. That
+is necessary for `GET /{id}/schema` (a user must be able to see every schema to pick one) but was
+being paid, unnecessarily, by two callers that only ever read a single matching namespace out of
+the result: `deviation_detector._scan()` (schema-drift detect/reconcile) and
+`service.py::preview_connection_update`. On a real multi-schema Oracle instance (one backing 15
+schemas / 249 tables / 2,266 views) the unscoped call took the *deviation-detector* path past
+`_SCHEMA_TIMEOUT` (30s) entirely — meaning `POST /{ds}/{schema}/detect-deviations` (and therefore
+the Schema Drift tab's "Run discovery" button) could never complete on that instance. Both callers
+now pass their own `schema_name` through `discover_schema(config, schema_name)`, which drops
+runtime to ~18s on the same instance/schema. `_build_result()` needed no change — it already
+groups rows into namespaces generically, so a schema-filtered query naturally yields a
+`namespaces` list with just the one entry, the exact shape both callers already expected.
+
 ---
 
 ## Module 2 — Annotations (complete)
@@ -373,25 +563,39 @@ Seven REST endpoints under `/api/v1/annotations`:
 
 **AI-assisted generation (`POST /generate`):** streams SSE events (`table_description`, `column`, `skipped`, `error`, then a final `done` carrying `{generated_count, skipped_count}`) while an LLM generates descriptions for all columns in a table, skipping any that already have a manual description unless `overwrite` is requested. Reuses the same upsert path as manual `PUT`, then re-indexes. Requires the `feat:annotation:generate` client role — **not** auto-provisioned by `keycloak_roles.py` like the `feat:`/`table:` roles are, so it must be created manually in Keycloak today.
 
-**PII / sensitivity governance — NOW ENFORCED AT RUNTIME.** Each column annotation carries a `pii_flag` (boolean) and a `sensitivity_tag` (`public` / `internal` / `confidential` / `restricted`, nullable — unset means "not yet classified"). These are independent: a column can be `confidential` business data without being PII.
+**PII / sensitivity governance — ENFORCED AT RUNTIME, four tiers plus an orthogonal PII flag.** Each column annotation carries a `pii_flag` (boolean) and a `sensitivity_tag` (`public` / `internal` / `confidential` / `restricted`, nullable — unset means "not yet classified"). These are independent axes: a column can be `confidential` business data without being personal, and personal without carrying any tag.
 
 The policy lives in ONE place — `api/app/modules/nl_query/column_governance.py`:
 
-| Tag | Model sees it? | Can SQL name it? | Values returned? |
+| Tier | Model sees it? | Can SQL name it? | Values returned? |
 | --- | --- | --- | --- |
-| `sensitivity_tag='restricted'` | no | no — rejected | never |
-| `pii_flag=true` | yes | yes | **masked** (`•••`) |
+| unset / `public` / `internal` | yes | yes | yes |
+| `confidential` | yes | yes — filter, join, GROUP BY, aggregate | **masked** (`•••`) |
+| `restricted` | no | no — rejected | never |
+| `pii_flag=true` (any tier) | yes | yes | **masked** (`•••`) |
 
-The split is deliberate: PII usually needs to be COUNTED and GROUPED without being READ ("how many customers per district"), so blocking it outright would break ordinary analysis for no gain. `restricted` is the hard boundary.
+`internal` is a deliberate, documented **no-op** — "visible to any authenticated user", which is every caller — recorded so nobody has to wonder whether it does something. `pii_flag` forces at-least-`confidential` treatment whatever the tag says.
+
+Why `confidential` masks rather than blocks: sensitive columns usually need to be COUNTED and GROUPED without being READ ("how many customers per district"), so blocking outright would break ordinary analysis for no gain. `restricted` is the hard boundary.
+
+**Two clearance roles, and `insightx-admin` deliberately does NOT grant them** (`api/app/core/clearance.py`): `data:confidential:read` returns confidential/PII values in the clear; `data:restricted:read` makes restricted columns visible and queryable. Administering the platform is not the same as being cleared to read customer national ID numbers, and an audit cares about the difference — so `guards.get_data_clearance()` deliberately does not route through `_allowed_names()` or `require_role()`, both of which carry the admin bypass. Holding `restricted` WITHOUT `confidential` is a coherent state: the column becomes queryable but its values stay masked. These two are **not** auto-provisioned by `keycloak_roles.py` (they are not schema-derived) — create them by hand, like `feat:annotation:generate`. An external API key holds no Keycloak roles, so it gets `Clearance.none()` — set explicitly in `external_api/router.py`, not left to a default.
+
+**Kill switch:** `COLUMN_GOVERNANCE_ENABLED` (default `true`). Read in exactly two places, both in `column_governance.py` — `load_governance()` (covers layers 2 and 3, which both consume its return) and `hide_restricted_columns()` (covers layer 1's four SQL predicates, which run before any governance object exists). It exists because this feature was once disabled by editing source instead, and stayed off silently.
 
 **Three enforcement layers, because no one of them is sufficient:**
-1. **Context filtering** (`context_builder.py`, 4 queries) — restricted columns are excluded from the embedding documents, from the DDL shown to the LLM, AND from `get_known_columns`. That last one is not an oversight: `find_hallucinated_columns` compares generated SQL against what the model was *shown*, so excluding them there means a model that somehow names one gets flagged.
+1. **Context filtering** (`context_builder.py`, 4 queries) — restricted columns are excluded from the embedding documents, from the DDL shown to the LLM, AND from `get_known_columns`. That last one is not an oversight: `find_hallucinated_columns` compares generated SQL against what the model was *shown*, so excluding them there means a model that somehow names one gets flagged. `get_known_columns` and `build_schema_context` **must receive the same clearance for the same request** — if they diverge, a cleared user's legitimate reference is reported as a hallucination. The two INDEX-building queries (`index_schema`, `index_single_table`) deliberately take **no** clearance: `m3_table_embeddings` is one index shared by every caller, so it is built at the strictest setting.
 2. **Reference rejection** (`sql_validator.find_restricted_columns`) — a sqlglot AST walk over EVERY `Column` node, not just the projection (a restricted column in a `WHERE` leaks it just as effectively). This closes the `/execute` hole, where a user submits hand-edited SQL that never passed through a prompt, and it is the only layer that survives aliasing (`SELECT ssn AS x`). **Fails CLOSED on unparseable SQL** — unlike `find_unauthorized_tables`, because it may be called from paths that don't run `validate_sql` first.
-3. **Output masking** (`column_governance.mask_rows`, at the executor boundary) — for `pii_flag` columns and as the backstop for `SELECT *`, which sqlglot cannot expand without the real schema. Applied before the narrative/visualization are built, so masked values reach charts and PDF exports for free.
+3. **Output masking** (`column_governance.mask_rows`, at the executor boundary) — applied before the narrative/visualization are built, so masked values reach charts and PDF exports for free.
 
-Names are compared **case-insensitively** — Oracle folds unquoted identifiers to uppercase, so a case-sensitive match would silently fail to mask exactly the rows that most need it.
+**Matching is TABLE-QUALIFIED, and that is the whole history of this module.** The first version kept governed column names in a flat set that included the BARE name alongside `table.column`, and fell back to the bare set when the table was unknown. Tagging `applicant.name` restricted therefore restricted `name` across the entire schema — measured on EKYC, 10 tables including `country.name`, `district.name` and `role.name`; `PYEMPNAM` hit 5 HR tables. Enforcement was switched off wholesale because of it (an unconditional `return _EMPTY` in `load_governance` plus three commented-out SQL clauses) and stayed off, with the UI still offering four tiers and a Grafana panel still counting restricted columns. **Do not reintroduce a bare-name fallback in `is_restricted_column`** — resolving the table is the caller's job, and `find_restricted_columns` does it from the query's own AST.
 
-**Residual gap, stated honestly:** layer 3 matches on returned column *names*, so a computed expression could still surface a restricted value; layer 2 is what actually prevents that. **Changing a classification requires a reindex** — existing `m3_table_embeddings` rows were built before the filter existed.
+Output masking is the one place a bare-name fallback survives, as the last rung of a three-step ladder in `mask_rows`: exact AST binding (`map_output_columns`) → the query's own tables (the `SELECT *` case sqlglot cannot expand) → bare names, reached only when the SQL will not parse. Each rung down is more conservative on purpose: an over-masked cell costs one answer, a leaked value cannot be recalled. Blocking fails the opposite way and refuses rather than guessing.
+
+Names are compared **case-insensitively**, table keys included — Oracle folds unquoted identifiers to uppercase, so a case-sensitive match would silently fail to mask exactly the rows that most need it.
+
+**Residual gap, stated honestly:** a value surfaced through a subquery alias sqlglot cannot resolve may escape masking. For `restricted` columns layer 2 already refused the query; for `confidential` it is a real, small exposure. A computed expression over a governed column (`SELECT SUBSTR(name,1,1) AS initial FROM applicant`) IS now bound and masked — that gap is closed. **Changing a classification takes effect on the next index run**: the document text changes, so `needs_reembed` re-embeds exactly the affected tables (measured: retagging 4 columns re-embedded 2 of 39 EKYC tables and 1 of 29 HR tables). Nothing triggers that until someone opens the chat page for that datasource, so after a classification change either re-index explicitly or accept the delay.
+
+**Not yet governed, and worth knowing:** `knowledge_graph/column_embedder.py` embeds column names and `containment_verifier.py` samples actual column VALUES out of the target database into the metadata DB — neither has ever had a governance filter. The second is the larger exposure and needs the restricted set before it chooses sample columns, which is not a one-line change.
 
 ### Data Deviation Detection (US 116892 — schema drift detect & reconcile)
 
@@ -407,7 +611,11 @@ Three more endpoints under `/api/v1/annotations`, registered (like `/relationshi
 
 **Detect is read-only; reconcile is one atomic apply, not a review queue** — unlike the Knowledge Graph's per-candidate approve/reject flow (relationship *inference* is genuinely uncertain), schema drift is a structural fact. `reconcile_deviations` re-detects fresh and applies every deviation in a single `flush()`: new tables/columns get stub `TableAnnotation`/`ColumnAnnotation` rows (`needs_review=true`, empty `annotation` text); dropped tables/columns get `is_stale=true` (never hard-deleted — annotation history and any prior manual text/PII tagging survive); retyped columns get `data_type` refreshed and `needs_review=true`. A dropped table cascades `is_stale=true` to all of its still-tracked columns too.
 
-**First scan is not silent by design.** Since annotation rows only exist once a human gave them content, there's no pre-existing baseline on a never-scanned table — the first `detect-deviations` run flags every live table/column without a row as `new_table`/`new_column`. This doubles as an "here's what's undocumented" nudge and is a one-time event per table, not a bug.
+**First scan is a BASELINE, not drift.** Since annotation rows only exist once a human gave them content, there's no pre-existing baseline on a never-scanned table — the first `detect-deviations` run reports every live table/column without a row as `new_table`/`new_column`, which doubles as a "here's what's undocumented" nudge. Reconcile creates the stub rows but does **not** set `needs_review` for them: drift is measured against a baseline, and a first scan is establishing one.
+
+**"Has this table been baselined?" is `column_annotations.last_verified_at IS NOT NULL`** — the one field whose sole writer is `reconcile_deviations` itself (`put_table_annotations` explicitly refuses to touch it, and `scripts/backfill_column_types.py` deliberately doesn't either). It previously keyed off "does a `TableAnnotation` row exist", which is self-erasing: reconcile CREATES that row for a new table, so on the next run the table certified itself as documented and every one of its columns was reported as newly added. Combined with legacy rows whose `data_type` was NULL — migration 019 added that column with no backfill — this flagged **485 of 494 EKYC column annotations**, i.e. every column of every table, which the Schema Drift tab rendered as "44 tables need review". See `deviation_detector.is_genuine_new_column()`; the predicate is a module-level pure function so the rule is unit-testable without a live schema.
+
+**Clearing flags: `POST /{ds_id}/{schema}/mark-reviewed`** (registered before the `/{table_name}` catch-all, like `/relationships`). Optional `table_names` scopes it to specific tables; omit it for the whole schema. It writes `needs_review` and nothing else — never `is_stale` (which would resurrect dropped tables into the M3 context), never `data_type`/`last_verified_at` (which would destroy the baseline and make the next scan re-report everything), never annotation text or PII tags. It does not re-scan, reconcile or re-index. Backed by "Mark all reviewed" plus a per-row action in the Schema Drift tab; before this existed the only way to clear a flag was opening each table and pressing Save.
 
 **`needs_review` clears on the next manual "Save annotations"** (that's the admin's "I reviewed this" signal) — `is_stale` never clears there; only a reconcile that finds the table/column live again revives it. `service.put_table_annotations()` was extended with a `has_tracking` check so a column stub with tracking metadata but empty text (freshly created by reconcile) survives being resent with blank content on the next manual save — previously any "empty" column row was unconditionally deleted, which would have destroyed the stub before anyone reviewed it.
 
@@ -418,6 +626,74 @@ Three more endpoints under `/api/v1/annotations`, registered (like `/relationshi
 **Frontend**: a third peer tab, "Schema Drift" (alongside "Tables"/"Schema Discovery"), in `TableBrowserView` — `web/app/component/datasource/SchemaDriftTab.tsx` (detect button, five-category diff view, reconcile button, `localStorage`-persisted last-run summary, modeled on `SchemaDiscoveryTab.tsx`'s conventions). `TableCard`/`TableBrowserView` render a page-level "schema drift detected" banner plus per-table Stale/Needs-review pill badges from a schema-wide `drift-summary` SWR fetch — a stale table has no live row to browse, so it's greyed out and not clickable, but stays visible (its annotations are still readable, satisfying "never hidden"). `TableAnnotationView`'s column table renders live columns as normal plus one extra struck-through/disabled row per stale-only tracked column, and an amber "needs review" badge on any live column flagged by the detector.
 
 Migration: `019_add_deviation_tracking.sql` (`data_type`, `last_verified_at`, `needs_review`, `is_stale` on `column_annotations`; `needs_review`, `is_stale` on `table_annotations`; all idempotent `ADD COLUMN IF NOT EXISTS`).
+
+**`DELETE /{ds_id}/{schema}/{table_name}` (delete a stale annotation) must guard the column-only
+case too, not just the "has a `TableAnnotation` row" case.** `put_table_annotations` only creates
+the parent `TableAnnotation` row when a table-level description is supplied, so a fully live table
+annotated column-by-column with the description left blank has tracked `ColumnAnnotation` rows but
+no `TableAnnotation` row at all — and the staleness guard, keyed on `tbl_row is not None`, simply
+never ran for that shape. The endpoint would hard-delete every column's annotation text, `pii_flag`
+and `sensitivity_tag` and return 204, instead of the intended 409 "still exists in the live schema."
+`delete_stale_table_annotation` now also checks `any(c.is_stale for c in col_rows)` when `tbl_row`
+is `None`, closing the same guard for that path. Losing the PII/sensitivity tags this way also
+silently disabled that table's column governance (see the PII/sensitivity table above) on the next
+reindex — worth remembering if a table's masking mysteriously stops working after a "clean up stale
+tables" pass.
+
+### Real `datasource_id` foreign keys + non-enforced hierarchical soft links (migration 0010)
+
+Before `0010_add_datasource_foreign_keys.py`, almost every table referencing `datasource_id`
+(`table_annotations`, `column_annotations`, `table_relationships`, `m3_table_embeddings`,
+`nl_query_history`, `nl_query_examples`, `insights`) held a **bare UUID with no foreign key** —
+`glossary_terms` was the only exception. This migration adds real FKs to all seven:
+
+- **CASCADE** (stay `NOT NULL`): `table_annotations`, `column_annotations`, `table_relationships`,
+  `m3_table_embeddings` — the app already deleted the first three manually on datasource delete;
+  the FK closes a real pre-existing leak on the fourth (`m3_table_embeddings` was never cleaned up
+  by `delete_datasource_annotations` at all).
+- **SET NULL** (relaxed from `NOT NULL` to nullable, in the same migration): `nl_query_history`,
+  `nl_query_examples`, `insights`. A `SET NULL` FK on a column that is still `NOT NULL` is
+  accepted by Postgres at constraint-creation time but fails the **first real delete** — the
+  columns had to be relaxed as part of the same change, not left for a future surprise.
+
+It also adds four **nullable, non-enforced** `table_annotation_id`-style soft links
+(`column_annotations.table_annotation_id`, `table_relationships.from_table_annotation_id` /
+`to_table_annotation_id`, `m3_table_embeddings.table_annotation_id`), all `ON DELETE SET NULL`,
+populated opportunistically at write time (`put_table_annotations`, `reconcile_deviations`,
+`create_relationship`/`sync_discovered_relationships`, `knowledge_graph.approve_candidate`, and
+both `context_builder.py` embedding upserts). **A hierarchical version of this — making these NOT
+NULL and replacing the `(datasource_id, schema_name, table_name)` composite-key convention
+entirely — was explicitly considered and declined.** It would have broken three already-shipped
+features that legitimately produce a soft-linkless row: orphan `ColumnAnnotation`s (a table
+annotated column-by-column with no table-level description — see the delete-guard note above),
+FK-sync-discovered relationships on tables nobody has annotated yet, and embedding indexing on
+unannotated tables. A `NULL` soft link is therefore a normal, expected, non-error state — never
+something to "fix" by backfilling or enforcing NOT NULL.
+
+**Deploying this migration to any database where a datasource was ever deleted will hit its own
+pre-flight orphan check and abort — this is expected, not a bug in the migration.** Before `0010`,
+nothing ever cleaned up `m3_table_embeddings`/`nl_query_history`/`nl_query_examples`/`insights`
+rows left behind by a deleted datasource, so those rows point at ids that no longer exist. The
+migration's `_check_no_orphans()` raises with per-table counts and the exact remediation SQL
+(`DELETE` for the dead-weight tables, `UPDATE ... SET datasource_id = NULL` for the audit/user-data
+ones) rather than silently deleting anything itself — a human decides cleanup, on purpose. Going
+forward the new FKs handle it automatically (CASCADE removes embeddings, SET NULL blanks the
+other three).
+
+**Regression this introduced, and the fix, because `chat_conversations.datasource_id` deliberately
+still has no FK:** a conversation can legitimately outlive its datasource. Saving an insight from
+such a conversation used to raise a raw `ForeignKeyViolationError` on the flush — *after* the PDF
+had already been uploaded to MinIO, leaking an orphaned object — because
+`insights/service.py::create_insight` only returns early (never raises) when the caller is
+unrestricted/admin and the datasource can't be resolved. It now stores `NULL` in that case, which
+is exactly what `ON DELETE SET NULL` would have produced. The same shape existed in both NL-query
+history-insert paths (`nl_query/service.py::run_query`/`generate_sql_preview` and
+`chat/service.py::run_message_pipeline`) — `NLQueryHistory` was the FIRST statement in each,
+before anything checked the datasource still existed, so asking a question in a conversation whose
+datasource was deleted raised the same raw constraint error and rolled back the transaction
+holding the user's own message. All three now check existence first via
+`datasources.service.get_datasource_name(...) is None` and degrade to the same "Data source not
+found" error path the rest of the app already uses for a missing datasource.
 
 ---
 
@@ -462,7 +738,24 @@ transaction holding locks when the connection returned to the pool.
 **Register NL-to-SQL datasources with a read-only database user.** It is the only
 protection that holds if the parser or the model is wrong.
 
+**The `_DML_RE` pre-check runs on a literal-stripped copy of the SQL, not the raw text.** It used
+to run directly against the raw SQL string, so `SELECT COUNT(*) FROM activity_log WHERE action =
+'DELETE'` was blocked outright as a write operation — `\bDELETE\b` matched inside the string
+literal. `sql_validator.strip_string_literals()` blanks single-quoted literal CONTENTS (replacing
+each with `''`, preserving token structure) before the regex runs, in both `safety_validator.py`
+and `validate_sql`. This does **not** weaken write protection: only literal contents are touched
+(`DELETE FROM t WHERE x = 'a'` still matches on its leading `DELETE`), double-quoted identifiers
+are left alone (those are real object names, not data), and the sqlglot AST write-node walk plus
+the read-only transaction/DB-user layers above are completely untouched — this only fixes the
+fast pre-check's false positives on ordinary status/action columns.
+
 **Prerequisite:** run `POST /{ds_id}/index` at least once per schema before using `/query`. Re-run after bulk annotation changes (single-table saves auto-reindex via M2 background task).
+
+**Indexing is INCREMENTAL and the query path keeps itself honest.** `index_schema` compares each table's freshly built document against the `embedded_text` stored beside its vector and embeds only what changed — authoritative rather than heuristic, since the vector is a pure function of the document, and it catches deletions that no `updated_at` can express. A repeat index of an unchanged 39-table schema went 15.1s → 0.26s. `IndexSchemaRequest.force` re-embeds everything, for when the VECTORS are suspect rather than the documents. Two prerequisites made this possible and are load-bearing: the relationships query in **both** index paths uses `SELECT DISTINCT ... ORDER BY` (without the order the document is non-deterministic and every multi-FK table looks changed on every run; without DISTINCT, real duplicate `table_relationships` rows repeat in the document).
+
+`context_loader` calls `context_builder.ensure_index_fresh()` on every SQL turn, which always runs a cheap membership reconcile (metadata-DB only — two indexed SELECTs and a conditional DELETE, 20-40ms) and blocks on embedding only when the schema has nothing usable yet. This replaced a `COUNT(*) == 0` gate that one stale row suppressed forever, which is how 89 undocumented ORBHRM tables sat in the index competing for the fixed top-12 until someone POSTed `/index` by hand. It is the single choke point for socket chat, REST `/query`, resumed conversations and the external API. `POST /index` now bumps `context_version` and invalidates the result cache **only when it actually changed something** — unconditional invalidation would thrash the cache on every no-op source selection.
+
+**Only tables with curated content are indexed.** `is_indexable_table()` requires a description or at least one annotated column; `reconcile_deviations` creates a stub row for every live table, and such a table's document is a bare keyword list that out-ranks properly documented tables against a fixed top-12. Three code paths share that one predicate (`index_schema`, `index_single_table`, `reconcile_index_membership`) — a disagreement would have one evicting exactly what another re-adds.
 
 **Ollama models required** (pull before using M3):
 
@@ -471,6 +764,34 @@ ollama pull nomic-embed-text   # embeddings
 ollama pull sqlcoder:7b        # SQL generation
 ollama pull llama3.1:8b        # narrative generation
 ```
+
+### Executors (`nl_query/executors/`) — MSSQL, row caps, timeouts
+
+Three per-engine `SQLExecutor` implementations behind `get_executor(engine)`
+(`nl_query/executors/{postgresql,oracle,mssql}.py`). `MSSQLExecutor` existed and worked but was
+never added to the `_REGISTRY` dict — `get_executor("mssql")` raised `NotImplementedError` for
+every MSSQL chat query, unconditionally. It is now registered alongside `postgresql`/`oracle`.
+
+All three executors' `execute()` (and the abstract base) default `max_rows` to `None`, not a
+literal `10_000` — the literal default meant the `if max_rows is None: max_rows =
+settings.nl_query_max_result_rows` guard could never fire, because `sql_executor_node` calls
+`execute()` with no `max_rows` at all. Every chat query therefore silently ran at 5× the
+configured `NL_QUERY_MAX_RESULT_ROWS` (2,000). Callers that want a specific cap can still pass one
+explicitly; the common case now actually resolves through the settings value.
+
+PostgreSQL's row-cap guard (`_postgres_maybe_add_limit`) uses a word-boundary `\bLIMIT\b` regex,
+not a bare `"LIMIT" in sql.upper()` substring check — the substring version matched inside any
+column name containing "limit" (`credit_limit`, `daily_limit`, `transaction_limit` are all
+ordinary banking columns), silently disabling the cap and materializing the entire table for a
+query that merely selected such a column. Oracle's and MSSQL's equivalents already used proper
+regexes (`_ORA_LIMIT_RE`, `\bTOP\s+\d+\b`); Postgres now matches that pattern.
+
+MSSQL's query-execution `except` clause now catches `(asyncio.TimeoutError, TimeoutError)`
+together, not `TimeoutError` first. On Python 3.11+, `asyncio.TimeoutError IS TimeoutError` (the
+same class) — so the old `except TimeoutError` (checked first) caught the QUERY timeout raised by
+`asyncio.wait_for` and reported it as *"Could not get a MSSQL connection from the pool"*, sending
+an operator to investigate pool sizing for what was actually just a slow query; the
+`except asyncio.TimeoutError` beneath it was unreachable dead code for the same reason.
 
 ### Chat Sessions (`/api/v1/chat` REST + Socket.IO)
 
@@ -486,11 +807,17 @@ Session/message CRUD is plain REST; actually _sending_ a message and streaming t
 
 **Ownership is tenant AND user on every `{id}` route** — `chat/service.py::_owns` is the single predicate, and `socket_handlers.py` wraps it for its own `user` dict shape. A conversation is a personal resource: `list_conversations` has always filtered on both, but read/delete/send/cancel previously checked only `tenant_id`, so a caller who knew another user's conversation UUID could read, delete, or post into it within the same tenant. All five paths were corrected; a miss reports the same generic "Conversation not found." as a nonexistent id so a probe can't confirm existence. Insights (`_get_owned_insight`) and artifacts were already scoped correctly and were not touched.
 
+**A malformed/garbage conversation id (e.g. a stale or `undefined` `?chat=` search param) now 404s instead of 500ing.** `chat/service.py::_as_uuid` wraps `uuid.UUID(conversation_id)` in a try/except and returns `None` on failure; the four call sites that used to call `uuid.UUID(...)` directly (`get_conversation_with_messages`, `get_conversation_tail`, `rename_conversation`, `delete_conversation`) now go through it and express the miss however that function's own contract already does for "no such conversation" (`None`, `False`, or `ValueError`, per site) — never a raw `ValueError` propagating up as a 500.
+
+**`MessageResponse` now serializes `query_id`.** The column has always existed on `ChatMessage` (a soft FK to `NLQueryHistory.id`, used by the feedback endpoint) and has always been written on the assistant-turn insert — it was just never included in the Pydantic response model. On a RELOADED conversation (as opposed to a still-open one answered live via the socket's `done` event, which already carried the real id) the frontend fell back to the chat message's own id, so thumbs-up/down on any reloaded turn always 404'd against `NLQueryHistory` while the UI still rendered "Marked as correct" — `QueryResultCard`'s feedback handler now awaits the request and only shows that label on success.
+
 **Rename semantics:** empty or unchanged titles are a no-op (no write, no `updated_at` bump). A successful rename *does* bump `updated_at`, which re-sorts the sidebar — renaming an old conversation moves it to "Today". Auto-titling (`run_message_pipeline` overwrites a title still equal to the literal `"New conversation"`) is naturally suppressed once a user renames to anything else.
 
 **Retry** is frontend-only — `insight/page.tsx` re-sends the same question through the existing `send()`, appending a NEW turn rather than replacing the old one. It appears on successful, failed, and cancelled turns, gated behind a `ConfirmModal` (`variant="primary"`). No backend change was needed: `send_message` is stateless and `run_message_pipeline` always appends. Two consequences worth knowing: the retry re-runs with whatever glossary terms are attached to the composer *now* (the original turn's `glossary_term_ids` aren't stored client-side), and conversation history is fed back into the pipeline, so the model sees the previous answer as context — which is useful after a thumbs-down (`is_correct=False` surfaces to the model as "MARKED INCORRECT") but means a retry is not a clean-room re-run.
 
 **Realtime messaging:** `api/app/modules/chat/socket_handlers.py` registers Socket.IO event handlers on the `sio` server created in `main.py`. The client (`web/lib/utils/socket.utils.ts`) authenticates via the same `access_token` HttpOnly cookie (parsed out of the raw ASGI `environ` on `connect`), tries WebSocket first and falls back to HTTP long-polling. The client emits `send_message {conversation_id, question, glossary_term_ids?}` or `cancel_message {conversation_id}`; the server validates conversation ownership, applies `get_allowed_tables` scoping, runs the LangGraph pipeline as an independent `asyncio.Task` keyed by `conversation_id` (so `cancel_message` works across reconnects, and a client disconnect mid-run doesn't kill the in-flight query), and emits each event back to that socket as the pipeline progresses. The full event sequence a client should expect: `start, intent, tables, sql, result, visualization, narrative_chunk, narrative, error, done, cancelled`, plus `export_ready` (fires before `done` whenever the report-export tool loop above produced a file). `glossary_term_ids` lets the frontend inject selected M8 glossary terms as extra context for that message. On the frontend, the socket is treated as "a notification hint, not the source of truth" — `insight/page.tsx` has its own reconnect-reconciliation and stall-timeout logic that re-fetches conversation state via REST rather than trusting the socket alone.
+
+**`loadConversation` (switching between chats in the sidebar) is guarded against out-of-order responses via a monotonic sequence ref (`loadSeqRef`), not just a null check.** Both `triggerLoadConversation` and `triggerLoadDatasources` are keyed on constant SWR mutation strings, so nothing dedupes or cancels per-conversation — clicking conversation A (slow) then B (fast) used to let A's response land last and overwrite B's messages/datasource/`conversationId`, so the URL and sidebar said B while the transcript was A and the next message posted into A. `loadConversation` now claims a sequence number on entry and drops any response whose sequence no longer matches the latest claim before applying it. The same class of bug existed in the socket handlers that build the FINAL message from `pendingTurn`/`streamingNarrative`: they read those from the closure captured at the last committed render, which goes stale when two socket events (e.g. `narrative` + `done`) arrive in the same batched task — routine on the HTTP long-polling fallback. `pendingTurnRef`/`streamingNarrativeRef` (kept in sync via a `useEffect`) are read instead, since a ref is always current regardless of render timing.
 
 **Socket.IO mounting (`main.py`):** `sio = socketio.AsyncServer(...)`; `app = socketio.ASGIApp(sio, other_asgi_app=fastapi_app)` — the module-level `app` that uvicorn points at is this wrapper, not the FastAPI instance. One ASGI callable serves both Socket.IO's own paths and every FastAPI route, so no separate process or port is needed.
 
@@ -526,6 +853,21 @@ An insight is a whole-conversation PDF REPORT. Versioning applies to reports: sa
 Three dead helpers used to live in `insights/service.py`. They were removed during M5/M6 (`_get_datasource_engine_and_name`, `_to_summary_dict`, and a **synchronous** `_to_detail_dict`); the last one actively shadowed the real async `_to_detail_dict` — Python keeps the last definition of a duplicated name — so the live response shape depended on which of two same-named functions sat lower in the file.
 
 The PDF bytes live in MinIO alongside chat artifacts (`pdf_object_key` mirrors `chat_artifacts.object_key`). Auth is plain `Depends(get_current_user)` (personal per-user resource, like a conversation), but any endpoint touching a specific datasource's insight additionally computes `get_allowed_datasources(current_user)` and passes it into `service.py`, which raises `PermissionError` if that insight's datasource isn't in the caller's allowed set — the same access boundary `socket_handlers.py` applies to live chat queries via `get_allowed_tables`. (`delete` deliberately skips this check — deleting your own saved artifact isn't gated by current datasource access.)
+
+**`get_download_url` filters on `tenant_id` AND `user_id`, matching every sibling operation.** It
+used to filter tenant only, while `_get_owned_insight` (used by every other insight operation)
+filters both — an insight is a personal resource, same as a conversation. That gap meant a peer in
+the same tenant who knew (or found in a log/URL) another user's insight UUID could mint a working
+pre-signed MinIO download URL for that user's report PDF. Same cross-user shape as the chat-module
+hole documented above; fixed the same way.
+
+**`insight.datasource_id` is nullable** (see the `0010` migration under Module 2) — a
+datasource-deleted insight is a normal state now, not an error. `InsightSummary`/`InsightDetail`
+serialize it as `Optional[str]`, mirroring the existing `conversation_id` pattern
+(`str(insight.datasource_id) if insight.datasource_id else None`); a bare `str(...)` with no guard
+would have shipped the literal string `"None"` to the frontend the first time this column actually
+went `NULL`. The TS interfaces (`web/lib/types/interface/features/insight.interface.ts`) match:
+`datasource_id: string | null`.
 
 ### Shared Artifacts (`/api/v1/artifacts`)
 
@@ -611,6 +953,17 @@ The public surface lives in its own module (`app/modules/public_share/`) rather 
 Five REST endpoints under `/api/v1/glossary` (standard CRUD on business-term definitions, each term mandatorily scoped to a `datasource_id`; `list` accepts an optional `datasource_id` filter). All endpoints — reads _and_ writes — currently use plain `Depends(get_current_user)`; there's no `feat:glossary:manage`-style role provisioned yet (see Authorization above), so don't gate mutations behind `require_role` until that role exists and is assigned in the target Keycloak realm. Glossary terms feed into chat: the frontend lets a user attach `glossary_term_ids` to a message via the "@" mention picker (`GlossaryMentionPicker.tsx`) so the LangGraph pipeline gets the term definitions as extra context.
 
 **Not built:** full-text search (`list_terms` only does exact/optional `WHERE` + `ORDER BY keyword`, no `ILIKE`/`tsvector`), CSV/JSON import/export, and term versioning (the model only has `created_at`/`updated_at`/`last_applied_at`, no history table). These are called out in `Feature 107132`'s scope but not implemented — see `CLAUDE.local.md` / `docs/local/requirements.md` for the full traceability against that feature's user stories (some of which are also not yet written as Azure DevOps items).
+
+**`update_term`'s duplicate-keyword `IntegrityError` handler reads `payload.keyword` BEFORE calling
+`db.rollback()`, not after.** Rolling back expires every persistent object in the session, so
+reading `term.keyword` afterward triggered a lazy attribute refresh from sync context inside an
+`AsyncSession` — the exact `MissingGreenlet` trap this module's own docstring already warns about
+elsewhere — turning the intended 409 into an opaque 500. Fixed by capturing the attempted keyword
+from the Pydantic payload (never expired) before the rollback runs. `create_term`'s router-level
+`except ValueError` also now distinguishes a genuine duplicate-keyword 409 from `_get_datasource`'s
+"not found" 404 by sniffing for `"already exists"` in the message (mirroring what `update_term`
+already did) — an unknown `datasource_id` used to come back as "keyword already taken", sending the
+user looking for a conflicting term that didn't exist.
 
 ---
 
@@ -725,18 +1078,51 @@ Five REST endpoints under `/api/v1/knowledge-graph`:
 | Method | Path                                  | Auth     | Purpose                                                               |
 | ------ | ------------------------------------- | -------- | --------------------------------------------------------------------- |
 | GET    | `/health`                             | public   | `{neo4j_reachable: bool}` — matches the `/nl-query/health` convention |
-| POST   | `/{ds_id}/discover`                   | any user | Run the full pipeline for a schema: embed → candidates → verify       |
-| GET    | `/{ds_id}/candidates?schema_name=...` | any user | Human review queue (only `verified` edges — passed containment)       |
-| POST   | `/{ds_id}/candidates/{cid}/approve`   | any user | Materialize into `table_relationships` with provenance                |
-| POST   | `/{ds_id}/candidates/{cid}/reject`    | any user | Discard; never touches `table_relationships`                          |
+| POST   | `/{ds_id}/discover`                   | any user + datasource scope | Run the full pipeline for a schema: embed → candidates → verify       |
+| GET    | `/{ds_id}/candidates?schema_name=...` | any user + datasource scope | Human review queue (only `verified` edges — passed containment)       |
+| POST   | `/{ds_id}/candidates/{cid}/approve`   | any user + datasource scope | Materialize into `table_relationships` with provenance                |
+| POST   | `/{ds_id}/candidates/{cid}/reject`    | any user + datasource scope | Discard; never touches `table_relationships`                          |
+
+**All four non-health routes now additionally check `get_allowed_datasources` before doing
+anything.** They used to gate only on the coarse `api:datasource:read` role and pass the URL's
+`datasource_id` straight to Neo4j, which stores no `tenant_id` on its `:Column` nodes at all — so
+any holder of that role could read another datasource's review queue (table/column names,
+annotation text), `reject` and destroy it, or `approve` a candidate into `table_relationships`
+stamped with the *caller's own* tenant_id, feeding the live NL-to-SQL join graph. The check reuses
+the exact `feat:{datasource_name}:read` roles `list_datasources`/`get_allowed_datasources` already
+enforce elsewhere — auto-provisioned by `keycloak_roles.py`, so this closes the gap for free for
+anyone who could already see the datasource in the list; it does not require provisioning any new
+role. `list_candidates`/`reject` had no `db` session parameter, so the check opens its own
+short-lived `AsyncSessionLocal()`, mirroring `annotations/router.py::_require_table_access`.
 
 **Pipeline stages** (`api/app/modules/knowledge_graph/`, all async):
 
 1. `column_embedder.embed_and_load_columns` — one Neo4j `Column` node per annotated column, embedding stored as a node property in a native `column_embeddings` vector(1024) index. Embedding client is resolved through `app/core/llm_factory.get_embeddings(tenant_id, db)` — the M9 seam is honored here too, so a tenant's chosen embed model applies.
 2. `candidate_generator.generate_candidates` — for each column, `db.index.vector.queryNodes(...)` finds top-K neighbors (default 10), MERGEs an undirected `SIMILAR_TO` edge for each cross-table hit above `SIMILARITY_THRESHOLD=0.70`. Deliberately permissive — precision comes from the next stage. **Excludes any pair already in `table_relationships`** (in either direction — the check uses a `frozenset` key so an FK-, manually-, or previously-discovery-approved pair naturally covers both directions with one lookup). The exclusion set is loaded once per discovery run via a single SQL query.
-3. `containment_verifier.verify_all_candidates` — the trust-worthiness stage. For each `status='candidate'` edge, computes bidirectional containment ratios via `execute_sql` (the exact same executor `nl_query` uses, so credential decryption + Oracle transpilation + read-only guards are shared). Edges where the LOWER BOUND of `max(containment_ab, containment_ba)` reaches `CONTAINMENT_THRESHOLD=0.75` are promoted to `status='verified'`. Do NOT weaken this threshold without discussion — the whole pipeline's value depends on it. **Cardinality-aware sampling (v2):** a cheap `COUNT(DISTINCT)` runs first per column; if the true distinct count is ≤ `EXACT_CARDINALITY_LIMIT=5000` (the common case — status/type/code columns), the complete set is fetched and containment is EXACT. Only when cardinality exceeds that limit does the pipeline fall back to engine-native random sampling (`ORDER BY RANDOM()` on PG, `ORDER BY DBMS_RANDOM.VALUE` on Oracle) of `RANDOM_SAMPLE_SIZE=2000` values, and the promotion decision then uses a **one-sided 95% Wald lower confidence bound** on the estimate — never the raw point estimate. Every edge now also carries `is_exact_ab/ba` (boolean) and `population_size_ab/ba` (true distinct count) so the review UI can distinguish "100% exact" from "~92% (≥88% at 95% conf.)". **Per-run values cache** persists across both directions of a pair and across every pair reusing the same column — dropped the live-DB query count roughly 4× on the ~1,900-edge production run and gives sampled measurements reproducibility (same column, same sample, same ratio for every pair it appears in).
+3. `containment_verifier.verify_all_candidates` — the trust-worthiness stage. For each `status='candidate'` edge, computes bidirectional containment ratios via `execute_sql` (the exact same executor `nl_query` uses, so credential decryption + Oracle transpilation + read-only guards are shared). Edges where the LOWER BOUND of `max(containment_ab, containment_ba)` reaches `CONTAINMENT_THRESHOLD=0.75` are promoted to `status='verified'`. Do NOT weaken this threshold without discussion — the whole pipeline's value depends on it. **Cardinality-aware sampling (v2):** a cheap `COUNT(DISTINCT)` runs first per column; if the true distinct count is ≤ `EXACT_CARDINALITY_LIMIT=5000` (the common case — status/type/code columns), the complete set is fetched and containment is EXACT. Only when cardinality exceeds that limit does the pipeline fall back to engine-native random sampling of `RANDOM_SAMPLE_SIZE=2000` values, and the promotion decision then uses a **one-sided 95% Wald lower confidence bound** on the estimate — never the raw point estimate. Every edge now also carries `is_exact_ab/ba` (boolean) and `population_size_ab/ba` (true distinct count) so the review UI can distinguish "100% exact" from "~92% (≥88% at 95% conf.)". **Per-run values cache** persists across both directions of a pair and across every pair reusing the same column — dropped the live-DB query count roughly 4× on the ~1,900-edge production run and gives sampled measurements reproducibility (same column, same sample, same ratio for every pair it appears in).
 
-**Approve path** (`service.approve_candidate`): (a) requires `r.status='verified'` on the Cypher lookup (a candidate-status or rejected edge can't be approved by accident), (b) pre-checks `table_relationships` for a duplicate row on `(datasource_id, schema, from_table, from_column, to_table, to_column)` before insert (returns "Already promoted" if present), (c) inserts with `is_discovered=true, discovery_method='value_overlap_verified'`, (d) flips the Neo4j edge to `status='approved'`. Returns `(detail, inserted)` — the router uses `inserted` to decide whether to fire the AGE-rebuild background task.
+   **The random-sampling query is a wrapped subquery, not a bare `SELECT DISTINCT ... ORDER BY
+   RANDOM()`.** That shape is invalid on BOTH engines — the ORDER BY expression isn't in the select
+   list, so PostgreSQL rejects it with *"for SELECT DISTINCT, ORDER BY expressions must appear in
+   select list"* and Oracle with `ORA-01791` — meaning EVERY column above `EXACT_CARDINALITY_LIMIT`
+   (exactly the columns big enough to actually need sampling) failed its containment check outright
+   and counted as an `errors`, not a measurement. Fixed by applying the random ordering OUTSIDE the
+   DISTINCT, in a wrapping query (`SELECT v FROM (SELECT DISTINCT c AS v FROM t WHERE c IS NOT NULL)
+   sub ORDER BY RANDOM()` / `DBMS_RANDOM.VALUE`) — adding the random column to the inner select list
+   instead would defeat the DISTINCT (a `(value, random)` pair is distinct per ROW), sampling rows
+   rather than distinct values and skewing containment toward whatever value occurs most often.
+
+   **PostgreSQL `json` columns (not `jsonb`) are treated the same as an Oracle LOB — permanently
+   skipped, not retried.** `json` defines no equality operator, so it can never support `DISTINCT`
+   or `COUNT(DISTINCT)` at all; `_is_lob_incompatible_error` now also matches *"could not identify
+   an equality operator for type"* and marks the edge `rejected_lob_incompatible` (name kept as-is —
+   it's already persisted on live Neo4j edges; renaming it would strand those) so future runs don't
+   re-issue the same permanently-broken query. Comparing two JSON documents for value overlap is
+   meaningless as an FK signal anyway — these are payload columns, not keys.
+
+**Approve path** (`service.approve_candidate`): (a) requires `r.status IN ('verified', 'approved')` on the Cypher lookup — accepts an already-`approved` edge too, not just `verified`, which is what makes a RETRY idempotent (see below); a candidate-status or rejected edge still can't be approved by accident, (b) pre-checks `table_relationships` for a duplicate row on `(datasource_id, schema, from_table, from_column, to_table, to_column)` before insert (returns "Already promoted" if present), (c) inserts with `is_discovered=true, discovery_method='value_overlap_verified'`, (d) flips the Neo4j edge to `status='approved'`. Returns `(detail, inserted)` — the router uses `inserted` to decide whether to fire the AGE-rebuild background task.
+
+**Why accepting `'approved'` in the lookup matters:** the Neo4j status flip in step (d) commits IMMEDIATELY, while the Postgres `table_relationships` insert in step (c) is only `flush()`ed — the router owns the actual `commit()`, per this codebase's services-flush/routers-commit convention. If that later commit fails, Neo4j says `'approved'` while Postgres has no row for it. Before this fix that stranded the candidate permanently: `'approved'` matched none of the queries that could resurface it (`list_review_queue` needs `'verified'`, `containment_verifier.verify_all_candidates` needs `'candidate'`, and this function's own lookup needed `'verified'`), so a retry 404'd and only hand-editing Neo4j could recover it. Accepting `'approved'` too makes a retry simply re-run the INSERT (the duplicate pre-check in step (b) returns "Already promoted" if it already landed) — self-healing, without touching the commit boundary or the services-flush/routers-commit convention.
 
 **Auto-index into Apache AGE after approve.** The router registers `service.rebuild_age_graph_after_approve` as a FastAPI `BackgroundTasks` job on every genuine (not-already-materialized) approve. That helper opens a fresh `AsyncSessionLocal` and calls `context_builder._build_age_graph`, which MERGE-upserts every current `table_relationships` row for the affected `(datasource, schema)` into the AGE `insightx_schema_graph`. Same pattern M2 annotations use for their auto-reindex. Same failure semantics too — non-fatal; the DB row is already committed, and the next explicit `/index` or the next successful approve will re-sync AGE. Skips re-approvals to avoid piling up redundant rebuilds on rapid Approve-click flows.
 
@@ -796,6 +1182,16 @@ External, API-key-gated NL-to-SQL surface plus a real API-key management UI, rep
 `guard.py`'s `require_api_key(scope)` is a `Depends`-based factory (mirrors `guards.py`'s `require_role` shape) that resolves the key from the `X-API-Key` header, checks it's active and carries the requested scope, and calls `touch_last_used()` (best-effort, same isolated-session pattern as the rest of this list). The external endpoint reuses `nl_query.service.run_query` directly — the LangGraph pipeline is NOT duplicated for the external surface.
 
 **Rate limiting** — `api/app/core/rate_limiter.py`'s in-process sliding-window limiter was extended with a `key_func: Callable[[Request], str]` parameter (default `client_ip_key`, preserving old per-IP behavior everywhere else it's used); the external API surface passes a `key_func` that rate-limits per-API-key instead of per-IP (`external_api_rate_limit_max_requests`/`_window_seconds` in `config.py`).
+
+**The per-key limiter alone was bypassable by rotating a fresh, invalid `X-API-Key` on every
+request.** It buckets on a hash of whatever value the header carries, and that bucketing runs
+BEFORE `require_api_key` has established the key is real — so an unauthenticated caller sending a
+new random header value each time landed in a brand-new bucket every request and never tripped the
+limit, while each attempt still cost an indexed `SELECT` before its 401. Fixed additively: the
+router now ALSO applies a per-IP floor (`rate_limiter(..., key_func=client_ip_key)`, set well above
+the per-key limit) alongside the existing per-key one, not instead of it — legitimate integrators
+keep their per-key quota (several hosts behind one key still share it, several keys behind one NAT
+still get their own), and only single-origin abuse hits the extra ceiling.
 
 **Docs** — `main.py`'s `_mount_external_docs(app)` serves a filtered OpenAPI surface at `/external/openapi.json` (via `get_openapi(routes=...)` scoped to just the external router) and a matching Swagger UI at `/external/docs`, so external API consumers don't see the internal BFF/admin surface.
 

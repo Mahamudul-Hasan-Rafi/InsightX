@@ -83,6 +83,18 @@ class NLQueryState(TypedDict):
     # syntax_validator_node (hard gate on the actual generated SQL).
     allowed_tables: list[str] | None
 
+    # Data-clearance grants held by the caller: {"confidential": bool,
+    # "restricted": bool}, from guards.get_data_clearance(). Governs which
+    # COLUMNS this caller may see and read, which is a different question from
+    # allowed_tables above — and unlike every other guard in this app,
+    # insightx-admin does NOT set either flag (see app/core/clearance.py).
+    #
+    # A plain dict of bools rather than a Clearance object for the same reason
+    # allowed_tables is a list and not a set: LangGraph checkpoints this
+    # TypedDict, so every value has to survive a JSON round-trip.
+    # Clearance.from_state() rebuilds it at the nodes that need it.
+    clearance: dict[str, bool]
+
     # ── Resolved runtime config (credentials, engine) ─────────────────────────
     db_config: dict[str, Any]
 

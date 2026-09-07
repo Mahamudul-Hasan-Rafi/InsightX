@@ -26,7 +26,7 @@ from typing import Annotated, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 
-from app.core.guards import get_allowed_tables, require_role
+from app.core.guards import get_data_clearance, get_allowed_tables, require_role
 from app.modules.datasources.service import get_datasource_name
 from app.db.session import get_db
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -132,6 +132,7 @@ async def run_nl_query(
             user_id=current_user["id"],
             db=db,
             allowed_tables=get_allowed_tables(current_user, ds_name),
+            clearance=get_data_clearance(current_user),
         )
 
         # M7 Story 116900 — activity trail. NOTE: this covers the REST surface
@@ -203,6 +204,7 @@ async def generate_sql_preview(
             user_id=current_user["id"],
             db=db,
             allowed_tables=get_allowed_tables(current_user, ds_name),
+            clearance=get_data_clearance(current_user),
         )
         return GenerateSQLResponse(**result)
     except PermissionError as exc:
@@ -242,6 +244,7 @@ async def execute_sql(
             user_id=current_user["id"],
             db=db,
             allowed_tables=get_allowed_tables(current_user, ds_name),
+            clearance=get_data_clearance(current_user),
         )
         return ExecuteSQLResponse(**result)
     except PermissionError as exc:
@@ -287,16 +290,20 @@ async def index_schema(
     immediate feedback.
     """
 
-    # ── C1 — invalidate the result cache ────────────────────────────────────
-    # A full re-index rebuilds the embeddings AND the AGE join graph, so both
-    # the tables retrieved for a question and the join paths shown to the model
-    # can change. Every cached answer predates that and was generated from a
-    # schema description this datasource no longer has.
+    # ── C1 — invalidate the result cache, but only if anything CHANGED ──────
+    # A re-index that rebuilds embeddings or the AGE join graph changes both
+    # the tables retrieved for a question and the join paths shown to the
+    # model, so every cached answer predates it and must go.
+    #
+    # This used to run unconditionally, BEFORE indexing. That was harmless
+    # while indexing always did work, but the chat page calls this endpoint on
+    # every datasource+schema selection and indexing is now incremental — so
+    # an unconditional bump would discard every cached answer for the
+    # datasource on a run that did nothing at all, cancelling out the saving.
+    # Moved after the index and gated on real work.
     from app.modules.nl_query.result_cache import (
         bump_context_version, get_cache as get_result_cache,
     )
-    get_result_cache().invalidate_datasource(datasource_id, payload.schema_name)
-    await bump_context_version(datasource_id, db)
 
     try:
         result = await service.index_schema(
@@ -304,7 +311,11 @@ async def index_schema(
             schema_name=payload.schema_name,
             tenant_id=current_user["tenant_id"],
             db=db,
+            force=payload.force,
         )
+        if result.get("reembedded_tables", 0) or result.get("evicted_tables", 0):
+            get_result_cache().invalidate_datasource(datasource_id, payload.schema_name)
+            await bump_context_version(datasource_id, db)
         return IndexSchemaResponse(
             datasource_id=datasource_id,
             schema_name=payload.schema_name,

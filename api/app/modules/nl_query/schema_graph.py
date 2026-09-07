@@ -45,6 +45,11 @@ logger = logging.getLogger(__name__)
 GRAPH_NAME = "insightx_schema_graph"
 _SAFE_IDENT = re.compile(r'^[a-zA-Z_][a-zA-Z0-9_$.]*$')
 
+# Row cap on the per-pair path query. A named constant because the guard in
+# `_shortest_path_rows` compares against it — if the two drift apart the guard
+# silently stops firing, which is the failure mode it exists to prevent.
+_PATH_ROW_LIMIT = 20
+
 
 def _safe(name: str) -> str:
     if not _SAFE_IDENT.match(name):
@@ -131,9 +136,37 @@ def build_schema_graph_sync(
                 nodes += 1
 
                 # Upsert edge (directed: from_table → to_table)
+                #
+                # The MATCH must repeat ALL FOUR properties the vertex MERGE
+                # above keys on. It used to constrain only `name` and
+                # `datasource_id`, while vertices are identified by
+                # (name, schema_name, datasource_id, tenant_id) — so `a` and `b`
+                # each bound to EVERY vertex sharing a name within the
+                # datasource, across schemas and tenants. MERGE then ran over
+                # the cartesian product of those bindings, creating an edge per
+                # pair: one relationship row could produce n×m edges, some of
+                # them joining tables in different schemas or belonging to a
+                # different tenant, which would then be fed to the SQL
+                # generator as join hints.
+                #
+                # Not yet observed in production (audited: 0 cross-schema and 0
+                # cross-tenant edges), because no datasource here has the same
+                # table name in two schemas. It needs exactly one to fire.
+                # Narrowing the MATCH can only ever bind FEWER vertices, never
+                # more, so this cannot lose a legitimate edge.
                 cur.execute(_cypher(f"""
-                    MATCH (a:Table {{name: '{from_tbl}', datasource_id: '{ds_id}'}}),
-                          (b:Table {{name: '{to_tbl}',   datasource_id: '{ds_id}'}})
+                    MATCH (a:Table {{
+                              name:          '{from_tbl}',
+                              schema_name:   '{schema}',
+                              datasource_id: '{ds_id}',
+                              tenant_id:     '{t_id}'
+                          }}),
+                          (b:Table {{
+                              name:          '{to_tbl}',
+                              schema_name:   '{schema}',
+                              datasource_id: '{ds_id}',
+                              tenant_id:     '{t_id}'
+                          }})
                     MERGE (a)-[e:JOINS_ON {{
                         from_column:       '{from_col}',
                         to_column:         '{to_col}',
@@ -207,6 +240,90 @@ def purge_schema_graph_sync(
         conn.close()
 
 
+def _path_query(ds_id: str, t1: str, t2: str, max_hops: int) -> str:
+    """
+    All paths of 1..max_hops hops between two tables of one datasource.
+
+    CASE-INSENSITIVE MATCH (deliberate): vertex identity is keyed on a plain
+    string `name`, and this codebase has more than one source of table-name
+    casing feeding into it — table_relationships (FK sync / manual / Knowledge
+    Graph approve) vs table_annotations/m3_table_embeddings (what
+    select_relevant_tables hands to this function). Those can legitimately
+    disagree (confirmed after an annotation restore-from-backup left the two
+    sources on different casing conventions for the same tables), and an
+    exact-string MATCH then finds zero edges even though the graph has them.
+    toLower() on both sides in a WHERE clause (not inline node properties)
+    makes the match robust to that without touching how vertices are written —
+    write-side casing is left exactly as-is.
+    """
+    return f"""
+        MATCH p = (a:Table {{datasource_id: '{ds_id}'}})
+                  -[:JOINS_ON*1..{max_hops}]-
+                  (b:Table {{datasource_id: '{ds_id}'}})
+        WHERE toLower(a.name) = toLower('{t1}')
+          AND toLower(b.name) = toLower('{t2}')
+        RETURN nodes(p), relationships(p)
+        LIMIT {_PATH_ROW_LIMIT}
+    """
+
+
+def _shortest_path_rows(cur, ds_id: str, t1: str, t2: str, max_hops: int) -> list:
+    """
+    Rows for one table pair, guaranteed to contain the genuinely shortest path.
+
+    DEFENCE IN DEPTH, NOT A BUG FIX — read this before deciding it is dead code.
+
+    `_PATH_ROW_LIMIT` stops a densely connected schema returning a
+    combinatorial number of paths, and the query cannot `ORDER BY` (ordering on
+    a path variable is AGE issue #1045). In principle that means the rows are
+    an arbitrary subset once the limit binds, and the caller's `min()` over
+    them could miss a genuinely shorter path — a 1-hop edge crowded out by
+    twenty 3-hop ones, silently turning a direct join into a three-table
+    detour.
+
+    MEASURED, that does not happen: AGE's variable-length expansion is
+    breadth-first, so it emits paths in ASCENDING hop order. On a fixture with
+    32 paths (one 1-hop, thirty 2-hop, one 3-hop) the twenty returned rows were
+    `[1, 2, 2, ... 2]` — sorted, with the 1-hop first and the 3-hop truncated
+    away. The shortest is therefore always among the first rows returned, and
+    the theoretical failure above cannot occur today.
+
+    This is kept anyway because that ordering is an undocumented implementation
+    detail of AGE's VLE, not a guarantee, and the failure it would cause is
+    silent — this module's history is a series of exactly that kind of silent
+    AGE failure. It costs nothing until it is needed: the guard only fires when
+    the limit is exactly reached (measured at 0 of 100 connected pairs on the
+    live graph), and re-resolves by raising the hop bound from 1, where the
+    first bound that matches anything is exact by construction and needs no
+    ordering. `test_age_graph_integrity.py` pins the ordering assumption, so if
+    a future AGE version changes it the guard is already here.
+
+    Deliberately NOT escalating unconditionally, even though that is simpler
+    and also exact: measured over a real 12-table selection (66 pairs) it runs
+    ~1.5x slower, because most pairs have no path at all and each one then pays
+    three queries instead of one.
+    """
+    cur.execute(_cypher(_path_query(ds_id, t1, t2, max_hops),
+                        "path_nodes agtype, path_rels agtype"))
+    rows = cur.fetchall()
+
+    if len(rows) < _PATH_ROW_LIMIT:
+        return rows
+
+    logger.info(
+        "AGE path query for %s <-> %s hit the %d-row limit — re-resolving by "
+        "hop bound so the shortest path cannot be truncated away.",
+        t1, t2, _PATH_ROW_LIMIT,
+    )
+    for hops in range(1, max_hops + 1):
+        cur.execute(_cypher(_path_query(ds_id, t1, t2, hops),
+                            "path_nodes agtype, path_rels agtype"))
+        narrowed = cur.fetchall()
+        if narrowed:
+            return narrowed
+    return rows
+
+
 def find_join_paths_sync(
     database_url:  str,
     datasource_id: str,
@@ -243,20 +360,31 @@ def find_join_paths_sync(
     Both of the constructs this fix avoids are specialised path-variable
     operations; plain MATCH + RETURN is not.
 
-    LIMIT 20 bounds the result set defensively — with max_hops=3 over a
-    schema-sized graph (tens of tables, not millions), this is a generous
-    cap, not a real constraint, and protects against combinatorial blowup
-    in densely-connected schemas.
+    _PATH_ROW_LIMIT bounds the result set defensively against combinatorial
+    blowup in densely-connected schemas. It does NOT endanger the shortest-path
+    choice: AGE expands variable-length matches breadth-first and so emits
+    paths in ascending hop order (measured — see `_shortest_path_rows`), and on
+    the live graph 0 of 100 connected pairs even reach the limit.
+    `_shortest_path_rows` keeps a guard for the case where a future AGE version
+    stops ordering that way, since the resulting wrong join hint would be
+    silent.
     """
     conn = _make_age_conn(database_url)
     paths: list[dict] = []
     seen_pairs: set[tuple] = set()
     ds_id = str(datasource_id)
+    # Set when a pair query raises. See the handler below for why this aborts
+    # the whole call instead of continuing to the next pair.
+    graph_error: Optional[Exception] = None
 
     try:
         with conn.cursor() as cur:
             for i, t1 in enumerate(table_names):
+                if graph_error is not None:
+                    break
                 for t2 in table_names[i + 1:]:
+                    if graph_error is not None:
+                        break
                     pair = tuple(sorted([t1, t2]))
                     if pair in seen_pairs:
                         continue
@@ -273,33 +401,10 @@ def find_join_paths_sync(
                     # every path up to max_hops; the shortest is selected
                     # in Python below rather than relying on AGE's
                     # (confirmed buggy) built-in shortest-path algorithm.
-                    #
-                    # CASE-INSENSITIVE MATCH (deliberate): vertex identity is
-                    # keyed on a plain string `name`, and this codebase has
-                    # more than one source of table-name casing feeding into
-                    # it — table_relationships (FK sync / manual / Knowledge
-                    # Graph approve) vs table_annotations/m3_table_embeddings
-                    # (what select_relevant_tables hands to this function).
-                    # Those can legitimately disagree (confirmed after an
-                    # annotation restore-from-backup left the two sources on
-                    # different casing conventions for the same tables), and
-                    # an exact-string MATCH then finds zero edges even though
-                    # the graph has them. toLower() on both sides in a WHERE
-                    # clause (not inline node properties) makes the match
-                    # robust to that without touching how vertices are
-                    # written — write-side casing is left exactly as-is.
-                    cypher = f"""
-                        MATCH p = (a:Table {{datasource_id: '{ds_id}'}})
-                                  -[:JOINS_ON*1..{max_hops}]-
-                                  (b:Table {{datasource_id: '{ds_id}'}})
-                        WHERE toLower(a.name) = toLower('{_t1}')
-                          AND toLower(b.name) = toLower('{_t2}')
-                        RETURN nodes(p), relationships(p)
-                        LIMIT 20
-                    """
+                    # See _path_query for the case-insensitivity rationale and
+                    # _shortest_path_rows for the row-limit guard.
                     try:
-                        cur.execute(_cypher(cypher, "path_nodes agtype, path_rels agtype"))
-                        rows = cur.fetchall()
+                        rows = _shortest_path_rows(cur, ds_id, _t1, _t2, max_hops)
                         if rows:
                             # Pick the row with the fewest edges (shortest
                             # path) — this is the job shortestPath() would
@@ -316,9 +421,31 @@ def find_join_paths_sync(
                             edges = _parse_agtype_relationships(nodes_str, rels_str)
                             paths.extend(edges)
                     except Exception as e:
-                        # No path between these two tables — completely normal.
-                        logger.debug("No AGE path between %s and %s: %s", t1, t2, e)
-                        conn.rollback()   # reset after per-query error
+                        # AN EXCEPTION HERE IS NEVER "no path between these two
+                        # tables". A pair with no connecting path returns ZERO
+                        # ROWS — `rows` is empty and the `if rows:` above simply
+                        # does nothing. Reaching this handler means the QUERY
+                        # ITSELF failed, which is always a real problem with the
+                        # graph or the session.
+                        #
+                        # This used to log "No AGE path between X and Y" at
+                        # DEBUG — a message asserting the opposite of what had
+                        # happened, at a level nobody sees. That is precisely
+                        # how a corrupted graph went unnoticed for weeks while
+                        # every single join-path lookup silently returned
+                        # nothing and fell back to flat SQL.
+                        #
+                        # Abort the whole call rather than continue: these
+                        # failures are properties of the GRAPH, not of the pair
+                        # (the classic one, 'insert_vertex_entry: failed due to
+                        # duplicate', fires whenever the label being walked
+                        # holds two rows with the same graphid, so it hits every
+                        # pair identically). Continuing would issue N more
+                        # doomed queries, each costing a rollback + a re-LOAD +
+                        # a commit — 66 pairs of pure waste for 12 tables — and
+                        # would bury the real cause under identical log lines.
+                        graph_error = e
+                        conn.rollback()   # reset after the failed query
                         # Re-load AGE after rollback (must use the identical
                         # plugins-path LOAD form or the session-reset itself
                         # fails for non-superuser roles).
@@ -328,6 +455,22 @@ def find_join_paths_sync(
                         conn.commit()
 
         conn.commit()
+
+        if graph_error is not None:
+            logger.error(
+                "Apache AGE join-path lookup FAILED and returned no paths for "
+                "datasource=%s (first failing pair aborted the run): %s\n"
+                "The SQL generator will fall back to direct table_relationships "
+                "rows only, so MULTI-HOP joins are unavailable until this is "
+                "fixed. If the message mentions 'insert_vertex_entry: failed "
+                "due to duplicate', the graph holds rows sharing a graphid — "
+                "check with: SELECT count(*), count(DISTINCT id) FROM "
+                "insightx_schema_graph.\"Table\"; migration "
+                "0013_repair_age_join_graph repairs it and installs a unique "
+                "index so it cannot recur.",
+                ds_id, graph_error,
+            )
+            return []
         # B1 — collapse the all-pairs union's duplicates before returning.
         # Done here (not at the caller) so EVERY consumer of this function gets
         # a deduplicated edge list, including the /index path and any future

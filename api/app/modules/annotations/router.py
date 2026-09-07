@@ -36,6 +36,8 @@ from app.modules.annotations.schemas import (
     DeviationReport,
     DriftSummaryResponse,
     GenerateAnnotationsRequest,
+    MarkReviewedPayload,
+    MarkReviewedResponse,
     ReconcileResponse,
     RelationshipCreatePayload,
     RelationshipListResponse,
@@ -471,6 +473,67 @@ async def get_drift_summary(
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
                             detail=f"Failed to load drift summary: {exc}")
+
+
+@router.post(
+    "/{datasource_id}/{schema_name}/mark-reviewed",
+    response_model=MarkReviewedResponse,
+    summary="Clear pending review flags for a schema (or specific tables)",
+    description=(
+        "Clears `needs_review` on this schema's annotations. Pass "
+        "`table_names` to scope it to specific tables; omit it to clear "
+        "the whole schema. "
+        "Writes that one boolean and nothing else - annotation text, PII "
+        "and sensitivity tags, `is_stale`, `data_type` and "
+        "`last_verified_at` are all left untouched, so this cannot "
+        "resurrect a dropped table or destroy the drift baseline. "
+        "This is a review-state acknowledgement, not a schema operation: "
+        "it does NOT re-scan, reconcile, or re-index."
+    ),
+)
+async def mark_reviewed(
+    datasource_id: str,
+    schema_name:   str,
+    payload:       MarkReviewedPayload,
+    current_user:  CurrentUser,
+    db:            DB,
+    _edit_perm:    EditPerm,
+) -> MarkReviewedResponse:
+    """
+    Registered BEFORE the `/{table_name}` routes below — FastAPI matches in
+    declaration order, so the literal "mark-reviewed" would otherwise be taken
+    as a table name by the GET/PUT/DELETE handlers (the same hazard this
+    module's header calls out for /relationships).
+    """
+    # Fine-grained gate. MUST sit outside the try below: these handlers map a
+    # bare Exception to 502, which would turn a deliberate 403 into a
+    # misleading gateway error.
+    await _require_datasource_access(current_user, datasource_id)
+
+    # Per-table visibility scoping. reconcile/detect gate only on the
+    # datasource, which is defensible for a whole-schema structural scan; this
+    # endpoint WRITES per-table state, so a caller holding only a subset of
+    # `{ds}:table:{name}:read` grants must not clear review state on tables
+    # they cannot even see. `None` is the unrestricted sentinel.
+    async with AsyncSessionLocal() as _db:
+        ds_name = await get_datasource_name(datasource_id, current_user["tenant_id"], _db)
+    allowed_tables = get_allowed_tables(current_user, ds_name)
+
+    try:
+        result = await service.clear_needs_review(
+            datasource_id=datasource_id,
+            schema_name=schema_name,
+            tenant_id=current_user["tenant_id"],
+            payload=payload,
+            db=db,
+            allowed_tables=allowed_tables,
+        )
+        return MarkReviewedResponse(**result)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail=f"Failed to clear review flags: {exc}")
 
 
 # ─────────────────────────────────────────────────────────────────────────────

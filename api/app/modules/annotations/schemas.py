@@ -134,6 +134,36 @@ class ReconcileResponse(BaseModel):
     total_applied:                int = 0
 
 
+class MarkReviewedPayload(BaseModel):
+    """
+    Clear pending "needs review" flags without opening every table.
+
+    Until this existed the ONLY way to clear a flag was to open a table and
+    press "Save annotations" (service.py's two clear sites), which is
+    unworkable for the 485-flag flood the pre-baseline detector produced.
+    """
+    # None / omitted = every table in the schema. A non-empty list scopes the
+    # clear to exactly those tables, so one endpoint serves both the
+    # schema-wide button and a per-row "Mark reviewed" action.
+    table_names:    Optional[list[str]] = None
+    # Also clear table_annotations.needs_review. Default True because the
+    # pending-review predicate ORs the table flag with the column count
+    # (service.py::get_schema_drift_summary), so clearing only columns would
+    # leave rows listed with no visible reason and no way to dismiss them.
+    include_tables: bool = True
+
+
+class MarkReviewedResponse(BaseModel):
+    datasource_id:   str
+    schema_name:     str
+    tables_cleared:  int = 0
+    columns_cleared: int = 0
+    # Tables actually targeted after the per-table read-grant filter, so a
+    # restricted reviewer can see their request was narrowed rather than
+    # silently under-applied.
+    tables_targeted: int = 0
+
+
 class RelationshipResponse(BaseModel):
     id:                str
     datasource_id:     str

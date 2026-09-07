@@ -82,6 +82,11 @@ class IndexSchemaRequest(BaseModel):
     Trigger embedding indexing for a schema.
     """
     schema_name: str = Field(..., min_length=1, max_length=30)
+    # Re-embed every table even if its document is unchanged. Indexing is
+    # incremental by default; this is the escape hatch for the case where the
+    # stored vectors are suspect rather than the documents (an embedding model
+    # change, a partially-failed run), which no document comparison can see.
+    force: bool = False
 
     @field_validator("schema_name")
     @classmethod
@@ -154,6 +159,12 @@ class IndexSchemaResponse(BaseModel):
     # annotations were deleted). Surfaced so a reindex that CLEANED UP is
     # distinguishable from one that merely found nothing new.
     evicted_tables: int = 0
+    # Incremental indexing. `indexed_tables` is how much of the schema is
+    # queryable AFTER this run; these two say what the run actually did.
+    # A healthy no-op looks like indexed_tables=39, reembedded_tables=0.
+    # Additive with defaults, so older clients are unaffected.
+    reembedded_tables: int = 0
+    skipped_unchanged: int = 0
     age_graph:      str   # "ok (N edges)" | "skipped (...)" | error message
 
 

@@ -12,11 +12,18 @@ TenantModelConfig — a single row per tenant that describes:
     and per-task provider switches (`provider_sql` / `provider_narrative`
     / `provider_annotation` — 'ollama' or 'openrouter').
 
-Embedding is intentionally single-provider (Ollama only): the
-`m3_table_embeddings.embedding` column is `vector(1024)` and swapping to
-a differently-sized embedder invalidates every existing row. The frontend
-picker filters against `app/core/model_allowlist.py` and the backend
-re-validates in `app/modules/model_config/service.py::upsert_config`.
+Embedding is dimension-locked to 1024 (the `m3_table_embeddings.embedding`
+column is `vector(1024)`, and the knowledge graph's kg_column_embeddings
+index is also fixed at 1024), but — unlike the three chat/narrative/
+annotation tasks — it is NOT single-provider: `provider_embed` lets a
+tenant pick OpenRouter for embedding too, as long as the chosen model
+reports `dimensions=1024` in OpenRouter's live `GET /embeddings/models`
+catalog. The Ollama side still uses a static allow-list
+(`app/core/model_allowlist.OLLAMA_EMBED_MODELS_1024D`) because Ollama's
+`/api/tags` exposes no dimension metadata to check against; OpenRouter's
+pick is verified dynamically instead. Both paths are enforced in
+`app/modules/model_config/service.py::upsert_config` (see
+`alembic/versions/0011_openrouter_embed_provider.py` for the migration that added this).
 
 The OpenRouter API key is stored using the SAME AES-256-GCM encryptor
 already used for datasource credentials (see
@@ -57,6 +64,7 @@ class TenantModelConfig(Base):
         CheckConstraint("provider_sql        IN ('ollama','openrouter')", name="chk_tmc_provider_sql"),
         CheckConstraint("provider_narrative  IN ('ollama','openrouter')", name="chk_tmc_provider_narrative"),
         CheckConstraint("provider_annotation IN ('ollama','openrouter')", name="chk_tmc_provider_annotation"),
+        CheckConstraint("provider_embed      IN ('ollama','openrouter')", name="chk_tmc_provider_embed"),
     )
 
     id:        Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -68,7 +76,7 @@ class TenantModelConfig(Base):
     ollama_narrative_model:   Mapped[str] = mapped_column(String(200), nullable=False)
     ollama_annotation_model:  Mapped[str] = mapped_column(String(200), nullable=False)
     ollama_embed_model:       Mapped[str] = mapped_column(String(200), nullable=False,
-                                                          comment="Must be in app/core/model_allowlist.EMBED_MODELS_1024D (pgvector dim lock).")
+                                                          comment="Must be in app/core/model_allowlist.OLLAMA_EMBED_MODELS_1024D (pgvector dim lock).")
 
     # ── Cloud (OpenRouter) picks — nullable; only meaningful when use_cloud=TRUE ──
     use_cloud:                     Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -80,6 +88,10 @@ class TenantModelConfig(Base):
     openrouter_sql_model:          Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     openrouter_narrative_model:    Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     openrouter_annotation_model:   Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    # Must report dimensions=1024 in OpenRouter's live GET /embeddings/models
+    # catalog — verified at save time in upsert_config, not just a static
+    # allow-list (see alembic/versions/0011_openrouter_embed_provider.py).
+    openrouter_embed_model:        Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
 
     # ── Per-task provider switch ──
     # Explicit VARCHAR strings rather than an ENUM/Literal so a future third
@@ -88,6 +100,7 @@ class TenantModelConfig(Base):
     provider_sql:        Mapped[str] = mapped_column(String(20), nullable=False, default="ollama")
     provider_narrative:  Mapped[str] = mapped_column(String(20), nullable=False, default="ollama")
     provider_annotation: Mapped[str] = mapped_column(String(20), nullable=False, default="ollama")
+    provider_embed:      Mapped[str] = mapped_column(String(20), nullable=False, default="ollama")
 
     # ── M9 Story 115263 — monthly cloud-spend budget threshold ──
     # NULL = no budget set; the Settings modal's alert banner never fires.

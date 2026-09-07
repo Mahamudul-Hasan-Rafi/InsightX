@@ -27,6 +27,7 @@ import {
   getArtifacts,
   getModelConfig,
   getModelConfigAvailableCloud,
+  getModelConfigAvailableCloudEmbed,
   getModelConfigAvailableLocal,
   getModelConfigUsage,
   getNotifications,
@@ -48,6 +49,8 @@ import type {
   ArtifactSummary,
 } from "@/lib/types/interface/features/artifact.interface";
 import type {
+  AvailableCloudEmbedModel,
+  AvailableCloudEmbedModelsResponse,
   AvailableCloudModelsResponse,
   AvailableLocalModelsResponse,
   BudgetStatus,
@@ -102,7 +105,7 @@ const TASKS: Array<{
     purpose: "embed",
     label: "Embeddings",
     description:
-      "Powers semantic table search. Local-only (index is dim-locked).",
+      "Powers semantic table search. Local or Cloud, restricted to 1024-dimensional models (the index is dim-locked).",
   },
 ];
 
@@ -127,6 +130,16 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   const cloudUrl = config?.has_api_key ? getModelConfigAvailableCloud : null;
   const { data: cloudModels } = useSWR<AvailableCloudModelsResponse>(
     cloudUrl,
+    get,
+  );
+  // Embed's cloud picker sources from a SEPARATE OpenRouter catalog (the
+  // chat catalog above doesn't list embedding models at all) — see
+  // fullOptionsForTask's embed branch.
+  const cloudEmbedUrl = config?.has_api_key
+    ? getModelConfigAvailableCloudEmbed
+    : null;
+  const { data: cloudEmbedModels } = useSWR<AvailableCloudEmbedModelsResponse>(
+    cloudEmbedUrl,
     get,
   );
 
@@ -194,10 +207,11 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     if (pendingKey !== null) payload.openrouter_api_key = pendingKey;
     try {
       const updated = await triggerSave(payload);
-      // Refresh both the main config SWR key and the cloud-models catalog
+      // Refresh the main config SWR key and both cloud-model catalogs
       // (whose availability toggles with has_api_key).
       mutate(getModelConfig, updated, { revalidate: false });
       mutate(getModelConfigAvailableCloud);
+      mutate(getModelConfigAvailableCloudEmbed);
       // Reset the key-editing UI so the next open shows the saved-chip
       // path again rather than a stale "pendingKey = ''" wipe state.
       setEditingKey(false);
@@ -264,23 +278,25 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   }
 
   // ── Model pickers per task ───────────────────────────────────────────
-  // The embed task locks to local; SQL/narrative/annotation can flip to cloud.
+  // All four tasks (including embed, as of the OpenRouter-embedding
+  // feature) can independently pick Local or Cloud.
   function providerForTask(purpose: ModelPurpose): ModelProvider {
-    if (purpose === "embed") return "ollama";
     if (!view) return "ollama";
     return purpose === "sql"
       ? view.provider_sql
       : purpose === "narrative"
         ? view.provider_narrative
-        : view.provider_annotation;
+        : purpose === "annotation"
+          ? view.provider_annotation
+          : view.provider_embed;
   }
 
   function setProviderForTask(purpose: ModelPurpose, provider: ModelProvider) {
-    if (purpose === "embed") return;
     const key = ("provider_" + purpose) as
       | "provider_sql"
       | "provider_narrative"
-      | "provider_annotation";
+      | "provider_annotation"
+      | "provider_embed";
     setField(key, provider);
   }
 
@@ -302,11 +318,12 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
   function setModelForTask(purpose: ModelPurpose, value: string) {
     const provider = providerForTask(purpose);
-    if (provider === "openrouter" && purpose !== "embed") {
+    if (provider === "openrouter") {
       const key = ("openrouter_" + purpose + "_model") as
         | "openrouter_sql_model"
         | "openrouter_narrative_model"
-        | "openrouter_annotation_model";
+        | "openrouter_annotation_model"
+        | "openrouter_embed_model";
       setField(key, value);
     } else {
       const key = ("ollama_" + purpose + "_model") as
@@ -318,9 +335,31 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     }
   }
 
+  // OpenRouter's embeddings catalog has no structured dimensions field —
+  // AvailableCloudEmbedModel.dimensions is a best-effort parse of each
+  // model's free-text description (see service.py's
+  // _extract_dimensions_from_description). A model is excluded from the
+  // picker only when its dimensions are CONFIRMED to exclude 1024; an
+  // empty/unconfirmed list is shown rather than hidden, since we have no
+  // basis to assume it's wrong — the live embed-and-measure check the
+  // backend runs at save time is the real authority, this is just a
+  // best-effort narrowing so the dropdown isn't 300+ unfiltered entries.
+  function couldBe1024Dim(m: AvailableCloudEmbedModel): boolean {
+    return m.dimensions.length === 0 || m.dimensions.includes(1024);
+  }
+
   // Dropdown options for a given task: the OpenRouter catalog when the task
   // is routed to cloud, otherwise the installed local models — narrowed to
   // the 1024-dim allow-list for the embed task.
+  //
+  // The embed task is checked BEFORE the generic cloud branch, because
+  // embed+cloud draws from a DIFFERENT catalog: OpenRouter's chat catalog
+  // (`cloudModels`) doesn't list embedding models at all, so falling into
+  // the generic branch would offer a list of chat models for an embedding
+  // slot. Embed's cloud list is additionally narrowed by couldBe1024Dim —
+  // a stricter filter than the other three tasks get, because a wrong embed
+  // dimension is a hard failure that invalidates the whole index, not a soft
+  // capability gap like a model lacking tool support.
   //
   // Filtering is NOT done here any more. SearchableSelect owns its own query
   // state and matches on label / value / keywords, so this function just
@@ -331,16 +370,23 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     const provider = providerForTask(purpose);
     let opts: SearchableSelectOption[];
 
-    if (provider === "openrouter") {
+    if (purpose === "embed") {
+      opts =
+        provider === "openrouter"
+          ? (cloudEmbedModels?.models ?? []).filter(couldBe1024Dim).map((m) => ({
+              value: m.id,
+              label: m.id,
+              keywords: m.name,
+            }))
+          : (localModels?.embed_candidates ?? []).map((m) => ({
+              value: m.name,
+              label: m.name,
+            }));
+    } else if (provider === "openrouter") {
       opts = (cloudModels?.models ?? []).map((m) => ({
         value: m.id,
         label: m.id,
         keywords: m.name,
-      }));
-    } else if (purpose === "embed") {
-      opts = (localModels?.embed_candidates ?? []).map((m) => ({
-        value: m.name,
-        label: m.name,
       }));
     } else {
       opts = (localModels?.all_models ?? []).map((m) => ({
@@ -469,8 +515,24 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                   const provider = providerForTask(task.purpose);
                   const options = optionsForTask(task.purpose);
                   const currentModel = modelForTask(task.purpose);
-                  const isEmbed = task.purpose === "embed";
-                  const canPickCloud = view.use_cloud && !isEmbed;
+                  // Embed used to be locked to Local (the pgvector columns
+                  // are dim-locked, and Ollama exposes no dimension metadata
+                  // so only a static allow-list was defensible). It can now
+                  // pick Cloud too, restricted to 1024-dim OpenRouter models
+                  // — see optionsForTask's embed branch, and upsert_config's
+                  // live embed-and-measure dimension check on the backend,
+                  // which is the actual guarantee.
+                  const canPickCloud = view.use_cloud;
+                  // Embed+Cloud's empty state needs its own wording: unlike
+                  // sql/narrative/annotation (where an empty cloud list only
+                  // ever means "no key saved yet"), embed's list can ALSO be
+                  // empty because a real, loaded catalog just has zero
+                  // 1024-dim entries — a materially different situation the
+                  // generic "save an API key first" message would misstate.
+                  const noCloudOptionsMessage =
+                    task.purpose === "embed" && cloudEmbedModels
+                      ? "No 1024-dimensional embedding models found in your OpenRouter catalog."
+                      : "No cloud models — save an API key first.";
                   return (
                     <div
                       key={task.purpose}
@@ -494,9 +556,11 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                             {task.description}
                           </p>
                         </div>
-                        {/* Provider radio-pair (embed locks to local).
-                            Moved to the right side of the task-card
-                            header so each task row reads as one
+                        {/* Provider radio-pair — every task (including
+                            embed, as of the OpenRouter-embedding feature)
+                            can flip between Local and Cloud once cloud is
+                            enabled. Moved to the right side of the
+                            task-card header so each task row reads as one
                             self-contained "label + provider + model"
                             unit rather than three stacked strips. */}
                         <div className="row" style={{ gap: 12, flexShrink: 0 }}>
@@ -504,8 +568,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                             className="row"
                             style={{
                               gap: 6,
-                              cursor:
-                                isAdmin && !isEmbed ? "pointer" : "default",
+                              cursor: isAdmin ? "pointer" : "default",
                               fontSize: 12.5,
                             }}
                           >
@@ -515,7 +578,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                               onChange={() =>
                                 setProviderForTask(task.purpose, "ollama")
                               }
-                              disabled={!isAdmin || isEmbed}
+                              disabled={!isAdmin}
                             />
                             <span>Local</span>
                           </label>
@@ -564,7 +627,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                         searchPlaceholder={`Search ${options.length} model${options.length === 1 ? "" : "s"}…`}
                         emptyLabel={
                           provider === "openrouter"
-                            ? "No cloud models — save an API key first."
+                            ? noCloudOptionsMessage
                             : "No models detected on the Ollama server."
                         }
                         noMatchLabel="No models match “{q}”."

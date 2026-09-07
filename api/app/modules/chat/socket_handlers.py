@@ -7,7 +7,7 @@ from http.cookies import SimpleCookie
 
 import socketio
 
-from app.core.guards import get_allowed_tables
+from app.core.guards import get_data_clearance, get_allowed_tables
 from app.modules.datasources.service import get_datasource_name
 from app.core.security import resolve_user
 from app.db.models.chat import Conversation
@@ -163,6 +163,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     tenant_id=user["tenant_id"],
                     user_id=user["id"],
                     allowed_tables=get_allowed_tables(user, ds_name),
+                    clearance=get_data_clearance(user),
                     user_name=actor_name(user),
                     ip_address=ip_address,
                     glossary_term_ids=glossary_term_ids,

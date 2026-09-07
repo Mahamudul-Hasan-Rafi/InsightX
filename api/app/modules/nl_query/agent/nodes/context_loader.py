@@ -5,9 +5,11 @@ Prepares the runtime environment before SQL generation begins.
 
 Responsibilities
 ────────────────
-1. Lazy auto-indexing — if the schema has never been indexed (no embeddings in
-   m3_table_embeddings), trigger index_schema() before proceeding.  First query
-   to a fresh schema is slower; all subsequent queries hit the embedding index.
+1. Index freshness — reconcile which tables belong in the retrieval index
+   (cheap, metadata-DB only) and index inline only when the schema has nothing
+   usable yet. The first query against a fresh schema is slower; afterwards
+   this costs two indexed SELECTs. Delegated to
+   context_builder.ensure_index_fresh so the REST preview path shares it.
 
 2. Credential resolution — decrypt and return the datasource runtime config
    (host, port, engine, credentials, TLS settings).  Stored in state["db_config"]
@@ -49,24 +51,29 @@ async def context_loader_node(
     schema_name:   str   = state["schema_name"]
     tenant_id:     str   = state["tenant_id"]
 
-    # ── 1. Lazy auto-indexing ─────────────────────────────────────────────────
-    emb_count = await _count_embeddings(datasource_id, schema_name, tenant_id, db)
-    if emb_count == 0:
-        logger.info(
-            "Schema %s/%s has no embeddings — auto-indexing now.",
-            datasource_id, schema_name,
-        )
-        try:
-            result = await context_builder.index_schema(
-                datasource_id, schema_name, tenant_id, db
-            )
-            logger.info(
-                "Auto-index complete: %d tables indexed.",
-                result.get("indexed_tables", 0),
-            )
-        except Exception as exc:
-            # Non-fatal: table_selector will fall back to alphabetical listing
-            logger.warning("Auto-index failed (%s) — proceeding without embeddings.", exc)
+    # ── 1. Keep the retrieval index honest ────────────────────────────────────
+    #
+    # This used to be `if _count_embeddings(...) == 0: index_schema(...)`, and
+    # the count gate was the problem: ONE embedding row suppressed it forever.
+    # So a table that stopped being indexable - soft-deleted by schema-drift
+    # reconciliation, or its annotations removed - kept its row and went on
+    # being retrieved indefinitely, and the only cure was an admin manually
+    # calling POST /index. That is not a cosmetic leak: retrieval takes a
+    # fixed top-12, so every stale row admitted evicts a real business table
+    # from the prompt.
+    #
+    # ensure_index_fresh always reconciles MEMBERSHIP (cheap, metadata-DB
+    # only) and blocks on embedding only when there is nothing to retrieve
+    # with at all - preserving the old behaviour for a genuinely unindexed
+    # schema without paying it on every question. It never raises.
+    #
+    # This node is the right home for it because every entry point reaches it:
+    # socket chat, REST /query, a resumed conversation, and the external API.
+    # The chat page's own POST /index on source selection cannot cover the
+    # last two.
+    await context_builder.ensure_index_fresh(
+        datasource_id, schema_name, tenant_id, db
+    )
 
     # ── 2. Resolve datasource credentials ─────────────────────────────────────
     db_config: dict[str, Any] = await get_datasource_runtime_config(
@@ -82,23 +89,8 @@ async def context_loader_node(
 
 # ── Internal helpers ──────────────────────────────────────────────────────────
 
-async def _count_embeddings(
-    datasource_id: str,
-    schema_name:   str,
-    tenant_id:     str,
-    db:            AsyncSession,
-) -> int:
-    result = await db.execute(
-        text("""
-            SELECT COUNT(*) FROM m3_table_embeddings
-            WHERE datasource_id = :ds_id
-              AND tenant_id     = :tid
-              AND schema_name   = :schema
-        """),
-        {
-            "ds_id":  str(uuid.UUID(datasource_id)),
-            "tid":    tenant_id,
-            "schema": schema_name,
-        },
-    )
-    return result.scalar() or 0
+# _count_embeddings lived here. It is gone deliberately: a bare
+# "are there any rows?" check is exactly the gate that let a stale index
+# persist forever, and leaving the helper around invites its return.
+# context_builder.reconcile_index_membership answers the useful question -
+# "are they the RIGHT rows?" - instead.

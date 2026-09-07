@@ -219,6 +219,21 @@ class TableRelationship(Base):
     to_column:         Mapped[str]       = mapped_column(String(255), nullable=False)
     relationship_type: Mapped[str]       = mapped_column(String(20),  nullable=False)
     is_discovered:     Mapped[bool]      = mapped_column(Boolean,     nullable=False, default=False)
+    # Provenance: 'fk_constraint' | 'manual' | 'value_overlap_verified'
+    # (migration 014_add_discovery_method.sql).
+    #
+    # Previously UNMAPPED, which had two consequences worth knowing. Every row
+    # written through the ORM silently took the column DEFAULT 'fk_constraint',
+    # so 'manual' was never written by anything despite being in the documented
+    # vocabulary — a manually created relationship claimed to come from a
+    # foreign key. And because the value was invisible to the ORM,
+    # sync_discovered_relationships could not scope its DELETE by it, so it
+    # deleted every is_discovered row including the human-approved
+    # 'value_overlap_verified' ones. Mapping it is what makes that DELETE
+    # scopable.
+    discovery_method:  Mapped[Optional[str]] = mapped_column(
+        String(50), nullable=True, default="fk_constraint",
+    )
 
     # Soft links to the from/to sides' TableAnnotation, populated
     # opportunistically (create_relationship, sync_discovered_relationships,

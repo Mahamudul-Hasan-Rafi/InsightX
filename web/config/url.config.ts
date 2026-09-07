@@ -223,6 +223,20 @@ export const postReconcileDeviations = (id: string, schemaName: string) =>
 export const getDriftSummary = (id: string, schemaName: string) =>
   `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/drift-summary`;
 
+/**
+ * POST clear pending "needs review" flags for a schema.
+ *
+ * Body: { table_names?: string[] | null, include_tables?: boolean }
+ * Omit `table_names` to clear the whole schema; pass a single name for a
+ * per-row dismissal.
+ *
+ * Acknowledges review state only. It does NOT re-scan, reconcile or re-index,
+ * and it never touches annotation text, PII/sensitivity tags, `is_stale` or
+ * the drift baseline.
+ */
+export const postMarkReviewed = (id: string, schemaName: string) =>
+  `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/mark-reviewed`;
+
 /** DELETE a dropped table's annotation metadata permanently (only valid while is_stale). */
 export const deleteTableAnnotation = (
   id: string,
@@ -667,6 +681,14 @@ export const getModelConfigAvailableLocal = `${baseURL}/api/v1/model-config/avai
 /** GET OpenRouter catalog for this tenant's saved key. */
 export const getModelConfigAvailableCloud = `${baseURL}/api/v1/model-config/available/cloud`;
 
+/**
+ * GET OpenRouter EMBEDDING catalog for this tenant's saved key — a
+ * separate endpoint from the one above (the chat catalog doesn't list
+ * embedding models at all). Each entry reports its actual `dimensions`;
+ * the Settings modal filters this list to 1024-dim entries.
+ */
+export const getModelConfigAvailableCloudEmbed = `${baseURL}/api/v1/model-config/available/cloud-embed`;
+
 /** POST validate a candidate OpenRouter key without persisting it. Admin-only. */
 export const postModelConfigTestOpenrouter = `${baseURL}/api/v1/model-config/test-openrouter`;
 
@@ -682,7 +704,7 @@ export const postModelConfigTestOpenrouter = `${baseURL}/api/v1/model-config/tes
 // See api/app/modules/knowledge_graph/ and the "Schema Discovery" tab
 // inside a datasource's browser view (web/app/datasource/page.tsx).
 
-/** GET Neo4j connectivity check. Public — no auth required. */
+/** GET discovery-backend health (pgvector + kg_* tables). Public — no auth required. */
 export const getKGHealth = `${baseURL}/api/v1/knowledge-graph/health`;
 
 /**
@@ -698,15 +720,24 @@ export const postKGDiscover = (datasourceId: string) =>
  * awaiting a decision. Server-paginated (`limit`/`offset` map to Cypher
  * SKIP/LIMIT on the backend) so a schema with hundreds of verified
  * candidates doesn't transfer the full queue on every SWR re-fetch.
+ *
+ * `search` is likewise server-side, for the same reason: only one page is ever
+ * in memory, so filtering in the browser would silently miss every match on
+ * pages 2..N while the pager kept reporting the unfiltered server total. The
+ * param is OMITTED entirely when the term is empty, so the SWR cache key for
+ * "no search" is byte-identical to what it was before search existed — an
+ * always-present `&search=` would have orphaned every previously cached page.
  */
 export const getKGCandidates = (
   datasourceId: string,
   schemaName: string,
   limit: number,
   offset: number,
+  search?: string,
 ) =>
   `${baseURL}/api/v1/knowledge-graph/${datasourceId}/candidates` +
-  `?schema_name=${encodeURIComponent(schemaName)}&limit=${limit}&offset=${offset}`;
+  `?schema_name=${encodeURIComponent(schemaName)}&limit=${limit}&offset=${offset}` +
+  (search && search.trim() ? `&search=${encodeURIComponent(search.trim())}` : "");
 
 /** POST approve a candidate — writes it into table_relationships. */
 export const postKGApproveCandidate = (

@@ -584,17 +584,78 @@ async def delete_datasource(
     # is expired and touching it would re-query a row that no longer exists.
     deleted_name = ds.name
 
+    # Which schemas did this datasource have graph state under? Collected
+    # BEFORE the delete, because the CASCADE below removes the very rows that
+    # record the answer. `default_schema` alone is not enough: a repoint can
+    # leave annotations under a previous schema name, and each one has its own
+    # slice of the AGE join graph.
+    graph_schemas = await _schemas_with_state(datasource_id, tenant_id, db)
+    if ds.default_schema:
+        graph_schemas.add(ds.default_schema)
+
     # Remove all M2 annotation data for this datasource before deleting the record.
     await delete_datasource_annotations(datasource_id, db)
 
     await db.delete(ds)
     await db.flush()
 
+    # Purge the GRAPHS. The relational tables look after themselves — seven of
+    # them carry ON DELETE CASCADE since migration 0010 — but Apache AGE stores
+    # datasource_id inside an `agtype` property on a label table, so there is no
+    # foreign key and there cannot be one. Nothing else in the delete path
+    # touches it.
+    #
+    # THIS IS NOT HOUSEKEEPING. Orphaned vertices are what caused the join-path
+    # outage repaired in migration 0013: 49 of 91 Table vertices belonged to
+    # datasources that no longer existed, and duplicate graphids among that dead
+    # weight made AGE's variable-length-edge engine abort EVERY traversal, for
+    # every datasource, with `insert_vertex_entry: failed due to duplicate`.
+    # A deleted datasource's leftovers break the live ones.
+    #
+    # Best-effort, matching the repoint path this reuses: the row is already
+    # gone, and a graph left behind is recoverable (re-run the purge, or
+    # re-index) whereas a delete that fails half-way is not.
+    await _purge_stale_graphs(datasource_id, tenant_id, *graph_schemas)
+
     # Close and forget the connection pool — its credentials are about to be
     # gone, so nothing should keep talking to the target database with them.
     await pool_manager.invalidate(datasource_id)
 
     return deleted_name
+
+
+async def _schemas_with_state(
+    datasource_id: str, tenant_id: str, db: AsyncSession,
+) -> set[str]:
+    """
+    Every schema name this datasource has left state under.
+
+    Unions the annotation, embedding and relationship tables rather than
+    trusting `default_schema` alone: a connection repoint rewrites `schema_name`
+    on the annotation rows, and an older name can still own a slice of the AGE
+    graph that nothing else would ever point at again. The caller adds
+    `default_schema` so a datasource with no annotations at all still gets its
+    (probably empty) slice purged.
+
+    Must be called BEFORE the row is deleted — the CASCADE removes the very
+    rows that record the answer.
+    """
+    from sqlalchemy import text as _text
+
+    rows = (await db.execute(
+        _text("""
+            SELECT schema_name FROM table_annotations
+             WHERE datasource_id = CAST(:ds AS uuid) AND tenant_id = :tid
+            UNION
+            SELECT schema_name FROM m3_table_embeddings
+             WHERE datasource_id = CAST(:ds AS uuid) AND tenant_id = :tid
+            UNION
+            SELECT schema_name FROM table_relationships
+             WHERE datasource_id = CAST(:ds AS uuid) AND tenant_id = :tid
+        """),
+        {"ds": str(datasource_id), "tid": tenant_id},
+    )).all()
+    return {r[0] for r in rows if r[0]}
 
 
 # =============================================================================
@@ -765,7 +826,7 @@ def _mask_sensitive_fields(datasource: Datasource) -> dict:
 #   Every downstream artifact is keyed on
 #   (datasource_id, schema_name, table_name[, column_name]) and NOTHING is
 #   keyed on host/port/database/username — uq_table_annotation,
-#   uq_column_annotation, uq_m3_table_embeddings and the Neo4j Column MERGE
+#   uq_column_annotation, uq_m3_table_embeddings and uq_kg_column_embeddings
 #   key all agree on this. Keeping datasource_id fixed therefore preserves the
 #   annotations, and M2's existing drift detector then reports what changed.
 #
@@ -1288,27 +1349,41 @@ async def apply_connection_update(
 
 
 async def _purge_stale_graphs(
-    datasource_id: str, tenant_id: str, old_schema: str, new_schema: str,
+    datasource_id: str, tenant_id: str, *schemas: str,
 ) -> None:
     """
-    Drop graph state built from the OLD database. Best-effort throughout —
-    both graphs are derived caches that the next index/discovery run rebuilds.
+    Drop this datasource's graph state for the given schema(s).
+
+    Called from two places with different reasons and the same mechanics:
+      - a connection REPOINT, where the graphs describe the old database; and
+      - a DELETE, where nothing should describe the datasource at all any more.
+        AGE stores datasource_id inside an `agtype` property, so no ON DELETE
+        CASCADE can reach it — see delete_datasource for what orphaned vertices
+        did to the join graph.
+
+    Best-effort throughout — both graphs are derived caches that the next
+    index/discovery run rebuilds.
 
     Apache AGE: build_schema_graph_sync only ever MERGEs, so without an
     explicit purge the previous database's join edges persist indefinitely and
     find_join_paths_sync (which filters only on datasource_id) will keep
     handing them to the SQL generator.
 
-    Neo4j: the knowledge-graph Column nodes carry embeddings and containment
-    ratios computed against the OLD database's actual data. Leaving them makes
-    the discovery review queue actively misleading rather than merely stale.
+    Schema discovery: kg_column_embeddings holds embeddings built from the OLD
+    database's annotations, and kg_relationship_candidates holds containment
+    ratios MEASURED against the OLD database's actual rows. Leaving those makes
+    the review queue actively misleading rather than merely stale — a reviewer
+    would see "97% containment, exact" on a candidate whose numbers came from a
+    database this datasource no longer points at. The FKs on both tables are ON
+    DELETE CASCADE, but a repoint is not a delete, so this purge has to be
+    explicit.
     """
     import asyncio
     import logging as _logging
 
     _log = _logging.getLogger(__name__)
 
-    for schema_name in {s for s in (old_schema, new_schema) if s}:
+    for schema_name in {s for s in schemas if s}:
         try:
             from app.core.config import settings
             from app.modules.nl_query.schema_graph import purge_schema_graph_sync
@@ -1330,13 +1405,29 @@ async def _purge_stale_graphs(
             )
 
     try:
-        from app.modules.knowledge_graph.neo4j_client import purge_datasource_columns
+        from app.db.session import AsyncSessionLocal
+        from app.modules.knowledge_graph import age_mirror, graph_store
 
-        await purge_datasource_columns(datasource_id)
+        # Own session: this runs as a background step after the connection
+        # update's own request session has already committed and closed, the
+        # same pattern the annotation auto-reindex and the AGE rebuild use.
+        async with AsyncSessionLocal() as _db:
+            purged = await graph_store.purge_datasource(
+                datasource_id=datasource_id, db=_db,
+            )
+            await _db.commit()
+        if purged:
+            _log.info(
+                "Purged %d stale discovery column embedding(s) for datasource=%s",
+                purged, datasource_id,
+            )
+        # And the AGE projection of the same data, which has no cascade at all.
+        await age_mirror.purge_discovery_graph(datasource_id=datasource_id)
     except Exception:
-        # Neo4j is optional infrastructure — a deployment without it must not
-        # fail a datasource update.
+        # Best-effort, like the AGE purge above: the discovery tables are a
+        # derived cache that the next discovery run rebuilds, and a failure
+        # here must not fail the datasource update.
         _log.info(
-            "Neo4j column purge skipped/failed for datasource=%s (non-fatal)",
+            "Discovery-graph purge skipped/failed for datasource=%s (non-fatal)",
             datasource_id, exc_info=True,
         )

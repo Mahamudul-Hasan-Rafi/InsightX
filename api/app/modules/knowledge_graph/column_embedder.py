@@ -1,8 +1,8 @@
 """
 api/app/modules/knowledge_graph/column_embedder.py
 ──────────────────────────────────────────────────────
-Stage 0: build one Column node per annotated column, with its embedding
-stored as a Neo4j node property, indexed via Neo4j's native vector index.
+Stage 0: build one `kg_column_embeddings` row per annotated column, with its
+embedding stored as a pgvector value and searched via an HNSW cosine index.
 
 WHY COLUMN-LEVEL, NOT TABLE-LEVEL:
   m3_table_embeddings (in nl_query) embeds whole tables — right for
@@ -12,11 +12,19 @@ WHY COLUMN-LEVEL, NOT TABLE-LEVEL:
   can surface individual attribute matches that a table-level embedding
   would average away.
 
+WHY POSTGRES AND NOT NEO4J (this stage used to write a `:Column` node with
+its embedding as a node property, indexed by Neo4j's native vector index):
+  The vector index was the only genuinely Neo4j-specific thing the whole
+  pipeline used, and pgvector provides the same capability natively in the
+  database this application already required. Removing Neo4j removed a hard
+  startup dependency on a second database. See `graph_store.py`.
+
 WHY WE ROUTE THROUGH app/core/llm_factory.get_embeddings:
   Since M9 (Model Configuration), llm_factory is the ONLY place in the
   backend that instantiates an Embeddings client — it reads the tenant's
   effective embed-model choice from tenant_model_config on each call and
-  returns a correctly-configured OllamaEmbeddings. Bypassing it here would
+  returns a correctly-configured client (Ollama, or OpenRouter for a tenant
+  that has switched embedding to cloud). Bypassing it here would
   reintroduce the exact drift M9 eliminated: this pipeline would keep
   using the .env default even after an admin has switched the tenant to
   a different embed model in the Settings modal. Do NOT reintroduce a
@@ -29,40 +37,28 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.llm_factory import get_embeddings
-from app.modules.knowledge_graph.neo4j_client import run_query, run_write
+from app.modules.knowledge_graph import graph_store
 
 logger = logging.getLogger(__name__)
 
-# The Neo4j native vector index needs a fixed dimension declared at
-# creation time. This must match whatever the tenant's effective embed
-# model actually produces at inference time.
+# The pgvector column is declared `vector(1024)` and REJECTS a wrong-sized
+# write outright, so this constant documents an invariant rather than
+# enforcing one.
 #
-# 1024 is enforced ELSEWHERE in the codebase:
-#   - app/core/model_allowlist.EMBED_MODELS_1024D restricts which embed
-#     models a tenant can pick via the Settings modal (both frontend
-#     picker filter and backend `PUT /model-config/` validator).
-#   - m3_table_embeddings.embedding column in migration 003 is vector(1024).
-# So every tenant is guaranteed to be on a 1024-dim embedder, and this
-# constant stays safe. If the allow-list is ever expanded to a different
-# dimension, THIS constant must be updated in lockstep and the Neo4j
-# `column_embeddings` index must be dropped and rebuilt (via a one-time
-# admin operation, not a silent runtime switch).
+# 1024 is enforced in three places, none of them here:
+#   - app/core/model_allowlist.OLLAMA_EMBED_MODELS_1024D restricts which
+#     Ollama embed models a tenant can pick via the Settings modal (both the
+#     frontend picker filter and the backend `PUT /model-config/` validator).
+#   - For OpenRouter, model_config/service.py::_verify_openrouter_embed_dimension
+#     makes a real embedding call at SAVE time and measures the vector — a
+#     stronger guarantee than a static list, and the reason cloud embedding
+#     could be allowed at all.
+#   - kg_column_embeddings.embedding and m3_table_embeddings.embedding are both
+#     vector(1024) in the schema.
+# If that allow-list is ever widened to a different dimension, BOTH pgvector
+# columns must be altered and every row re-embedded — a deliberate admin
+# operation, never a silent runtime switch.
 EMBEDDING_DIMENSIONS = 1024
-
-
-async def ensure_vector_index() -> None:
-    """
-    Create the Neo4j native vector index if it doesn't already exist.
-    Idempotent — safe to call at the start of every discovery run.
-    """
-    await run_write(f"""
-        CREATE VECTOR INDEX column_embeddings IF NOT EXISTS
-        FOR (c:Column) ON (c.embedding)
-        OPTIONS {{indexConfig: {{
-            `vector.dimensions`: {EMBEDDING_DIMENSIONS},
-            `vector.similarity_function`: 'cosine'
-        }}}}
-    """)
 
 
 async def embed_and_load_columns(
@@ -72,14 +68,14 @@ async def embed_and_load_columns(
     db:            AsyncSession,
 ) -> int:
     """
-    Build one Column node per annotated column and store its embedding.
+    Build one kg_column_embeddings row per annotated column.
 
     Document format per column (deliberately short — this is a single
     attribute, not a whole table):
         "{table_name}.{column_name}: {annotation}"
 
     Only columns WITH an annotation are embedded. An unannotated column
-    has no text to embed meaningfully, and — more importantly — has no
+    has no text to embed meaningfully and — more importantly — has no
     curated signal to match against; it would just add noise to the
     candidate-generation step.
 
@@ -101,11 +97,26 @@ async def embed_and_load_columns(
             "embed_and_load_columns: no annotated columns for ds=%s schema=%s",
             datasource_id, schema_name,
         )
+        # Nothing annotated any more, but rows may exist from a previous run
+        # when something WAS annotated. Evict them: a column whose annotation
+        # was cleared must stop generating candidates, and the old Neo4j MERGE
+        # had no delete path at all so it never did. Same class of staleness
+        # bug context_builder had to fix for dropped tables.
+        evicted = await graph_store.purge_columns_for_schema(
+            datasource_id=datasource_id, tenant_id=tenant_id,
+            schema_name=schema_name, db=db,
+        )
+        if evicted:
+            logger.info(
+                "embed_and_load_columns: evicted %d stale column embedding(s) "
+                "for ds=%s schema=%s (no annotated columns remain).",
+                evicted, datasource_id, schema_name,
+            )
         return 0
 
     docs = [f"{r['table_name']}.{r['column_name']}: {r['annotation']}" for r in rows]
 
-    # M9 seam — factory reads the tenant's chosen embed model from
+    # M9 seam — factory reads the tenant's chosen embed provider/model from
     # tenant_model_config and returns a correctly-configured client.
     embedder = await get_embeddings(tenant_id=tenant_id, db=db)
     try:
@@ -114,44 +125,52 @@ async def embed_and_load_columns(
         logger.error("Column batch embedding failed: %s", exc)
         return 0
 
-    await ensure_vector_index()
-
     loaded = 0
+    embedded_keys: list[tuple[str, str]] = []
     for row, doc, vector in zip(rows, docs, vectors):
+        # SAVEPOINT per row. The old Neo4j version could swallow a per-row
+        # failure freely because each write was its own session; here every
+        # write shares one transaction, and a single failed statement poisons
+        # it — every subsequent statement would raise
+        # "current transaction is aborted" and the real cause would be buried
+        # under a cascade of unrelated errors. `begin_nested()` rolls back
+        # just this row and leaves the transaction usable, which is exactly
+        # the fix context_builder.py already applies to its own per-table
+        # embedding upserts (and which is what made a pgvector dimension
+        # mismatch visible there instead of masked).
         try:
-            # MERGE keyed on the natural identity of a column within a
-            # datasource — re-running this is safe and idempotent, matching
-            # ON CONFLICT DO UPDATE semantics already used elsewhere in
-            # this project for the same reason (annotations get edited).
-            await run_write(
-                """
-                MERGE (c:Column {
-                    datasource_id: $ds_id,
-                    schema_name:   $schema,
-                    table_name:    $table_name,
-                    column_name:   $column_name
-                })
-                SET c.annotation = $annotation,
-                    c.embedded_text = $doc,
-                    c.embedding = $embedding
-                """,
-                ds_id=datasource_id,
-                schema=schema_name,
-                table_name=row["table_name"],
-                column_name=row["column_name"],
-                annotation=row["annotation"],
-                doc=doc,
-                embedding=vector,
-            )
+            async with db.begin_nested():
+                await graph_store.upsert_column_embedding(
+                    datasource_id=datasource_id,
+                    tenant_id=tenant_id,
+                    schema_name=schema_name,
+                    table_name=row["table_name"],
+                    column_name=row["column_name"],
+                    annotation=row["annotation"],
+                    embedded_text=doc,
+                    embedding=vector,
+                    db=db,
+                )
+            embedded_keys.append((row["table_name"], row["column_name"]))
             loaded += 1
         except Exception as exc:
             logger.warning(
-                "Failed to load column node %s.%s: %s",
+                "Failed to load column embedding %s.%s: %s",
                 row["table_name"], row["column_name"], exc,
             )
 
+    # Evict any column of this schema that used to be annotated and no longer
+    # is. Runs against what was ACTUALLY embedded, not what was selected, so a
+    # row whose upsert failed above is left alone rather than deleted.
+    evicted = await graph_store.delete_columns_not_in(
+        datasource_id=datasource_id, tenant_id=tenant_id,
+        schema_name=schema_name, keep=embedded_keys, db=db,
+    )
+
+    await db.flush()
+
     logger.info(
-        "Loaded %d/%d column nodes into Neo4j for ds=%s schema=%s",
-        loaded, len(rows), datasource_id, schema_name,
+        "Loaded %d/%d column embeddings for ds=%s schema=%s (evicted %d stale).",
+        loaded, len(rows), datasource_id, schema_name, evicted,
     )
     return loaded

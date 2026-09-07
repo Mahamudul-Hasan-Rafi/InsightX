@@ -49,6 +49,7 @@ from typing import Any
 from langchain_core.runnables import RunnableConfig
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clearance import Clearance
 from app.modules.nl_query import context_builder
 from app.modules.nl_query.agent.state import MAX_SYNTAX_RETRIES, NLQueryState
 from app.modules.nl_query.sql_validator import find_hallucinated_columns, find_unauthorized_tables, validate_sql
@@ -81,6 +82,10 @@ async def syntax_validator_node(
             tenant_id=state["tenant_id"],
             table_names=state.get("selected_tables") or [],
             db=db,
+            # Same clearance sql_generator used to build the DDL. These two are
+            # a matched pair: this function decides what the model was ALLOWED
+            # to see, and find_hallucinated_columns flags anything outside it.
+            clearance=Clearance.from_state(state),
         )
         bad_columns = find_hallucinated_columns(result.sql, known_columns, engine=engine)
 

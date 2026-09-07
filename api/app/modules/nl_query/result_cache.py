@@ -58,8 +58,11 @@ import logging
 import re
 import threading
 import time
+
 from dataclasses import dataclass, field
 from typing import Any, Optional
+
+from app.core.clearance import Clearance
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +112,7 @@ def make_key(
     schema_name: str,
     allowed_tables: Optional[set[str]],
     context_version: int = 0,
+    clearance: Optional[Clearance] = None,
 ) -> str:
     """
     Build the cache key.
@@ -121,6 +125,15 @@ def make_key(
     None (the admin "unrestricted" sentinel) is encoded distinctly from an empty
     set ("no access to anything") — collapsing those two would be exactly
     backwards.
+
+    `clearance` is in the key for the SAME reason, and omitting it would defeat
+    column governance outright rather than merely degrade it: a cleared
+    colleague asks a question and their UNMASKED rows are cached; an uncleared
+    user asks the same question and is served that entry, values and all. No
+    amount of masking at the executor helps, because the second request never
+    reaches an executor. Defaults to no-clearance, so a call site that forgets
+    computes the strictest caller's key — a cache miss for everyone else rather
+    than a leak.
     """
     if allowed_tables is None:
         scope = "*unrestricted*"
@@ -142,12 +155,14 @@ def make_key(
     # clears one process; under `uvicorn --workers N` the others keep serving
     # their own stale entries. A version bump changes the key everywhere at
     # once, so those entries simply stop being reachable.
+    cl = clearance or Clearance.none()
     raw = "\x1f".join([
         normalize_question(question),
         str(datasource_id),
         str(schema_name),
         scope,
         f"v{context_version}",
+        f"c{int(cl.confidential)}r{int(cl.restricted)}",
     ])
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 

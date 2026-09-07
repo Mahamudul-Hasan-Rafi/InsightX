@@ -32,6 +32,7 @@ from app.core.security import get_current_user
 from app.db.session import get_db
 from app.modules.model_config import service, token_usage_service
 from app.modules.model_config.schemas import (
+    AvailableCloudEmbedModelsResponse,
     AvailableCloudModelsResponse,
     AvailableLocalModelsResponse,
     ModelConfigResponse,
@@ -164,6 +165,32 @@ async def list_cloud_models(
     db:           DB,
 ) -> AvailableCloudModelsResponse:
     return await service.list_cloud_models(
+        tenant_id=current_user["tenant_id"],
+        db=db,
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# GET /available/cloud-embed — OpenRouter /api/v1/embeddings/models proxy
+#
+# Deliberately a SEPARATE endpoint from /available/cloud, not a query param
+# on it — the chat catalog (GET /api/v1/models) doesn't list embedding
+# models at all; OpenRouter exposes them at a different endpoint entirely,
+# with a different response shape (dimensions instead of context_length/
+# tool-support). See service.list_cloud_embed_models.
+# ─────────────────────────────────────────────────────────────────────────
+
+
+@router.get(
+    "/available/cloud-embed",
+    response_model=AvailableCloudEmbedModelsResponse,
+    summary="List OpenRouter EMBEDDING models available with the tenant's saved API key",
+)
+async def list_cloud_embed_models(
+    current_user: CurrentUser,
+    db:           DB,
+) -> AvailableCloudEmbedModelsResponse:
+    return await service.list_cloud_embed_models(
         tenant_id=current_user["tenant_id"],
         db=db,
     )

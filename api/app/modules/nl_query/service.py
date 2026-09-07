@@ -42,11 +42,13 @@ from app.modules.datasources.service import (
     get_datasource_runtime_config,
     get_datasource_name,
 )
+from app.core.clearance import Clearance
 from app.modules.nl_query import context_builder
 from app.modules.nl_query.agent.graph import get_graph
 from app.modules.nl_query.executor import execute_sql
 from app.modules.nl_query.column_governance import load_governance, mask_rows
 from app.modules.nl_query.sql_validator import (
+    map_output_columns,
     find_restricted_columns,
     find_unauthorized_tables,
     qualify_oracle_tables,
@@ -57,24 +59,10 @@ from app.modules.nl_query.visualization_builder import build_visualization
 logger = logging.getLogger(__name__)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Embedding count helper
-# ─────────────────────────────────────────────────────────────────────────────
-
-async def _count_embeddings(
-    datasource_id: str,
-    schema_name:   str,
-    tenant_id:     str,
-    db:            AsyncSession,
-) -> int:
-    result = await db.execute(
-        text("""
-            SELECT COUNT(*) FROM m3_table_embeddings
-            WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
-        """),
-        {"ds_id": str(uuid.UUID(datasource_id)), "tid": tenant_id, "schema": schema_name},
-    )
-    return result.scalar() or 0
+# _count_embeddings was here, and both this module and context_loader kept
+# their own copy of the same "any rows at all?" gate. That duplication is how
+# the two paths drifted, and the gate itself is what let a stale index survive
+# forever. Both now call context_builder.ensure_index_fresh instead.
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -89,6 +77,7 @@ def _initial_state(
     user_id:        str,
     history:        list[BaseMessage] | None = None,
     allowed_tables: set[str] | None = None,
+    clearance: Clearance | None = None,
     glossary_context: str = "",
     conversation_id: str = "",
 ) -> dict[str, Any]:
@@ -124,6 +113,9 @@ def _initial_state(
         "tenant_id":        tenant_id,
         "user_id":          user_id,
         "allowed_tables":   list(allowed_tables) if allowed_tables is not None else None,
+        # Strictest by default, so a call site that forgets to pass clearance
+        # masks values rather than silently exposing them.
+        "clearance":        (clearance or Clearance.none()).as_dict(),
         "db_config":        {},
         "intent":           "",
         "intent_reason":    "",
@@ -196,6 +188,7 @@ async def run_query(
     user_id:        str,
     db:             AsyncSession,
     allowed_tables: set[str] | None = None,
+    clearance: Clearance | None = None,
 ) -> dict[str, Any]:
     """
     Full NL-to-SQL pipeline via LangGraph.
@@ -228,6 +221,7 @@ async def run_query(
         state  = _initial_state(
             datasource_id, schema_name, question, tenant_id, user_id,
             allowed_tables=allowed_tables,
+            clearance=clearance,
         )
         config = RunnableConfig(configurable={"db": db})
         result = await graph.ainvoke(state, config=config)
@@ -286,6 +280,7 @@ async def generate_sql_preview(
     user_id:        str,
     db:             AsyncSession,
     allowed_tables: set[str] | None = None,
+    clearance: Clearance | None = None,
 ) -> dict[str, Any]:
     """
     Generate SQL without executing it — for the two-step preview/edit/execute flow.
@@ -312,14 +307,15 @@ async def generate_sql_preview(
     query_id = str(history.id)
 
     try:
-        # Lazy auto-index (context_loader handles this in graph, but preview
-        # needs it too in case graph is not fully run).
-        emb_count = await _count_embeddings(datasource_id, schema_name, tenant_id, db)
-        if emb_count == 0:
-            try:
-                await context_builder.index_schema(datasource_id, schema_name, tenant_id, db)
-            except Exception as exc:
-                logger.warning("Auto-index in preview failed: %s", exc)
+        # Same index-freshness guarantee the graph's context_loader applies.
+        # Routed through the one shared helper rather than a second copy of
+        # the gate, because the copy is how the two paths drifted: preview
+        # kept the old "any rows at all?" check, so a schema whose index had
+        # gone stale would generate SQL against tables that no longer exist
+        # while chat, going through the graph, would not.
+        await context_builder.ensure_index_fresh(
+            datasource_id, schema_name, tenant_id, db
+        )
 
         config = await get_datasource_runtime_config(datasource_id, tenant_id, db)
         config["schema_name"] = schema_name
@@ -328,6 +324,7 @@ async def generate_sql_preview(
         selected = await context_builder.select_relevant_tables(
             datasource_id, schema_name, tenant_id, question, db,
             allowed_tables=allowed_tables,
+            clearance=clearance,
         )
         if not selected:
             # Deliberately not distinguishing "no annotations at all" from
@@ -409,6 +406,7 @@ async def execute_confirmed_sql(
     user_id:        str,
     db:             AsyncSession,
     allowed_tables: set[str] | None = None,
+    clearance: Clearance | None = None,
 ) -> dict[str, Any]:
     """
     Execute pre-generated (and possibly user-edited) SQL.
@@ -442,7 +440,7 @@ async def execute_confirmed_sql(
     # below, /execute was a complete bypass of the classification.
     governance = await load_governance(
         datasource_id=datasource_id, schema_name=schema_name,
-        tenant_id=tenant_id, db=db,
+        tenant_id=tenant_id, db=db, clearance=clearance,
     )
     if governance.restricted:
         restricted_refs = find_restricted_columns(
@@ -467,8 +465,16 @@ async def execute_confirmed_sql(
     # the AST check could not see. Applied HERE, before the narrative and the
     # visualization are built from exec_result, so masked values propagate
     # into charts and exported PDFs without each of those remembering to.
+    # Bind each output column to the table its value came from, so masking is
+    # table-qualified instead of matching on a bare name across the whole
+    # schema. Never raises: an unparseable statement yields no bindings and
+    # has_star=True, which makes mask_rows take its widest fallback.
+    _col_sources, _query_tables, _ = map_output_columns(
+        exec_sql, engine=config.get("engine", "postgresql"),
+    )
     exec_result["rows"], _masked = mask_rows(
         exec_result.get("columns") or [], exec_result.get("rows") or [], governance,
+        column_sources=_col_sources, query_tables=_query_tables,
     )
 
     # Loaded once up front (rather than only in the history-update block
@@ -526,8 +532,11 @@ async def index_schema(
     schema_name:   str,
     tenant_id:     str,
     db:            AsyncSession,
+    force:         bool = False,
 ) -> dict[str, Any]:
-    return await context_builder.index_schema(datasource_id, schema_name, tenant_id, db)
+    return await context_builder.index_schema(
+        datasource_id, schema_name, tenant_id, db, force=force,
+    )
 
 
 async def record_feedback(

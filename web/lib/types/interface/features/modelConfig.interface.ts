@@ -6,7 +6,13 @@
 /** Provider a task is routed to today. Mirrors backend Literal["ollama","openrouter"]. */
 export type ModelProvider = "ollama" | "openrouter";
 
-/** The four LLM tasks the codebase uses. Embedding is intentionally not switchable to cloud. */
+/**
+ * The four LLM tasks the codebase uses. Embedding CAN be switched to
+ * OpenRouter (unlike earlier), but only to a model reporting exactly 1024
+ * output dimensions in OpenRouter's live embeddings catalog — see
+ * `provider_embed`/`openrouter_embed_model` below and
+ * `getModelConfigAvailableCloudEmbed` in url.config.ts.
+ */
 export type ModelPurpose = "sql" | "narrative" | "annotation" | "embed";
 
 /**
@@ -32,11 +38,15 @@ export interface ModelConfig {
   openrouter_sql_model:        string | null;
   openrouter_narrative_model:  string | null;
   openrouter_annotation_model: string | null;
+  openrouter_embed_model:      string | null;
 
   // Per-task provider switches
   provider_sql:        ModelProvider;
   provider_narrative:  ModelProvider;
   provider_annotation: ModelProvider;
+  /** Unlike the three above, an 'openrouter' pick here is verified against
+   *  OpenRouter's live embeddings catalog dimensions at save time. */
+  provider_embed:      ModelProvider;
 
   /**
    * M9 Story 115263 — tenant-wide monthly cloud-spend budget in USD.
@@ -97,10 +107,12 @@ export interface ModelConfigUpsert {
   openrouter_sql_model?:        string;
   openrouter_narrative_model?:  string;
   openrouter_annotation_model?: string;
+  openrouter_embed_model?:      string;
 
   provider_sql?:        ModelProvider;
   provider_narrative?:  ModelProvider;
   provider_annotation?: ModelProvider;
+  provider_embed?:      ModelProvider;
 
   /**
    * M9 Story 115263 — set/clear the tenant's monthly cloud-spend budget.
@@ -139,6 +151,35 @@ export interface AvailableCloudModel {
 
 export interface AvailableCloudModelsResponse {
   models:        AvailableCloudModel[];
+  error_message?: string | null;
+}
+
+/**
+ * One OpenRouter EMBEDDING catalog entry (`GET /api/v1/embeddings/models`
+ * — a separate endpoint from the chat catalog above, which doesn't list
+ * embedding models at all). Deliberately a separate type from
+ * `AvailableCloudModel`: no `context_length`/`completion_price`/
+ * `supports_tools`, but a `dimensions` field the picker filters on.
+ */
+export interface AvailableCloudEmbedModel {
+  id:          string;
+  name:        string;
+  /**
+   * Best-effort dimension(s) this model can produce, parsed server-side
+   * from OpenRouter's free-text model description — the live catalog has
+   * NO structured dimensions field at all. A list because some models
+   * (e.g. voyageai/voyage-4) support several selectable output sizes.
+   * Empty = unconfirmed by this heuristic, NOT proof of incompatibility —
+   * the picker shows such models rather than hiding them; the real
+   * authority is the live embed-and-measure check the backend runs at
+   * save time.
+   */
+  dimensions:  number[];
+  prompt_price?: number | null;
+}
+
+export interface AvailableCloudEmbedModelsResponse {
+  models:        AvailableCloudEmbedModel[];
   error_message?: string | null;
 }
 

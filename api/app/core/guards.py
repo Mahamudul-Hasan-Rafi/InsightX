@@ -19,6 +19,12 @@ from fastapi import Depends, HTTPException, status
 
 from app.core.security import get_current_user
 
+from app.core.clearance import (
+    DATA_CONFIDENTIAL_ROLE,
+    DATA_RESTRICTED_ROLE,
+    Clearance,
+)
+
 
 def require_role(role: str) -> Callable:
     """
@@ -136,3 +142,40 @@ def get_allowed_tables(current_user: dict, datasource_name: str | None) -> set[s
             if table_name:
                 names.add(table_name)
     return names
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Data clearance (column-level governance)
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Everything above answers "may this caller REACH this resource" — a datasource,
+# a table, a feature. Clearance answers a different question: "may this caller
+# read the VALUES in a column classified sensitive".
+#
+# The distinction is why insightx-admin does NOT grant these. Administering the
+# platform is not the same as being cleared to read customer national ID
+# numbers, and in a banking deployment an audit will care which of the two a
+# person actually has. Every other helper in this module opens with an
+# insightx-admin bypass; this one deliberately does not, and does not route
+# through _allowed_names() or require_role() for exactly that reason.
+#
+# The two roles are not schema-derived, so keycloak_roles.py cannot introspect
+# them into existence the way it does feat:{ds}:read. They are created by hand,
+# like feat:annotation:generate. Until they exist nobody holds them, which fails
+# safe: values are masked, not exposed.
+
+
+def get_data_clearance(current_user: dict | None) -> Clearance:
+    """
+    Resolve the caller's data-clearance grants.
+
+    A None or role-less caller gets NO clearance. That is the opposite default
+    from get_allowed_tables, where None means unrestricted, and the asymmetry is
+    intentional: an absent identity — an external API key, which carries no
+    Keycloak roles at all — must never widen what is visible.
+    """
+    client_roles = (current_user or {}).get("client_roles") or []
+    return Clearance(
+        confidential=DATA_CONFIDENTIAL_ROLE in client_roles,
+        restricted=DATA_RESTRICTED_ROLE in client_roles,
+    )

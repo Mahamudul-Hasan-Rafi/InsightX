@@ -1336,15 +1336,25 @@ function InsightChat() {
       setConversationId(null);
       setPendingTurn(null);
 
-      // Fire-and-forget: the user doesn't need to wait for indexing to complete.
+      // Genuinely fire-and-forget now. This comment used to say so while the
+      // call was awaited, which blocked conversation creation for the whole
+      // index — ~13s on a 29-table schema, every time a source was picked,
+      // before the user could type anything.
+      //
+      // Not awaiting is safe because the server no longer depends on this: the
+      // graph's context_loader calls ensure_index_fresh on every question, so
+      // a question asked before this settles is still answered against a
+      // correct index. This is a WARM-UP, not the guarantee — it exists so the
+      // first question doesn't pay for indexing, and it is cheap now that
+      // indexing skips unchanged tables.
       setIndexing(true);
-      try {
-        await triggerIndexSchema({ dsId: ds.id, schemaName });
-      } catch (e) {
-        console.warn("[InsightX] Schema indexing failed:", e);
-      } finally {
-        setIndexing(false);
-      }
+      void triggerIndexSchema({ dsId: ds.id, schemaName })
+        .catch((e) => {
+          console.warn("[InsightX] Schema indexing failed:", e);
+        })
+        .finally(() => {
+          setIndexing(false);
+        });
 
       try {
         const conv = await triggerCreateConversation({

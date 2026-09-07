@@ -30,8 +30,10 @@ from app.modules.nl_query.column_governance import (
     load_governance,
     mask_rows,
 )
+from app.core.clearance import Clearance
 from app.modules.nl_query.sql_validator import (
     find_restricted_columns,
+    map_output_columns,
     qualify_oracle_tables,
 )
 
@@ -104,6 +106,7 @@ async def sql_executor_node(
             schema_name=schema_name,
             tenant_id=state.get("tenant_id", ""),
             db=db,
+            clearance=Clearance.from_state(state),
         )
         if governance.restricted:
             try:
@@ -213,8 +216,20 @@ async def sql_executor_node(
         # AST check above could not see. Done HERE so masked values flow into
         # the narrative, the visualization and any PDF export automatically.
         rows = result.rows
-        if governance is not None:
-            rows, _masked = mask_rows(result.columns, rows, governance)
+        if governance is not None and not governance.is_empty:
+            # Bind output columns to their source tables from the AST of the
+            # SQL THAT ACTUALLY RAN (post-Oracle-qualification), so the table
+            # names in the bindings match the ones governance is keyed on.
+            # Without this, masking falls back to bare column names across the
+            # whole schema — which is what made `country.name` redact because
+            # `applicant.name` was tagged.
+            col_sources, query_tables, _has_star = map_output_columns(
+                sql, engine=engine,
+            )
+            rows, _masked = mask_rows(
+                result.columns, rows, governance,
+                column_sources=col_sources, query_tables=query_tables,
+            )
 
         return {
             "generated_sql":    sql,

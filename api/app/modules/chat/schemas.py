@@ -7,9 +7,12 @@ Pydantic request/response models for the chat SSE API.
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Optional
 
 from pydantic import BaseModel, Field
+
+logger = logging.getLogger(__name__)
 
 
 # ── Requests ──────────────────────────────────────────────────────────────────
@@ -66,6 +69,16 @@ class MessageResponse(BaseModel):
             try:
                 rows = json.loads(msg.rows)
             except (ValueError, TypeError):
+                # msg.rows is the stored JSON blob chat/service.py wrote at
+                # persistence time — a parse failure here means the stored
+                # data is corrupted, not merely absent. Without this log, a
+                # corrupted row silently renders in the UI as "no rows"
+                # (see rows=None below), indistinguishable from a query that
+                # legitimately returned nothing.
+                logger.warning(
+                    "Corrupt stored rows for ChatMessage %s — could not parse as JSON.",
+                    getattr(msg, "id", "?"),
+                )
                 rows = None
         return cls(
             id=str(msg.id),

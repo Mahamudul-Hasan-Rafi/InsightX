@@ -109,6 +109,13 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         try:
             conv_uuid = uuid.UUID(conversation_id)
         except ValueError:
+            # The client sees this via the emitted error event, but nothing
+            # about it was previously visible server-side — an operator
+            # watching for repeated bad IDs (a stale link, a client bug)
+            # would see nothing at all before this line existed.
+            logger.warning(
+                "send_message: invalid conversation_id %r (sid=%s)", conversation_id, sid,
+            )
             await sio.emit("error", {"message": "Invalid conversation ID."}, room=sid)
             return
 
@@ -219,6 +226,13 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         try:
             conv_uuid = uuid.UUID(conversation_id)
         except ValueError:
+            # Unlike the ownership check a few lines below (deliberately
+            # silent — see this method's docstring), there's no anti-probe
+            # reason to hide a plain malformed-id input error: the client
+            # gets no feedback here at all today, and neither did the server.
+            logger.warning(
+                "cancel_message: invalid conversation_id %r (sid=%s)", conversation_id, sid,
+            )
             return
 
         async with AsyncSessionLocal() as db:

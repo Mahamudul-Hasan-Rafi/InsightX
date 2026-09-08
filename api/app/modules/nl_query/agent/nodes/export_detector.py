@@ -221,6 +221,15 @@ async def _load_previous_result(
     try:
         conv_uuid = uuid.UUID(conversation_id)
     except (ValueError, TypeError):
+        # By this point conversation_id has already passed socket_handlers'
+        # own UUID validation for this turn, so seeing a bad one HERE means
+        # something upstream changed shape — not a normal "nothing to export"
+        # case, which is why this gets a log while the sibling json.loads
+        # failure below (a data-integrity concern, not a code-path one) does.
+        logger.warning(
+            "Unexpected non-UUID conversation_id in _load_previous_result: %r",
+            conversation_id,
+        )
         return None
 
     msg = (
@@ -248,6 +257,15 @@ async def _load_previous_result(
     try:
         rows = json.loads(msg.rows) if msg.rows else []
     except (TypeError, ValueError):
+        # msg.rows is a stored JSON blob (see chat/service.py's persistence
+        # step) — a parse failure here means the stored value is corrupted,
+        # not merely absent. Without this, a corrupted row silently looks
+        # identical to "this turn had no results", which is a real data
+        # problem hidden behind a bland "nothing meaningful to export".
+        logger.warning(
+            "Corrupt ChatMessage.rows for message %s (conversation %s) — "
+            "could not parse as JSON.", msg.id, conversation_id,
+        )
         rows = []
 
     if not rows:

@@ -1,5 +1,58 @@
 services:
 
+  # ── Metadata Postgres (pgvector + Apache AGE + pgcrypto) ────────────────────
+  # Built from infra/postgres/Dockerfile: the official Apache AGE image
+  # (AGE already compiled in) plus pgvector installed from the PGDG apt repo
+  # that image already has configured — no compiler, no source builds. Both
+  # extensions are required by the metadata schema
+  # (m3_table_embeddings.embedding vector(1024) + HNSW index, and the
+  # insightx_schema_graph AGE property graph); pgcrypto ships in the base
+  # image already. Alembic (via api/entrypoint.sh, see the `app` service)
+  # creates the actual extensions/graph/grants on first boot against this
+  # empty container — this service only makes them installable.
+  postgres:
+    build:
+      context:    ./infra/postgres
+      dockerfile: Dockerfile
+      args:
+        AGE_IMAGE_TAG: release_PG17_1.6.0
+        PG_MAJOR: "17"
+    restart: unless-stopped
+
+    # POSTGRES_* come from the repo-root .env (Compose-only, gitignored — see
+    # .env.example at repo root). The `app` service's DATABASE_URL below is
+    # built FROM these same values so they stay in sync by construction
+    # rather than by keeping two files in agreement by hand.
+    environment:
+      POSTGRES_USER:     ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB:       ${POSTGRES_DB}
+      # Only applied by the postgres image on the FIRST init of an empty
+      # postgres_data volume — changing these later does NOT change the
+      # already-created role's password. Get this right in the repo-root
+      # .env before the first `docker compose up postgres`.
+      #
+      # Keep POSTGRES_PASSWORD alphanumeric-only — a literal `$` gets
+      # silently corrupted by Compose's ${VAR}-interpolation exactly like
+      # MINIO_SECRET_KEY was (see that comment below).
+
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+      # Host port defaults to 5433, not 5432 — verify nothing else on this
+      # host already binds whatever port you configure before deploying.
+      # Container-internal port stays 5432; that's what `app` connects to
+      # over the Compose network below, unaffected by this host mapping.
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
   # ── FastAPI backend ────────────────────────────────────────────────────────
   app:
     build:
@@ -8,6 +61,10 @@ services:
     restart: unless-stopped
 
     env_file: ./api/.env
+
+    # depends_on:
+    #   postgres:
+    #     condition: service_healthy
 
     environment:
       SECURE_FILES_DIR: /app/secure-uploads
@@ -30,7 +87,13 @@ services:
       # the same value as `$$` — and per the OTEL_* comment below,
       # `environment:` always overrides `env_file:` for a key present in
       # both, so this line is what the container actually receives.
-      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY}
+      # Metadata DB — overrides api/.env's DATABASE_URL (which still points
+      # at the old external Postgres) to target the Compose-internal
+      # `postgres` service above instead, built from the same
+      # POSTGRES_USER/PASSWORD/DB values so the two never drift apart.
+      # Safe under Compose's `$`-interpolation, and needs no URL-encoding,
+      # as long as POSTGRES_PASSWORD is alphanumeric-only (see above).
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       # Observability (Story 116917) — deliberately NOT set here. Every OTEL_*
       # value (OTEL_ENABLED, OTEL_EXPORTER_OTLP_ENDPOINT,
       # OTEL_TRACES_SAMPLER_RATIO, ...) is meant to come from api/.env, same
@@ -182,6 +245,8 @@ services:
 # ── Volumes ────────────────────────────────────────────────────────────────
 volumes:
   secure_uploads:
+    driver: local
+  postgres_data:
     driver: local
   # Only materialise when the observability profile runs.
   tempo_data:

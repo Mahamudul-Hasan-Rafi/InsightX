@@ -39,7 +39,10 @@ type, say) must never be flagged — see `check_result_shape`.
 
 from __future__ import annotations
 
+import logging
 import re
+
+logger = logging.getLogger(__name__)
 
 # Phrases that mean "one row per X". Deliberately narrow: these are the
 # constructions that unambiguously request a breakdown. Vaguer wording
@@ -183,9 +186,13 @@ def check_cartesian_join(sql: str) -> str:
                 if not join.args.get("on") and not join.args.get("using"):
                     if "NATURAL" not in kind and "NATURAL" not in side:
                         found_on_less = True
-    except Exception:
-        # Parsing is best-effort; the regex result above still stands.
-        pass
+    except Exception as exc:
+        # Parsing is best-effort; the regex result above still stands. Worth
+        # a debug line (not warning — syntax_validator already ran, so this
+        # is "exotic dialect construct", not garbage, per the module's own
+        # reasoning elsewhere) so a "why didn't the AST check fire" question
+        # has a trail instead of silent, unexplained reliance on the regex.
+        logger.debug("Cartesian-join AST check failed to parse, regex result stands: %s", exc)
 
     if not (found_cross or found_on_less):
         return ""

@@ -14,22 +14,22 @@ stages:
           - task: InstallSSHKey@0
             inputs:
               sshKeySecureFile: 'id_rsa'
-              hostName: '10.11.200.99'
+              hostName: '10.11.200.37'
               
 
           - script: |
               mkdir -p ~/.ssh
-              ssh-keyscan -H 10.11.200.99 >> ~/.ssh/known_hosts
+              ssh-keyscan -H 10.11.200.37 >> ~/.ssh/known_hosts
 
-              ssh era@10.11.200.99 bash <<'EOF'
+              ssh root@10.11.200.37 bash <<'EOF'
               set -euo pipefail
-              cd /home/era/insightX/AI_Reporting/InsightX
+              cd /u01/AI_Reporting/InsightX
 
               hostname
               pwd
               whoami
 
-              # Build.SourceBranchName truncates to the last path segment
+              # Build.SourceBranchName truncates to the last path segment 
               # (e.g. "release/v1.2.0" -> "v1.2.0"), which breaks any branch
               # name containing a slash. Build.SourceBranch is the full ref
               # (e.g. "refs/heads/release/v1.2.0"); strip the refs/heads/

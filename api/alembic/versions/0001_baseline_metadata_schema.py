@@ -80,15 +80,30 @@ def upgrade() -> None:
     if not sql_files:
         raise RuntimeError(f"No legacy .sql files found in {_LEGACY_SQL_DIR}.")
 
-    # exec_driver_sql bypasses SQLAlchemy bind-param parsing, so `::casts`,
-    # `$$ DO blocks $$`, `"$user"` and multi-statement scripts pass through to
-    # psycopg2 verbatim — exactly as `psql -f <file>` would run them.
-    for path in sql_files:
-        sql = path.read_text(encoding="utf-8")
-        if sql.strip():
-            bind.exec_driver_sql(sql)
+    # Deliberately NOT bind.exec_driver_sql(): SQLAlchemy 2.x still distills a
+    # parameters value (an empty `immutabledict`) for that call even when none
+    # are given, and psycopg2 treats ANY non-None second argument to
+    # cursor.execute() as a signal to scan the SQL text for its own `%`-style
+    # placeholders. Several legacy files' PL/pgSQL exception handlers use bare
+    # `%` as RAISE's own interpolation placeholder (e.g.
+    # 003_create_nl_query.sql's `RAISE NOTICE '...(%)...', SQLERRM;`) — valid
+    # SQL, but psycopg2 then expects a positional sequence to fill it and
+    # crashes with "immutabledict is not a sequence" instead. Going straight
+    # to the raw DBAPI cursor's execute(sql), with NO second argument at all,
+    # makes psycopg2 skip that scan entirely and send the SQL through
+    # unchanged — exactly what `psql -f <file>` does, and what this loop is
+    # documented to replicate. The cursor still runs inside bind's own
+    # transaction, so this doesn't change Alembic's commit/rollback behavior.
+    raw_cursor = bind.connection.cursor()
+    try:
+        for path in sql_files:
+            sql = path.read_text(encoding="utf-8")
+            if sql.strip():
+                raw_cursor.execute(sql)
 
-    bind.exec_driver_sql(_LIFESPAN_COLUMN_SHIMS)
+        raw_cursor.execute(_LIFESPAN_COLUMN_SHIMS)
+    finally:
+        raw_cursor.close()
 
 
 def downgrade() -> None:

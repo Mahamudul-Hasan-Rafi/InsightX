@@ -74,6 +74,10 @@ async def _datasource_name(datasource_id: str, tenant_id: str, db: AsyncSession)
     try:
         ds_uuid = uuid.UUID(datasource_id)
     except (ValueError, TypeError):
+        # Only used for a report's display title, so a blank name is
+        # harmless — but by this point the id should already be a real
+        # datasource UUID, so debug-log it in case it ever isn't.
+        logger.debug("Non-UUID datasource_id passed to _datasource_name: %r", datasource_id)
         return ""
     result = await db.execute(
         select(Datasource.name).where(Datasource.id == ds_uuid, Datasource.tenant_id == tenant_id)

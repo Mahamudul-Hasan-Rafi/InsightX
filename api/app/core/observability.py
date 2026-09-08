@@ -48,6 +48,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "setup_observability",
+    "instrument_app_logger",
     "shutdown_observability",
     "get_tracer",
     "get_meter",
@@ -59,6 +60,7 @@ __all__ = [
 _tracer_provider: Any = None
 _meter_provider: Any = None
 _logger_provider: Any = None
+_otlp_log_handler: Any = None
 _configured: bool = False
 
 
@@ -74,7 +76,7 @@ def setup_observability() -> None:
     instrumentation is off we don't pay the import cost, and a partially
     installed OTel stack can't break app startup.
     """
-    global _tracer_provider, _meter_provider, _logger_provider, _configured
+    global _tracer_provider, _meter_provider, _logger_provider, _otlp_log_handler, _configured
 
     if not settings.otel_enabled:
         return
@@ -153,9 +155,32 @@ def setup_observability() -> None:
         # promtail and no filelog receiver, so every line ended at `docker
         # logs` and Loki was permanently empty.
         #
-        # Attaching the handler to the ROOT logger (not app.*) so uvicorn's
-        # access/error records ship too — those are what you actually want
-        # when correlating an HTTP failure with a trace.
+        # Attached to the ROOT logger so uvicorn's access/error records ship
+        # too — those are what you actually want when correlating an HTTP
+        # failure with a trace.
+        #
+        # THIS ALONE STILL SHIPS NOTHING FROM THE APPLICATION'S OWN LOGS.
+        # logging_config.py sets propagate=False on the `app` logger (every
+        # `logging.getLogger(__name__)` call in this codebase lives under
+        # that prefix) specifically so its records don't ALSO surface through
+        # uvicorn's root handler as a second, differently-formatted stdout
+        # line. That's the correct fix for the duplicate-stdout problem it
+        # was written for — but propagate=False stops those records at `app`
+        # unconditionally, so they never reach ANY handler attached only to
+        # root, this one included. Every trace-correlated log line this
+        # codebase actually cares about (see the module docstrings across
+        # agent/nodes/*) was silently dropped before reaching Loki, while
+        # only uvicorn's own logs got through.
+        #
+        # The fix is instrument_app_logger() below, attaching this SAME
+        # handler object a second time directly onto the `app` logger. It is
+        # deliberately NOT done here: configure_logging() (main.py's
+        # lifespan) runs its dictConfig call AFTER this function — at import
+        # time, `app` doesn't have its final handler list yet, and dictConfig
+        # REPLACES a named logger's handlers wholesale when it configures it.
+        # Attaching to `app` here would just get discarded the moment
+        # configure_logging() runs. instrument_app_logger() exists to be
+        # called after that, once `app`'s handler list is settled.
         if settings.otel_logs_enabled:
             from opentelemetry._logs import set_logger_provider
             from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
@@ -176,6 +201,7 @@ def setup_observability() -> None:
                 level=logging.INFO, logger_provider=_logger_provider,
             )
             logging.getLogger().addHandler(handler)
+            _otlp_log_handler = handler
 
         _configured = True
         logger.info(
@@ -190,6 +216,32 @@ def setup_observability() -> None:
             "OpenTelemetry setup failed — continuing without instrumentation",
             exc_info=True,
         )
+
+
+def instrument_app_logger() -> None:
+    """
+    Attach the OTLP log handler to the `app` logger tree, so the
+    application's own log records — the ones carrying trace_id/span_id,
+    everything under logging.getLogger(__name__) in this codebase — reach
+    Loki too, not just uvicorn's access/error logs.
+
+    MUST be called AFTER configure_logging() — app/main.py's lifespan does so
+    immediately after it. See the long comment in setup_observability() for
+    why: logging_config.py's dictConfig sets `app`'s handler list explicitly
+    (to enforce propagate=False, which stops these records reaching the
+    handler setup_observability() attaches to root), and dictConfig replaces
+    a named logger's handlers wholesale whenever it configures one. Attaching
+    here any earlier would be silently wiped the moment configure_logging()
+    ran.
+
+    No-op if observability or log export is disabled, or if called again —
+    idempotent, same reasoning as setup_observability()'s reload guard.
+    """
+    if _otlp_log_handler is None:
+        return
+    app_logger = logging.getLogger("app")
+    if _otlp_log_handler not in app_logger.handlers:
+        app_logger.addHandler(_otlp_log_handler)
 
 
 def instrument_fastapi(fastapi_app: Any) -> None:
@@ -303,7 +355,7 @@ def shutdown_observability() -> None:
     shutdown so buffered spans/metrics are exported instead of dropped when
     the process exits.
     """
-    global _tracer_provider, _meter_provider, _logger_provider, _configured
+    global _tracer_provider, _meter_provider, _logger_provider, _otlp_log_handler, _configured
 
     for provider, label in (
         (_tracer_provider, "tracer"),
@@ -322,6 +374,7 @@ def shutdown_observability() -> None:
     _tracer_provider = None
     _meter_provider = None
     _logger_provider = None
+    _otlp_log_handler = None
     _configured = False
 
 

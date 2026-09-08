@@ -217,13 +217,29 @@ def _parse_verdict(raw: str) -> tuple[str, list[str]]:
     except json.JSONDecodeError:
         m = re.search(r"\{.*\}", text, re.DOTALL)
         if not m:
-            # No JSON at all — fail open unless it clearly said "fail".
+            # No JSON at all — fail open unless it clearly said "fail". Worth
+            # a log regardless of which branch: this means the critic model
+            # ignored its own output-format instruction, which is exactly the
+            # kind of provider/prompt regression that's otherwise invisible
+            # until someone notices the critic never seems to catch anything.
+            logger.warning(
+                "Semantic critic returned no parseable JSON at all "
+                "(reply preview: %r)", text[:150],
+            )
             return ("fail", ["critic reported a problem"]) if re.search(
                 r'"?verdict"?\s*[:=]\s*"?fail', text, re.IGNORECASE
             ) else ("pass", [])
         try:
             obj = json.loads(m.group(0))
         except json.JSONDecodeError:
+            # Looked like it contained a JSON object (matched braces) but
+            # still failed to parse — malformed JSON, not merely extra prose
+            # around it. A closer miss than the no-JSON-at-all case above,
+            # and worth distinguishing in the log for exactly that reason.
+            logger.warning(
+                "Semantic critic's JSON-like reply failed to parse "
+                "(extracted preview: %r)", m.group(0)[:150],
+            )
             return "pass", []
     if not isinstance(obj, dict):
         return "pass", []

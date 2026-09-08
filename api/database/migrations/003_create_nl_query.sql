@@ -207,6 +207,20 @@ EXCEPTION WHEN OTHERS THEN
 END;
 $$;
 
+-- The AGE block above sets search_path via a plain (non-LOCAL) SET, which is
+-- NOT scoped to the DO block or even to the current transaction — it changes
+-- the session's search_path for as long as the session lives. When this file
+-- is replayed as part of a single long-running migration session (see the
+-- 0001_baseline Alembic revision, which executes every file in
+-- api/database/migrations/ back-to-back over one connection), that leak
+-- silently redirected every later unqualified `CREATE TABLE` (004 onward:
+-- chat_conversations, insights, glossary_terms, tenant_model_config,
+-- api_keys, notifications, activity_log, ...) into the ag_catalog schema
+-- instead of public, because ag_catalog now sorted before public in
+-- search_path and the migration role has CREATE rights there. Restore the
+-- default search_path immediately so nothing downstream is affected.
+SET search_path = "$user", public;
+
 
 -- ---------------------------------------------------------------------------
 -- 4.  Apache AGE — allow the application's runtime role to use AGE

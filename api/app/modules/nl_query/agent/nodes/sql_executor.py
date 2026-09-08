@@ -242,6 +242,11 @@ async def sql_executor_node(
     except NotImplementedError as exc:
         # Not a model mistake (e.g. unsupported engine) — retrying can't fix
         # this, so fail immediately rather than burning a retry attempt.
+        # Logged at warning (not error, like the sibling branch below) since
+        # this is a known, expected condition rather than a surprise — but it
+        # still needs a line here, or a terminal "unsupported engine" failure
+        # leaves zero trace in the logs, unlike every other execution outcome.
+        logger.warning("SQL execution hit an unsupported engine path: %s | sql=%.200s", exc, sql)
         return {
             "execution_error": str(exc),
             "error_message":   str(exc),

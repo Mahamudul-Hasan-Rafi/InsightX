@@ -34,6 +34,7 @@ from app.core.datasource_pool import pool_manager, start_idle_reaper
 from app.core.logging_config import configure_logging
 from app.core.object_storage import ensure_bucket
 from app.core.observability import (
+    instrument_app_logger,
     instrument_fastapi,
     instrument_sqlalchemy,
     setup_observability,
@@ -136,6 +137,13 @@ async def lifespan(app: FastAPI):
     # own logging config during startup and would overwrite a dictConfig
     # applied any earlier. See app/core/logging_config.py.
     configure_logging()
+
+    # Must run right after configure_logging(), not before: that call's
+    # dictConfig sets the `app` logger's handler list explicitly (for
+    # propagate=False), which would silently discard the OTLP handler if it
+    # had been attached any earlier — see instrument_app_logger()'s docstring
+    # and the long comment in observability.py's setup_observability().
+    instrument_app_logger()
 
     # Instrument the metadata-DB engine before the DDL below runs. Note the
     # migration shims further down each fail-and-pass inside their own

@@ -239,7 +239,13 @@ async def get_optional_user(request: Request) -> Optional[dict]:
     """
     try:
         return await get_current_user(request)
-    except Exception:
+    except Exception as exc:
+        # Debug only, and behaviour is IDENTICAL regardless of what's logged
+        # here (always returns None) — this must never become a signal an
+        # attacker probing share links could distinguish from the outside.
+        # It exists purely so a legitimate "why does my share link treat me
+        # as anonymous" report has a server-side trail to check.
+        logger.debug("resolve_share_viewer: token rejected (%s)", type(exc).__name__)
         return None
 
 

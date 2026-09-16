@@ -155,6 +155,55 @@ export interface MarkReviewedResult {
   tables_targeted: number;
 }
 
+/**
+ * Annotation portability — export / import.
+ *
+ * `merge` upserts and never deletes what the file omits; a blank field in the
+ * file does not erase an existing value. `replace` wipes this schema's
+ * annotations first, so the result matches the file exactly.
+ */
+export type AnnotationImportMode = 'merge' | 'replace';
+
+export interface AnnotationImportResult {
+  datasource_id: string;
+  schema_name: string;
+  mode: AnnotationImportMode;
+
+  tables_created: number;
+  tables_updated: number;
+  tables_deleted: number;
+  columns_created: number;
+  columns_updated: number;
+  columns_deleted: number;
+  relationships_created: number;
+  relationships_deleted: number;
+
+  /** What the import refused, reported rather than swallowed. */
+  skipped_unknown_tables: string[];
+  skipped_unknown_columns: number;
+  skipped_unauthorized_tables: string[];
+  skipped_relationships_duplicate: number;
+  /** Machine-derived edges whose endpoint is missing here. */
+  skipped_relationships_unresolved: string[];
+  /** Edges naming a table outside the caller's grants — a permission refusal,
+   *  deliberately not reported as "not present here". */
+  skipped_relationships_unauthorized: string[];
+  /** Hand-authored edges that WERE written despite an endpoint not being found
+   *  here — the relationships editor accepts the same names unchecked, so
+   *  import does too, but says so. */
+  imported_unverified_relationships: string[];
+  /** True when a name list was capped; the counts above stay exact. */
+  skipped_truncated: boolean;
+
+  /**
+   * False when the target database could not be introspected. The import still
+   * ran, but nothing was checked against the live schema — so the result must
+   * be shown as a warning, never a plain success.
+   */
+  validated_against_live_schema: boolean;
+  warnings: string[];
+}
+
 export interface ReconcileResult {
   datasource_id: string;
   schema_name: string;

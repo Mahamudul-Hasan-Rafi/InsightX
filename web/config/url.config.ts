@@ -237,6 +237,30 @@ export const getDriftSummary = (id: string, schemaName: string) =>
 export const postMarkReviewed = (id: string, schemaName: string) =>
   `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/mark-reviewed`;
 
+/**
+ * GET this schema's annotations as a portable JSON file.
+ *
+ * Returns the file BODY (not a pre-signed URL), so call it with
+ * `{ responseFormat: "blob" }`. Carries human-authored content only —
+ * descriptions, column annotations, PII/sensitivity tags, and manually-created
+ * or human-approved relationships. Drift-tracking state and introspected
+ * physical metadata are deliberately excluded.
+ */
+export const getAnnotationExport = (id: string, schemaName: string) =>
+  `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/export`;
+
+/**
+ * POST an annotation export file into this schema — the same one it came from,
+ * or a different one (carrying a dictionary from a test database to the live
+ * one is the point).
+ *
+ * Body: FormData { file: File, mode: "merge" | "replace" }.
+ * Tables and columns absent from the TARGET database are skipped and named in
+ * the response rather than written.
+ */
+export const postAnnotationImport = (id: string, schemaName: string) =>
+  `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/import`;
+
 /** DELETE a dropped table's annotation metadata permanently (only valid while is_stale). */
 export const deleteTableAnnotation = (
   id: string,

@@ -40,6 +40,8 @@ import {
   postSyncRelationships,
   postGenerateAnnotations,
   getDriftSummary,
+  getAnnotationExport,
+  postAnnotationImport,
   deleteTableAnnotation,
   deleteColumnAnnotation,
   getDatasourceAnnotationSummary,
@@ -58,6 +60,7 @@ import type {
   RelationshipType,
   SensitivityTag,
   DriftSummaryResult,
+  AnnotationImportResult,
   DriftSummaryTable,
 } from "@/lib/types/interface/features/annotation.interface";
 import { get, post, put, patch, del } from "@/lib/utils/fetch.utils";
@@ -330,12 +333,29 @@ function TableBrowserView({
 
   const { user } = useAuth();
   const allowedTables = getAllowedTableNames(user.roles, source.name);
+  // Import writes annotations, so it needs the same role every other write in
+  // this module needs. Export deliberately does NOT — a reviewer who can
+  // already read these annotations one table at a time gains nothing new by
+  // downloading them together, and gating it would block exactly the person
+  // you want handing a curated file to an admin. `canEdit` lives in
+  // TableAnnotationView too, but not in this component.
+  const canEdit = hasRole(user.roles, "feat:annotation:edit");
 
   const [allObjects, setAllObjects] = useState<SchemaObject[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [retesting, setRetesting] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
+  // The picked file, held while the confirm dialog is open.
+  const [pendingImport, setPendingImport] = useState<File | null>(null);
+  const [replaceOnImport, setReplaceOnImport] = useState(false);
+  // Kept after the request so skipped tables and warnings stay on screen — a
+  // toast cannot carry 40 names, and "nothing was checked against the live
+  // schema" must not disappear on a timer.
+  const [importResult, setImportResult] = useState<AnnotationImportResult | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<SchemaObject[] | null>(
     null,
@@ -572,6 +592,121 @@ function TableBrowserView({
     }
   }
 
+  /**
+   * Build the download filename on the CLIENT.
+   *
+   * The server sends a correct RFC 5987 Content-Disposition, but the browser
+   * cannot read it: main.py's CORSMiddleware sets no `expose_headers`, and
+   * Content-Disposition is not CORS-safelisted. Mirroring the server's pattern
+   * here is the fix; the header still matters for anyone hitting the URL
+   * directly. Do not "simplify" this into reading the header back.
+   */
+  function annotationExportFilename(): string {
+    const stem = (value: string, fallback: string) =>
+      (value || fallback)
+        .replace(/[^A-Za-z0-9 _-]/g, "_")
+        .trim()
+        .replace(/\s+/g, "_")
+        .replace(/^[_-]+|[_-]+$/g, "")
+        .slice(0, 60) || fallback;
+    const stamp = new Date().toISOString().slice(0, 10);
+    return `${stem(source.name, "datasource")}_${stem(schema, "schema")}_annotations_${stamp}.json`;
+  }
+
+  async function handleExportAnnotations() {
+    setExporting(true);
+    try {
+      const blob = await get<Blob>(getAnnotationExport(source.id, schema), {
+        responseFormat: "blob",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = annotationExportFilename();
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success("Annotations exported.");
+    } catch (exc) {
+      toast.error(
+        exc instanceof Error ? exc.message : "Could not export annotations.",
+      );
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  function handleImportFilePicked(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0] ?? null;
+    // Reset the input so re-picking the SAME file fires change again — without
+    // this, a failed import cannot be retried with the same file.
+    e.target.value = "";
+    if (!file) return;
+    setReplaceOnImport(false);
+    setImportResult(null);
+    setPendingImport(file);
+  }
+
+  async function handleImportAnnotations(file: File, replace: boolean) {
+    setImporting(true);
+    setPendingImport(null);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      form.append("mode", replace ? "replace" : "merge");
+      const result = await post<AnnotationImportResult, FormData>(
+        postAnnotationImport(source.id, schema),
+        form,
+        // The default 20s abort ceiling is not enough: the import introspects
+        // the target's live schema to avoid writing annotations for tables that
+        // are not there, and that was measured at ~18s on the 118-table Oracle
+        // instance. See fetchWithTimeout in auth-fetch.utils.ts.
+        { timeoutMs: 120_000 },
+      );
+      setImportResult(result);
+
+      const wrote =
+        result.tables_created + result.tables_updated +
+        result.columns_created + result.columns_updated +
+        result.relationships_created;
+      const skipped =
+        result.skipped_unknown_tables.length +
+        result.skipped_unauthorized_tables.length +
+        result.skipped_unknown_columns;
+
+      const relsSkipped =
+        result.skipped_relationships_unresolved.length +
+        result.skipped_relationships_unauthorized.length +
+        result.skipped_relationships_duplicate;
+
+      if (
+        skipped === 0 && relsSkipped === 0 &&
+        result.validated_against_live_schema && !result.warnings.length
+      ) {
+        toast.success(
+          `Imported ${wrote} change${wrote === 1 ? "" : "s"}` +
+            (result.relationships_created
+              ? `, including ${result.relationships_created} relationship${
+                  result.relationships_created === 1 ? "" : "s"
+                }.`
+              : "."),
+        );
+      } else {
+        // Anything skipped, or an unvalidated import, gets the panel below
+        // instead of a toast that vanishes before it is read.
+        toast.info("Import finished with items skipped — see the summary.");
+      }
+
+      await loadAllTables();
+      mutateDrift();
+    } catch (exc) {
+      toast.error(
+        exc instanceof Error ? exc.message : "Could not import annotations.",
+      );
+    } finally {
+      setImporting(false);
+    }
+  }
+
   async function handleSync() {
     setSyncing(true);
     try {
@@ -664,8 +799,248 @@ function TableBrowserView({
             <Icon name="refresh" size={14} />
             {syncing ? "Syncing…" : "Sync"}
           </button>
+
+          {/* Annotation portability. Export needs only read access — see
+              canEdit's comment above; import writes, so it is gated. */}
+          <button
+            className="btn btn-ghost btn-sm"
+            onClick={handleExportAnnotations}
+            disabled={exporting || !schema}
+            title="Download this schema's table and column annotations as a JSON file"
+          >
+            <Icon name="download" size={14} />
+            {exporting ? "Exporting…" : "Export annotations"}
+          </button>
+          {canEdit && (
+            <button
+              className="btn btn-ghost btn-sm"
+              onClick={() => importInputRef.current?.click()}
+              disabled={importing || !schema}
+              title="Load annotations from a file exported by InsightX"
+            >
+              <Icon name="arrowUp" size={14} />
+              {importing ? "Importing…" : "Import annotations"}
+            </button>
+          )}
+          <input
+            ref={importInputRef}
+            type="file"
+            accept="application/json,.json"
+            onChange={handleImportFilePicked}
+            hidden
+          />
         </div>
       </div>
+
+      {pendingImport && (
+        <ConfirmModal
+          title="Import annotations"
+          // danger only while Replace is armed — the one genuinely destructive
+          // path here should look like one.
+          variant={replaceOnImport ? "danger" : "primary"}
+          message={
+            <>
+              Load annotations from <strong>{pendingImport.name}</strong> (
+              {Math.max(1, Math.round(pendingImport.size / 1024))} KB) into{" "}
+              <strong>{schema}</strong>.
+              <div className="faint" style={{ fontSize: 12.5, marginTop: 8 }}>
+                Tables and columns that do not exist in this database are skipped
+                and listed afterwards, never written.
+              </div>
+              <label
+                className="row"
+                style={{ alignItems: "flex-start", gap: 8, marginTop: 12, cursor: "pointer" }}
+              >
+                <input
+                  type="checkbox"
+                  checked={replaceOnImport}
+                  onChange={(e) => setReplaceOnImport(e.target.checked)}
+                  style={{ marginTop: 2 }}
+                />
+                <span style={{ fontSize: 12.5 }}>
+                  <strong>Replace existing annotations</strong>
+                  <div className="faint" style={{ marginTop: 2 }}>
+                    {replaceOnImport ? (
+                      <span style={{ color: "var(--danger)" }}>
+                        Permanently deletes every table and column annotation in{" "}
+                        {schema}, and every manually-created or approved
+                        relationship, before importing. Relationships discovered by
+                        Sync are not affected. This cannot be undone.
+                      </span>
+                    ) : (
+                      <>
+                        Leave unchecked to merge: anything already annotated but
+                        absent from the file is left alone.
+                      </>
+                    )}
+                  </div>
+                </span>
+              </label>
+            </>
+          }
+          confirmLabel={replaceOnImport ? "Replace and import" : "Import"}
+          onConfirm={() => handleImportAnnotations(pendingImport, replaceOnImport)}
+          onCancel={() => setPendingImport(null)}
+        />
+      )}
+
+      {/* Import summary. Deliberately a persistent panel and not a toast:
+          it can carry 40 skipped table names, and "nothing was checked against
+          the live schema" must not disappear on a timer. Only rendered when
+          something needs saying — a clean, fully-validated import just toasts. */}
+      {importResult &&
+        (!importResult.validated_against_live_schema ||
+          importResult.warnings.length > 0 ||
+          importResult.skipped_unknown_tables.length > 0 ||
+          importResult.skipped_unauthorized_tables.length > 0 ||
+          importResult.skipped_unknown_columns > 0 ||
+          importResult.skipped_relationships_unresolved.length > 0 ||
+          importResult.skipped_relationships_unauthorized.length > 0 ||
+          importResult.imported_unverified_relationships.length > 0 ||
+          importResult.skipped_relationships_duplicate > 0) && (
+          <div
+            className="card card-pad"
+            style={{
+              marginBottom: 16,
+              borderColor: "var(--status-warn-border, var(--border-strong))",
+            }}
+          >
+            <div className="row" style={{ alignItems: "center", gap: 8, marginBottom: 8 }}>
+              <Icon name="alert" size={16} />
+              {/* The panel also opens for things that were WRITTEN but are
+                  worth reviewing, so the heading must not always claim a skip. */}
+              <strong style={{ fontSize: 14 }}>
+                {importResult.skipped_unknown_tables.length > 0 ||
+                importResult.skipped_unauthorized_tables.length > 0 ||
+                importResult.skipped_unknown_columns > 0 ||
+                importResult.skipped_relationships_unresolved.length > 0 ||
+                importResult.skipped_relationships_unauthorized.length > 0
+                  ? "Annotations imported with items skipped"
+                  : "Annotations imported — worth a look"}
+              </strong>
+              <span className="pill" style={{ fontSize: 10.5 }}>
+                {importResult.mode}
+              </span>
+              <button
+                className="btn btn-ghost btn-sm"
+                style={{ marginLeft: "auto" }}
+                onClick={() => setImportResult(null)}
+              >
+                Dismiss
+              </button>
+            </div>
+
+            <div className="faint" style={{ fontSize: 12.5, marginBottom: 8 }}>
+              Wrote {importResult.tables_created + importResult.tables_updated} table
+              {" "}and {importResult.columns_created + importResult.columns_updated} column
+              {" "}annotation(s), {importResult.relationships_created} relationship(s).
+              {importResult.mode === "replace" &&
+                ` Replaced ${importResult.tables_deleted} table and ${importResult.columns_deleted} column annotation(s).`}
+            </div>
+
+            {!importResult.validated_against_live_schema && (
+              <div style={{ fontSize: 12.5, marginBottom: 6 }}>
+                <strong>Not checked against the live schema.</strong> Annotations may
+                have been written for tables or columns that no longer exist — run
+                Schema Drift to confirm.
+              </div>
+            )}
+
+            {importResult.skipped_unknown_tables.length > 0 && (
+              <div style={{ fontSize: 12.5, marginBottom: 6 }}>
+                <strong>
+                  {importResult.skipped_unknown_tables.length} table(s) skipped
+                </strong>{" "}
+                — not present in this database:{" "}
+                <span className="mono">
+                  {importResult.skipped_unknown_tables.slice(0, 12).join(", ")}
+                  {importResult.skipped_unknown_tables.length > 12 ? " …" : ""}
+                </span>
+              </div>
+            )}
+
+            {importResult.skipped_unauthorized_tables.length > 0 && (
+              <div style={{ fontSize: 12.5, marginBottom: 6 }}>
+                <strong>
+                  {importResult.skipped_unauthorized_tables.length} table(s) skipped
+                </strong>{" "}
+                — you do not have access to them.
+              </div>
+            )}
+
+            {importResult.skipped_unknown_columns > 0 && (
+              <div style={{ fontSize: 12.5, marginBottom: 6 }}>
+                {importResult.skipped_unknown_columns} column(s) skipped — not present
+                on their table here.
+              </div>
+            )}
+
+            {/* Relationships were previously invisible here, so a dropped join
+                looked like the import had silently ignored it. Name them. */}
+            {importResult.skipped_relationships_unresolved.length > 0 && (
+              <div style={{ fontSize: 12.5, marginBottom: 6 }}>
+                <strong>
+                  {importResult.skipped_relationships_unresolved.length} discovered
+                  relationship(s) skipped
+                </strong>{" "}
+                — an endpoint table or column is not present here, and a discovered
+                edge&apos;s value-overlap evidence does not carry to a database that
+                lacks it:{" "}
+                <span className="mono">
+                  {importResult.skipped_relationships_unresolved.slice(0, 8).join(", ")}
+                  {importResult.skipped_relationships_unresolved.length > 8 ? " …" : ""}
+                </span>
+              </div>
+            )}
+
+            {importResult.skipped_relationships_unauthorized.length > 0 && (
+              <div style={{ fontSize: 12.5, marginBottom: 6 }}>
+                <strong>
+                  {importResult.skipped_relationships_unauthorized.length}{" "}
+                  relationship(s) skipped
+                </strong>{" "}
+                — they name a table you do not have access to.
+              </div>
+            )}
+
+            {/* Written, not skipped. A relationship you typed by hand is kept
+                even when its endpoint is missing, because the relationships
+                editor accepts exactly the same names without checking — but a
+                typo should still be visible rather than becoming a silent
+                phantom join hint. */}
+            {importResult.imported_unverified_relationships.length > 0 && (
+              <div style={{ fontSize: 12.5, marginBottom: 6 }}>
+                <strong>
+                  {importResult.imported_unverified_relationships.length}{" "}
+                  relationship(s) imported but unverified
+                </strong>{" "}
+                — kept because you created them by hand, though an endpoint table
+                or column was not found in this database:{" "}
+                <span className="mono">
+                  {importResult.imported_unverified_relationships
+                    .slice(0, 8)
+                    .join(", ")}
+                  {importResult.imported_unverified_relationships.length > 8
+                    ? " …"
+                    : ""}
+                </span>
+              </div>
+            )}
+
+            {importResult.skipped_relationships_duplicate > 0 && (
+              <div style={{ fontSize: 12.5, marginBottom: 6 }}>
+                {importResult.skipped_relationships_duplicate} relationship(s) already
+                existed here and were left as they are.
+              </div>
+            )}
+
+            {importResult.warnings.map((w, i) => (
+              <div key={i} className="faint" style={{ fontSize: 12.5, marginBottom: 4 }}>
+                {w}
+              </div>
+            ))}
+          </div>
+        )}
 
       {/* Tab bar — mirrors the pattern used inside TableAnnotationView.
           Left tab is the existing table grid; right tab is the new schema-

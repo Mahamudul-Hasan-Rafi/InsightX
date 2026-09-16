@@ -18,12 +18,19 @@ which is exactly how get_db() creates sessions internally.
 
 import json
 import logging
+from pathlib import Path
 from typing import Annotated
+from urllib.parse import quote
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import (
+    APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Response,
+    UploadFile, status,
+)
 from fastapi.responses import StreamingResponse
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.guards import get_allowed_datasources, get_allowed_tables, require_role
 # FIX: import AsyncSessionLocal (the sessionmaker instance), not async_session_factory.
 # AsyncSessionLocal is defined in session.py as:
@@ -31,11 +38,15 @@ from app.core.guards import get_allowed_datasources, get_allowed_tables, require
 from app.db.session import AsyncSessionLocal, get_db
 from app.modules.annotations import service
 from app.modules.datasources.service import get_datasource_name
-from app.modules.annotations import deviation_detector, service
+from app.modules.annotations import deviation_detector, service, transfer_service
 from app.modules.annotations.schemas import (
+    ANNOTATION_EXPORT_FORMAT,
+    SUPPORTED_IMPORT_VERSIONS,
+    AnnotationExport,
     DeviationReport,
     DriftSummaryResponse,
     GenerateAnnotationsRequest,
+    ImportAnnotationsResponse,
     MarkReviewedPayload,
     MarkReviewedResponse,
     ReconcileResponse,
@@ -221,8 +232,21 @@ async def _reindex_schema_after_reconcile(
     of index_single_table(). Same session/failure-handling pattern as above.
     """
     from app.modules.nl_query.context_builder import index_schema
+    from app.modules.nl_query.result_cache import (
+        bump_context_version, get_cache as get_result_cache,
+    )
+
+    # A reconcile changes the DDL the model is shown — new stub columns, tables
+    # newly marked stale — so every cached answer predates it. These two calls
+    # were missing here while the annotation-save path above has always had
+    # them, which meant a reconcile left the cache serving pre-reconcile
+    # context until TTL. Same first-then-index ordering as that path: the
+    # reconcile is already committed, so the invalidation must happen even if
+    # the embedding call below fails.
+    get_result_cache().invalidate_datasource(datasource_id, schema_name)
 
     async with AsyncSessionLocal() as db:
+        await bump_context_version(datasource_id, db)
         try:
             result = await index_schema(
                 datasource_id=datasource_id,
@@ -241,6 +265,164 @@ async def _reindex_schema_after_reconcile(
                 "Background full-schema re-index FAILED after reconcile for %s (datasource=%s): %s",
                 schema_name, datasource_id, exc,
             )
+
+
+async def _reindex_schema_after_import(
+    datasource_id: str,
+    schema_name:   str,
+    tenant_id:     str,
+) -> None:
+    """
+    Background task: full schema-wide re-embed after an annotation import.
+
+    `force=True` IS NOT DEFENSIVE — the feature is broken without it.
+    index_schema gates the AGE join-graph rebuild on
+    `if force or pending or evicted:`. An import that carried only
+    relationships changes no table's document text, so `pending` is empty,
+    `evicted` is zero, and the imported joins would never reach the graph the
+    query path actually walks. The import would report success and deliver
+    nothing. (tests/test_index_freshness.py pins that gate.)
+
+    Two more reasons the same flag is load-bearing:
+      - Nothing else will pick the import up. ensure_index_fresh re-embeds
+        inline only when the index is completely empty; a merely incomplete one
+        logs "partial" indefinitely.
+      - An imported `restricted` tag filters and masks immediately at query time
+        (governance is loaded live per request), but the column name stays
+        inside the stored m3_table_embeddings.embedded_text until that table is
+        re-embedded.
+    """
+    from app.modules.nl_query.context_builder import index_schema
+    from app.modules.nl_query.result_cache import (
+        bump_context_version, get_cache as get_result_cache,
+    )
+
+    # Before the try, for the same reason the annotation-save path does it: the
+    # imported rows are already committed, so a stale cache must be cleared even
+    # if the embedding call fails. bump_context_version carries the invalidation
+    # to the other uvicorn workers, whose in-process caches this never touched.
+    get_result_cache().invalidate_datasource(datasource_id, schema_name)
+
+    async with AsyncSessionLocal() as db:
+        await bump_context_version(datasource_id, db)
+        try:
+            result = await index_schema(
+                datasource_id=datasource_id,
+                schema_name=schema_name,
+                tenant_id=tenant_id,
+                db=db,
+                force=True,
+            )
+            await db.commit()
+            logger.info(
+                "Background re-index OK after annotation import: %s (datasource=%s): %s",
+                schema_name, datasource_id, result,
+            )
+        except Exception as exc:
+            await db.rollback()
+            logger.warning(
+                "Background re-index FAILED after annotation import for %s "
+                "(datasource=%s): %s",
+                schema_name, datasource_id, exc,
+            )
+
+
+def _content_disposition(filename: str) -> dict[str, str]:
+    """
+    Attachment header for the export endpoint.
+
+    filename* (RFC 5987) alongside plain filename= so a name containing
+    non-ASCII survives — build_export_filename() already strips characters that
+    would break header parsing, but a UTF-8 datasource name keeps its accents
+    this way. Same shape as insights/router.py's own copy; duplicated rather
+    than imported, since reaching across modules for another router's private
+    helper is not a pattern this codebase uses.
+
+    NOTE the browser cannot read this header cross-origin: main.py's
+    CORSMiddleware sets no `expose_headers`, and Content-Disposition is not
+    CORS-safelisted. The frontend therefore builds its own filename. This header
+    is still correct and load-bearing for anyone hitting the URL directly.
+    """
+    ascii_name = filename.encode("ascii", errors="replace").decode("ascii")
+    return {
+        "Content-Disposition":
+            f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
+    }
+
+
+async def _probe_live_schema(
+    datasource_id: str,
+    schema_name:   str,
+    tenant_id:     str,
+    wanted_tables: set[str],
+) -> tuple[set[str] | None, dict[str, set[str]] | None, list[str]]:
+    """
+    Ask the TARGET database which of the file's tables and columns actually
+    exist, so an import cannot write annotations for things that are not there.
+
+    This is the guard against recreating the phantom-table incident, where
+    annotations for tables that no longer existed sat in the dictionary and
+    poisoned NL-to-SQL retrieval until someone noticed.
+
+    Cost scales with the FILE, not the schema: only tables the file names and
+    that exist live get a column inspection. Importing 12 curated tables into a
+    118-table Oracle schema costs one schema call plus 12 column calls, not the
+    full ~18s drift scan.
+
+    NEVER RAISES. `(None, None, [warning])` means "could not check" — a good
+    file must not be blocked behind an unreachable database, and the caller
+    reports the degraded state rather than hiding it.
+    """
+    from app.modules.datasources.schema_inspector import (
+        discover_schema, inspect_table_columns,
+    )
+    from app.modules.datasources.service import get_datasource_runtime_config
+
+    try:
+        async with AsyncSessionLocal() as _db:
+            config = await get_datasource_runtime_config(datasource_id, tenant_id, _db)
+
+        discovered = await discover_schema(config, schema_name)
+        namespaces = [
+            ns for ns in (discovered.get("namespaces") or [])
+            if ns.get("name") == schema_name
+        ]
+        if not namespaces:
+            return None, None, [
+                f"Schema {schema_name!r} was not found in the target database, so "
+                f"nothing could be checked against the live schema."
+            ]
+        ns = namespaces[0]
+        live_tables = {
+            obj["name"]
+            for key in ("tables", "views")
+            for obj in (ns.get(key) or [])
+            if obj.get("name")
+        }
+
+        live_columns: dict[str, set[str]] = {}
+        for table in sorted(wanted_tables & live_tables):
+            try:
+                cols = await inspect_table_columns(config, schema_name, table)
+                live_columns[table] = {c["name"] for c in cols if c.get("name")}
+            except Exception as exc:
+                # One unreadable table must not void the whole check. Omitting
+                # it from live_columns means "columns unknown here", and the
+                # importer then judges only the table, not its columns.
+                logger.warning(
+                    "Could not inspect columns of %s.%s during import (non-fatal): %s",
+                    schema_name, table, exc,
+                )
+        return live_tables, live_columns, []
+    except Exception as exc:
+        logger.warning(
+            "Live-schema probe failed for ds=%s schema=%s (non-fatal): %s",
+            datasource_id, schema_name, exc,
+        )
+        return None, None, [
+            f"The target database could not be introspected ({exc}). The import "
+            f"proceeded without checking the live schema."
+        ]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -534,6 +716,234 @@ async def mark_reviewed(
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
                             detail=f"Failed to clear review flags: {exc}")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Annotation portability — export / import
+#
+# THESE MUST STAY ABOVE the /{table_name} routes below. FastAPI matches in
+# declaration order, so moving them down makes GET .../export resolve to
+# get_table_annotations with table_name="export" — a 404 that reads as "this
+# table has no annotations" and takes a while to recognise. Same hazard the
+# module header calls out for /relationships.
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.get(
+    "/{datasource_id}/{schema_name}/export",
+    response_class=Response,
+    summary="Download this schema's annotations as a portable JSON file",
+    description=(
+        "Exports table descriptions, column annotations and their PII/sensitivity "
+        "tags, plus manually-created and human-approved relationships, as a "
+        "versioned JSON file that `POST .../import` can read back — into this "
+        "schema or another one.\n\n"
+        "Carries human-authored content ONLY. Drift-tracking state "
+        "(`last_verified_at`, `is_stale`, `needs_review`) and introspected "
+        "physical metadata (`data_type`, key flags) are deliberately excluded: "
+        "they describe the source database and are owned by the target's own "
+        "schema scan.\n\n"
+        "FK relationships discovered by Sync are not exported — the target "
+        "regenerates those from its own foreign keys."
+    ),
+)
+async def export_annotations(
+    datasource_id: str,
+    schema_name:   str,
+    current_user:  CurrentUser,
+    db:            DB,
+) -> Response:
+    """
+    Read-only, so no EditPerm: a reviewer who can already read these annotations
+    one table at a time gains nothing new by downloading them together, and
+    requiring the edit role would block exactly the person you want handing a
+    curated file to an admin.
+
+    It DOES apply per-table scoping, which the sibling bulk reads
+    (/relationships, /drift-summary) do not. Those leak a little structure; this
+    returns every description and column annotation in the schema, so a caller
+    holding only some `{ds}:table:{name}:read` grants must not be handed the
+    rest.
+    """
+    # Fine-grained gate. MUST sit outside the try below: these handlers map a
+    # bare Exception to 502, which would turn a deliberate 403 into a
+    # misleading gateway error.
+    await _require_datasource_access(current_user, datasource_id)
+
+    async with AsyncSessionLocal() as _db:
+        ds_name = await get_datasource_name(datasource_id, current_user["tenant_id"], _db)
+    allowed_tables = get_allowed_tables(current_user, ds_name)
+
+    try:
+        payload = await transfer_service.export_schema_annotations(
+            datasource_id=datasource_id,
+            schema_name=schema_name,
+            tenant_id=current_user["tenant_id"],
+            datasource_name=ds_name,
+            engine=None,
+            db=db,
+            allowed_tables=allowed_tables,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail=f"Failed to export annotations: {exc}")
+
+    return Response(
+        content=payload.body,
+        media_type=payload.media_type,
+        headers=_content_disposition(payload.filename),
+    )
+
+
+@router.post(
+    "/{datasource_id}/{schema_name}/import",
+    response_model=ImportAnnotationsResponse,
+    summary="Import an annotation export file into this schema",
+    description=(
+        "Accepts a file produced by `GET .../export`, for this schema or a "
+        "different one — carrying a dictionary from a test database to the live "
+        "one is the point.\n\n"
+        "`mode=merge` (the default) upserts: anything already annotated but "
+        "absent from the file is left alone, and a blank field in the file never "
+        "erases an existing value. `mode=replace` deletes this schema's "
+        "annotations first, so the result matches the file exactly.\n\n"
+        "Tables and columns that do not exist in the TARGET database are skipped "
+        "and named in the response rather than written — annotations for tables "
+        "that are not there displace real ones out of NL-to-SQL retrieval."
+    ),
+)
+async def import_annotations(
+    datasource_id:    str,
+    schema_name:      str,
+    background_tasks: BackgroundTasks,
+    current_user:     CurrentUser,
+    db:               DB,
+    _edit_perm:       EditPerm,
+    file: UploadFile = File(..., description="A JSON file produced by the export endpoint"),
+    mode: str        = Form("merge", description="merge | replace"),
+) -> ImportAnnotationsResponse:
+    # Outside the try, as above — and deliberately BEFORE the body is read:
+    # there is no reason to buffer a 5 MB upload from a caller who gets a 403.
+    await _require_datasource_access(current_user, datasource_id)
+
+    if mode not in ("merge", "replace"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid mode {mode!r}. Must be 'merge' or 'replace'.",
+        )
+
+    if not file.filename or Path(file.filename).suffix.lower() != ".json":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Import expects a .json file produced by the export endpoint.",
+        )
+
+    raw = await file.read()
+    max_bytes = settings.max_upload_size_mb * 1024 * 1024
+    if len(raw) > max_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"File exceeds the {settings.max_upload_size_mb} MB limit",
+        )
+    # Never written to disk, unlike /datasources/upload: this payload is
+    # consumed entirely in-process, and annotation text routinely describes PII
+    # columns. Leaving a copy in the upload directory would create an unmanaged
+    # second copy of the data dictionary.
+
+    try:
+        document = AnnotationExport.model_validate_json(raw)
+    except ValidationError as exc:
+        # include_input=False is load-bearing, not tidiness. On malformed JSON
+        # pydantic reports the offending value, and here that value is the raw
+        # uploaded BYTES — which FastAPI then cannot serialise into the 422
+        # body, turning a clean validation error into a 500. It also keeps the
+        # file's contents out of an error payload, which matters when the file
+        # describes PII columns.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "message": "This file is not a valid annotation export.",
+                "errors": exc.errors(
+                    include_input=False, include_url=False, include_context=False,
+                )[:20],
+            },
+        )
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Could not read this file as JSON.",
+        )
+
+    if document.format != ANNOTATION_EXPORT_FORMAT:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"This is not an InsightX annotation export "
+                f"(found format {document.format!r})."
+            ),
+        )
+    if document.format_version not in SUPPORTED_IMPORT_VERSIONS:
+        # Never best-effort-parse an unknown version. A future format that
+        # renamed a field would otherwise import hundreds of blank columns and
+        # report success.
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"This file is format version {document.format_version}; this "
+                f"server reads {sorted(SUPPORTED_IMPORT_VERSIONS)}. Upgrade "
+                f"InsightX, or re-export from a matching version."
+            ),
+        )
+
+    # Per-table scoping for a schema-wide WRITE — the mark-reviewed template.
+    async with AsyncSessionLocal() as _db:
+        ds_name = await get_datasource_name(datasource_id, current_user["tenant_id"], _db)
+    allowed_tables = get_allowed_tables(current_user, ds_name)
+
+    live_tables, live_columns, warnings = await _probe_live_schema(
+        datasource_id,
+        schema_name,
+        current_user["tenant_id"],
+        # Relationship endpoints too, not just documented tables. A relationship
+        # can legitimately reference a table nobody has annotated, and without
+        # its columns here the importer has nothing to validate that edge
+        # against.
+        {t.table_name for t in document.tables}
+        | {r.from_table for r in document.relationships}
+        | {r.to_table for r in document.relationships},
+    )
+
+    try:
+        result = await transfer_service.import_schema_annotations(
+            datasource_id=datasource_id,
+            schema_name=schema_name,
+            tenant_id=current_user["tenant_id"],
+            document=document,
+            db=db,
+            mode=mode,
+            allowed_tables=allowed_tables,
+            live_tables=live_tables,
+            live_columns=live_columns,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail=f"Failed to import annotations: {exc}")
+
+    result["warnings"] = warnings + list(result.get("warnings") or [])
+
+    # Re-embed the schema and rebuild the join graph. Not optional — see the
+    # task's own docstring for why `force=True` is what makes an imported
+    # relationship reach the query path at all.
+    background_tasks.add_task(
+        _reindex_schema_after_import,
+        datasource_id=datasource_id,
+        schema_name=schema_name,
+        tenant_id=current_user["tenant_id"],
+    )
+    return ImportAnnotationsResponse(**result)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

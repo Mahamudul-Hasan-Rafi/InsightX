@@ -12,6 +12,7 @@ import {
   ArtifactsDrawer,
 } from "@/app/component/modal/Modals";
 import { isPublicPath } from "@/lib/utils/public-paths";
+import RouteGuard from "@/app/component/auth/RouteGuard";
 
 type ModalType = "settings" | "notifications" | "profile" | "artifacts" | null;
 
@@ -127,7 +128,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           onToggleNav={() => setNavOpen((o) => !o)}
           navOpen={navOpen}
         />
-        <main className="ix-page">{children}</main>
+        {/* RouteGuard replaces a feature page the user lacks the
+            feat:{feature}:view role for with a "no access" panel — so typing
+            a URL can't open a page the sidebar hides. */}
+        <main className="ix-page">
+          <RouteGuard>{children}</RouteGuard>
+        </main>
       </div>
 
       {modal === "settings" && <SettingsModal onClose={() => setModal(null)} />}

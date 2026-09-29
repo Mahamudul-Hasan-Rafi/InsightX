@@ -280,6 +280,8 @@ _ALEMBIC_CREATED_TABLES = {
     # 0012_knowledge_graph_postgres — the Neo4j → Postgres discovery move.
     "kg_column_embeddings",
     "kg_relationship_candidates",
+    # 0014_auth_sessions — server-side BFF login sessions (oversized-cookie fix).
+    "auth_sessions",
 }
 
 

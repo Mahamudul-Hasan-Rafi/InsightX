@@ -7,7 +7,7 @@ import useSWRMutation from "swr/mutation";
 import Icon from "@/app/component/common/Icon";
 import ConfirmModal from "@/app/component/modal/ConfirmModal";
 import { useAuth } from "@/app/component/auth/AuthProvider";
-import { NAV } from "@/lib/dummy-data";
+import { accessiblePage, allowedNavItems } from "@/lib/utils/route-access.utils";
 import { del, get, patch } from "@/lib/utils/fetch.utils";
 import { toast } from "@/lib/utils/toast.utils";
 import {
@@ -154,26 +154,6 @@ interface SidebarProps {
   open?: boolean;
   onClose?: () => void;
 }
-function parseRole(
-  role: string,
-): { prefix: string; feature: string; permission: string } | null {
-  const parts = role.split(":");
-  if (parts.length !== 3) return null;
-  return { prefix: parts[0], feature: parts[1], permission: parts[2] };
-}
-function getAllowedFeatures(roles: string[]): Set<string> | "all" {
-  if (roles.includes("insightx-admin")) return "all";
-
-  const features = new Set<string>();
-  for (const role of roles) {
-    const parsed = parseRole(role);
-    if (parsed?.prefix === "feat" && parsed.permission === "view") {
-      features.add(parsed.feature);
-    }
-  }
-  return features;
-}
-
 function initials(name?: string, email?: string): string {
   const source = (name ?? email ?? "?").trim();
   const parts = source.split(/\s+/).filter(Boolean);
@@ -221,7 +201,10 @@ export default function Sidebar({
     if (renamingId) renameInputRef.current?.select();
   }, [renamingId]);
 
-  const page = pathname.replace("/", "").split("?")[0] || "insight";
+  // "" when the user lacks the role for this page (RouteGuard is showing its
+  // "no access" panel) — so the insight-only chat history below never loads
+  // or renders for someone who typed /insight without feat:insight:view.
+  const page = accessiblePage(pathname, user.roles);
   const isInsight = page === "insight";
   const activeChatId = searchParams.get("chat");
   const activeInsightId = searchParams.get("insight");
@@ -393,10 +376,9 @@ export default function Sidebar({
     getCollapsedServerSnapshot,
   );
 
-  const allowed = getAllowedFeatures(user.roles ?? []);
-  const visibleNav = NAV.filter(
-    (n) => !n.feature || allowed === "all" || allowed.has(n.feature),
-  );
+  // Same role check RouteGuard applies to the URL (route-access.utils), so
+  // the nav never offers a page the guard would then refuse.
+  const visibleNav = allowedNavItems(user.roles);
 
   const displayName = user.name ?? user.username ?? user.email ?? "User";
   const avatarText = initials(user.name, user.email);

@@ -13,7 +13,9 @@
 // best-effort archival step, this quietly skips rather than guessing a
 // layout for a shape it wasn't designed for.
 
-import embed from "vega-embed";
+// NO top-level runtime import of vega / vega-lite / vega-embed — see the lazy
+// import in renderSpecToPngBlob() for why. `import type` is fine: it is
+// erased at compile time and never evaluates the package.
 import type { TopLevelSpec } from "vega-lite";
 import type {
   Visualization,
@@ -164,6 +166,24 @@ async function renderSpecToPngBlob(spec: TopLevelSpec): Promise<Blob | null> {
   container.style.cssText = "position:fixed; top:-9999px; left:-9999px;";
   document.body.appendChild(container);
   try {
+    // Loaded LAZILY, only when a chart image is actually rendered — this is
+    // load-bearing, not a bundle-size nicety.
+    //
+    // vega-lite (pulled in by vega-embed) globally patches
+    // `Set.prototype.toJSON` the moment it is evaluated, so JSON.stringify
+    // turns every Set into the string "Set(...)". This module is imported by
+    // app/insight/page.tsx, and a top-level import meant the Next.js SERVER
+    // evaluated vega while server-rendering that page. The patch then leaked
+    // into the whole server process (RSC and SSR share one set of globals),
+    // and React's RSC serializer — which encodes Next's own page payload,
+    // including a Set of missing parallel-route slots (`m`) — logged
+    // "Only plain objects can be passed to Client Components from Server
+    // Components. Set objects are not supported" on every later page, and
+    // shipped that Set to the client as the string "Set()".
+    //
+    // This function only ever runs in the browser (it needs `document`), so
+    // importing here keeps vega out of the server entirely.
+    const { default: embed } = await import("vega-embed");
     const result = await embed(container, spec, { renderer: "canvas", actions: false });
     const dataUrl = await result.view.toImageURL("png", 2);
     const blob = await (await fetch(dataUrl)).blob();

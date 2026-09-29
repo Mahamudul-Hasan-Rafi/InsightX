@@ -63,6 +63,31 @@ export function isNameAllowed(allowed: Set<string> | "all", name: string): boole
 }
 
 /**
+ * Feature pages this user may open, from `feat:{feature}:view` client roles
+ * (e.g. feat:insight:view → "insight"). "all" for the insightx-admin bypass.
+ *
+ * The ONE place page-level access is decided: the Sidebar's nav filter, the
+ * RouteGuard that blocks a page typed straight into the address bar, and the
+ * landing page's "where do I send this user" choice all call this, so the
+ * nav can never offer a page the guard then refuses (or vice versa).
+ *
+ * Note the `:view` permission — distinct from `feat:{datasource}:read`, which
+ * grants a DATASOURCE, not a page.
+ */
+export function getAllowedFeatures(roles: string[] | undefined): Set<string> | "all" {
+  return getAllowedNames(roles, "feat", "view");
+}
+
+/**
+ * True if the user may open the page gated by `feature`. A route with no
+ * feature (undefined) is open to every signed-in user.
+ */
+export function canViewFeature(roles: string[] | undefined, feature: string | undefined): boolean {
+  if (!feature) return true;
+  return isNameAllowed(getAllowedFeatures(roles), feature);
+}
+
+/**
  * Table names WITHIN `datasourceName` this user may see, derived from
  * `{datasourceName}:table:{tableName}:read` client roles — mirrors
  * api/app/core/guards.py::get_allowed_tables() exactly.

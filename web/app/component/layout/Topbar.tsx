@@ -3,7 +3,9 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import Icon from '@/app/component/common/Icon';
+import { useAuth } from '@/app/component/auth/AuthProvider';
 import { useActiveConversationId } from '@/lib/utils/use-active-conversation';
+import { accessiblePage } from '@/lib/utils/route-access.utils';
 
 const PAGE_META: Record<string, { title: string; crumb: string }> = {
   insight:    { title: 'Insight',     crumb: 'Ask your data' },
@@ -24,7 +26,11 @@ interface TopbarProps {
 
 export default function Topbar({ onOpenModal, onToggleNav, navOpen }: TopbarProps) {
   const pathname = usePathname();
-  const page = pathname.replace('/', '').split('/')[0] || 'insight';
+  const { user } = useAuth();
+  // "" for a page the user can't view — the page-specific actions below
+  // (New chat, Shared files, Export) then don't render next to RouteGuard's
+  // "no access" panel, and the title falls back to "InsightX".
+  const page = accessiblePage(pathname, user.roles);
   const meta = PAGE_META[page] ?? { title: 'InsightX', crumb: '' };
   // Shared files only makes sense once a chat exists to scope it to — before
   // that there is nothing to be "shared files of" yet (see ArtifactsDrawer's

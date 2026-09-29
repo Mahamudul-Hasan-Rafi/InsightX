@@ -3,7 +3,9 @@
 # FastAPI dependency — resolves the authenticated caller's identity.
 #
 # Token resolution order:
-#   1. access_token HttpOnly cookie  (BFF Authorization Code flow)
+#   1. insightx_session HttpOnly cookie → server-side session → access token
+#      (BFF Authorization Code flow; see app/core/session_store.py for why the
+#      token itself is no longer a cookie)
 #   2. Authorization: Bearer header  (service-to-service calls)
 #
 # Dev mode (KEYCLOAK_URL is empty): returns a hardcoded dev user so every
@@ -15,7 +17,7 @@ import base64
 import json
 import logging
 import time
-from typing import Annotated, Optional
+from typing import Annotated, Mapping, Optional
 
 import httpx
 from fastapi import Depends, HTTPException, Request, status
@@ -159,8 +161,9 @@ async def resolve_user(token: str | None) -> dict:
 
     Extracted from get_current_user() so both the HTTP dependency (which
     pulls the token from a Request) and the Socket.IO `connect` handler
-    (which has no Request object — it parses the token from the raw ASGI
-    environ's Cookie header instead) share the exact same verification logic.
+    (which has no Request object — it parses the session cookie from the raw
+    ASGI environ's Cookie header and resolves it via session_access_token())
+    share the exact same verification logic.
     """
     if not settings.keycloak_url:
         return {
@@ -197,15 +200,52 @@ async def resolve_user(token: str | None) -> dict:
     }
 
 
+async def session_access_token(cookies: Mapping[str, str]) -> str | None:
+    """
+    Resolve the caller's access token from their BFF session cookie.
+
+    The browser holds only an opaque `insightx_session` id; the Keycloak tokens
+    live server-side in auth_sessions (see app/core/session_store.py — they
+    moved there because a token carrying many per-table roles outgrew the
+    browser's 4 KB cookie limit and was silently dropped).
+
+    Takes a plain cookie mapping rather than a Request so the Socket.IO
+    handshake — which has only a raw ASGI environ — shares this exact lookup.
+
+    Returns None when there is no usable session (→ caller answers 401).
+    Raises 503, NOT 401, when the session store itself is unreachable: the
+    frontend treats 401 as "go to Keycloak", and Keycloak's live SSO session
+    would bounce straight back — an outage must not masquerade as signed-out.
+    """
+    if not settings.keycloak_url:
+        # Dev mode — resolve_user() returns the hardcoded dev user without a
+        # token, so don't make local dev depend on the auth_sessions table.
+        return None
+
+    # Local import keeps this module free of an import-time dependency on the
+    # DB engine / ORM (security.py is imported almost everywhere).
+    from app.core import session_store
+
+    try:
+        tokens = await session_store.load_session(cookies.get(session_store.SESSION_COOKIE))
+    except session_store.SessionStoreUnavailable:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Sign-in service is temporarily unavailable. Please try again shortly.",
+        )
+    return (tokens or {}).get("access_token")
+
+
 async def get_current_user(request: Request) -> dict:
     """
     Returns the authenticated caller as a plain dict with keys:
       id, tenant_id, email, roles, name, username
 
-    Resolves from the access_token HttpOnly cookie (BFF flow) first,
-    then from an Authorization: Bearer header (service-to-service).
+    Resolves from the insightx_session cookie's server-side session (BFF
+    flow) first, then from an Authorization: Bearer header
+    (service-to-service).
     """
-    token = request.cookies.get("access_token")
+    token = await session_access_token(request.cookies)
     if not token:
         auth = request.headers.get("Authorization", "")
         if auth.startswith("Bearer "):

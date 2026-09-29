@@ -126,7 +126,7 @@ OLLAMA_TIMEOUT_SECONDS=120
 ```
 Browser (Next.js :3000)
   └─ /api/* rewritten → FastAPI :8091 (next.config.ts proxy)
-        ├─ /api/auth/*           BFF OAuth (Keycloak PKCE S256 flow, HttpOnly cookies)
+        ├─ /api/auth/*           BFF OAuth (Keycloak PKCE S256 flow; tokens server-side, opaque HttpOnly session cookie)
         ├─ /api/v1/datasources   M1 — register + test database connections
         ├─ /api/v1/annotations   M2 — table/column annotations + FK relationships + AI-assisted generation
         ├─ /api/v1/nl-query      M3 — NL-to-SQL via local Ollama LLM (+ LangGraph agent)
@@ -166,6 +166,7 @@ Docker Compose maps the frontend to host port `5500` (container listens on `5500
 - All routes live under `web/app/` (App Router — not Pages Router) in a flat layout — no route groups. `web/app/layout.tsx` wraps everything in `Providers` (Redux → **AuthProvider** → toasts) and `AppShell` (Sidebar + Topbar), including the M6 public routes `/share/{token}` and `/embed/{token}`.
 - **Public-path bypass** for those two routes: `AuthProvider` and `AppShell` each call `usePathname()` and short-circuit when the path starts with a prefix in `PUBLIC_PATH_PREFIXES` (`lib/utils/public-paths.ts` — one edit point to add another public path). AuthProvider skips its `/api/auth/me` check AND does not install its context — any accidental `useAuth()` call from a public page therefore throws, which is the correct fail-loud posture. AppShell renders bare children (no sidebar / topbar / drawers).
 - **Rules for anything added under a public prefix**: must not call `useAuth()`; must not use `get`/`post` from `fetch.utils.ts` (they wrap `authFetch`, which redirects on 401 — use `lib/utils/public-fetch.utils.ts`); must not use `toast.*` (the ToastContainer is mounted but a dead-link viewer needs a full-page explanation, not a transient toast). Do NOT widen `PUBLIC_PATH_PREFIXES` to a prefix that also covers authenticated routes — it's the single decision that turns off auth redirects for a URL.
+- **Page-level access (`feat:{feature}:view`).** `AppShell` wraps every authenticated page in `RouteGuard` (`app/component/auth/RouteGuard.tsx`). If the URL belongs to a feature the user lacks the view role for, the guard **replaces** the page with a "no access" panel, so the page never mounts and fires no fetches. The route → feature map is derived from `NAV` (`lib/dummy-data.ts`) in `lib/utils/route-access.utils.ts`, and the Sidebar filters its nav with the same helper, so the nav and the guard can't disagree. `/` sends the user to their first allowed page (`landingPath()`) instead of hard-coding `/insight`. To gate a new page, give its `NAV` entry a `feature`. Page-specific chrome (Sidebar chat history, Topbar "New chat") must key off `accessiblePage()`, not the raw pathname, or it leaks around the no-access panel. This is UX only. The backend checks `feat:*:view` on just three datasource routes (`require_role("feat:datasource:view")` in `datasources/router.py`); chat, insights, glossary and the rest accept any signed-in user.
 - **URL config** — every backend endpoint string lives in `web/config/url.config.ts`. Never hardcode a host or read `process.env` for an API URL anywhere else. Only `NEXT_PUBLIC_BASE_URL` is required.
 - **Theme config — the same rule, for colour.** `web/app/globals.css` is the single source of truth for every colour in the product and is the only file allowed to contain a literal one. It declares five seeds — four brand blues (`--brand-primary #2062AF`, `--brand-sky #599CEB`, `--brand-soft #DBE3F2`, `--brand-navy #002654`) plus a gray anchor (`--gray-ink #1C2637`) — and derives everything else from them with `color-mix(in oklab, …)`: a 10-step gray ramp, a 10-step blue ramp, then surfaces, borders, text, focus rings, gradients, shadows, scrims, chart series and hover/press states. Changing those five hexes re-themes the whole app.
   - **The design rule, and it is load-bearing: the interface is GRAY; blue is spent only where it means something** — primary action, active nav, link, focus ring, selected row, brand mark, chart series #1. Page, cards, hairlines, table rules, body copy and labels are all neutral cool gray. If a new surface "needs" to be blue, the answer is almost always gray. Hover states are a neutral lift (`--border-strong` + shadow); blue is reserved for state that persists. The only non-blue/gray hues are status (green/amber/red), which are functional, plus `--slate` as the neutral 4th categorical pill (it replaced a purple).
@@ -173,7 +174,7 @@ Docker Compose maps the frontend to host port `5500` (container listens on `5500
   - Components must name the SEMANTIC alias, never a brand seed and never a hex/oklch/rgba literal — not in a `style={{}}` prop, not in a `var(--x, #fallback)` fallback. Adding a colour means adding a token in `globals.css`, aliasing it in `design.css`, then using the alias. Audit with `grep -rnE "#[0-9a-fA-F]{3,6}\b|oklch\(|rgba?\([0-9]" web/app web/lib` — it should only ever hit `globals.css` and the documented SSR snapshot below.
   - **The one deliberate exception:** `component/visualization/theme.ts`'s `FALLBACK` map. Canvas cannot read CSS variables, so charts resolve tokens at runtime via `resolveThemeColors()` (a probe element + 1×1 canvas that normalises `oklch`/`color-mix` to `rgb()`); `FALLBACK` is a flattened snapshot used only for the SSR/first-paint frame, overwritten on mount. Refresh it if you change a brand seed — a stale entry costs one frame, never a permanently off-brand chart.
   - Tailwind utilities (`bg-brand`, `text-ink`, `border-line`, …) come from the `@theme inline` bridge at the bottom of `globals.css` and resolve to the same tokens, so class-based and CSS-based styling can't drift apart.
-- **HTTP layer** — all API calls go through `web/lib/utils/fetch.utils.ts` (`get`, `post`, `put`, `del`, `patch`). It wraps `authFetch` from `web/lib/utils/auth-fetch.utils.ts`, which adds `credentials: 'include'` (sends HttpOnly auth cookies) and redirects to `/api/auth/login` on 401.
+- **HTTP layer** — all API calls go through `web/lib/utils/fetch.utils.ts` (`get`, `post`, `put`, `del`, `patch`). It wraps `authFetch` from `web/lib/utils/auth-fetch.utils.ts`, which adds `credentials: 'include'` (sends the HttpOnly `insightx_session` cookie) and redirects to `/api/auth/login` on 401 via the loop-guarded `redirectToLogin()` (see the Auth section).
 - **One fetcher per SWR key — this is a correctness rule, not style.** SWR
   caches by the SERIALIZED KEY ALONE; the fetcher is not part of cache
   identity. Two components subscribing to the same URL with different fetchers
@@ -294,7 +295,7 @@ api/app/modules/<module>/
 
 Active modules today: `datasources`, `annotations`, `nl_query` (+ `agent/` LangGraph subpackage), `chat`, `insights`, `artifacts`, `glossary`, `auth`, `notifications` (M7), `external_api` (M11).
 
-**Authentication:** `get_current_user()` in `api/app/core/security.py` resolves the caller from the `access_token` HttpOnly cookie (BFF flow) or an `Authorization: Bearer` header (service-to-service), verifying the JWT against Keycloak's JWKS (cached ~1h, 300s clock leeway, forces one refresh on an unrecognized `kid`). When `KEYCLOAK_URL` is empty it returns a hardcoded dev user so all endpoints work locally without Keycloak.
+**Authentication:** `get_current_user()` in `api/app/core/security.py` resolves the caller from the `insightx_session` HttpOnly cookie → server-side session → access token (BFF flow, via `session_access_token()`) or an `Authorization: Bearer` header (service-to-service), verifying the JWT against Keycloak's JWKS (cached ~1h, 300s clock leeway, forces one refresh on an unrecognized `kid`). When `KEYCLOAK_URL` is empty it returns a hardcoded dev user so all endpoints work locally without Keycloak.
 
 **Authorization:** two layers, both in `api/app/core/guards.py`. `insightx-admin` (realm role) bypasses both.
 
@@ -332,12 +333,44 @@ The backend drives the full OAuth dance so JavaScript never touches raw tokens.
 | Method | Path        | Purpose                                                               |
 | ------ | ----------- | --------------------------------------------------------------------- |
 | GET    | `/login`    | Redirect browser to Keycloak (generates state + PKCE S256 cookies)    |
-| GET    | `/callback` | Exchange code + PKCE verifier for tokens; set HttpOnly cookies        |
-| GET    | `/me`       | Return caller identity decoded from cookies                           |
-| POST   | `/refresh`  | Rotate access_token using refresh_token cookie                        |
-| GET    | `/logout`   | Revoke Keycloak session, clear all auth cookies, redirect to `/login` |
+| GET    | `/callback` | Exchange code + PKCE verifier; store tokens server-side, set session cookie |
+| GET    | `/me`       | Return caller identity from the session's tokens                      |
+| POST   | `/refresh`  | Rotate the session's tokens using its stored refresh_token            |
+| GET    | `/logout`   | Revoke Keycloak session, delete server session, clear cookies, redirect to `/login` |
 
-Key files: `api/app/modules/auth/router.py`, `api/app/core/security.py`, `api/app/core/guards.py`, `api/app/core/config.py`, `web/app/component/auth/AuthProvider.tsx`, `web/lib/utils/auth-fetch.utils.ts`.
+Key files: `api/app/modules/auth/router.py`, `api/app/core/session_store.py`, `api/app/core/security.py`, `api/app/core/guards.py`, `api/app/core/config.py`, `web/app/component/auth/AuthProvider.tsx`, `web/lib/utils/auth-fetch.utils.ts`.
+
+**Tokens live server-side, never in cookies.** The browser holds exactly one auth cookie,
+`insightx_session` — an opaque 43-char id. The Keycloak access/refresh/id tokens are stored
+AES-256-GCM-encrypted (same `credential_encryptor` + key as datasource credentials) in the
+`auth_sessions` table (Alembic `0014_auth_sessions`), keyed by the SHA-256 of the cookie value so
+a leaked row can't be replayed. All reads/writes go through `app/core/session_store.py`.
+_Why:_ the original design put the raw tokens in cookies, and a Keycloak access token lists every
+client role the user holds. Table access is granted with one client role **per table**
+(`{datasource}:table:{table}:read`), so a user granted a schema's worth of tables (a "dba" user)
+carries a token well over the browser's 4096-byte per-cookie limit, and browsers **silently
+discard** an oversized `Set-Cookie`. `/me` then never saw an access token and 401'd, `/login`
+bounced through Keycloak's still-live SSO session without showing a form, and the tab looped
+forever. `insightx-admin` (a realm role, few client roles) never hit it, which is why it looked
+user-specific. **Do not move tokens back into cookies, and do not add anything
+role-count-dependent to a cookie.**
+
+Two rules that keep this from regressing:
+
+1. **A session-store failure is a 503, never a 401.** The frontend answers 401 by redirecting to
+   Keycloak, which answers straight back, so reporting "DB unreachable" as "not authenticated"
+   recreates the loop. `session_store` raises `SessionStoreUnavailable`; `security.py` and the
+   auth router map it to 503.
+2. **Every automatic redirect to login goes through `redirectToLogin()`**
+   (`web/lib/utils/auth-fetch.utils.ts`). It records redirects in `sessionStorage` and refuses a
+   third within 60 s, and `AuthProvider` then shows "Sign-in could not be completed" with
+   Try again / Sign out buttons instead of looping. Never write
+   `window.location.href = getAuthLogin` directly for an automatic redirect. User-initiated
+   ones call `resetLoginRedirectGuard()` first.
+
+Existing browsers holding the old `access_token`/`id_token`/`refresh_token` cookies re-authenticate
+once, silently, after deploy; `/callback`, a failed `/refresh`, and `/logout` delete those legacy
+cookies. `/callback` also sweeps expired `auth_sessions` rows (there's no scheduler in the repo).
 
 **Dev mode:** set `KEYCLOAK_URL=` (empty) — `/login` skips Keycloak and sets a placeholder cookie; `/me` returns a hardcoded dev identity; `require_role` passes all requests through.
 
@@ -351,7 +384,7 @@ still reported itself as live (so a stale-but-valid-looking identity stuck aroun
 real API call 401'd, since nothing ever triggered a refresh or re-login), and `roles` — which
 gates admin-only UI — came from a payload anyone could hand-craft. `/me` now calls the same
 `_verify_token` (JWKS-backed, `api/app/core/security.py`) every other authenticated request goes
-through, on the `access_token` cookie, BEFORE reading `realm_access`/`resource_access`/
+through, on the session's access token, BEFORE reading `realm_access`/`resource_access`/
 `tenant_id` from it. The `id_token` is still decoded unverified afterward, but only for cosmetic
 display claims (`name`/`email`/`given_name`) — never trusted until the access token has already
 proven the session is genuine. Response shape and the dev-mode branch (`KEYCLOAK_URL` empty) are
@@ -364,11 +397,12 @@ Keycloak round-trips for a normal, still-refreshable session.
 **`POST /refresh` returns its failure as a `JSONResponse` it clears cookies onto, not a `raise
 HTTPException` after clearing them separately.** FastAPI only merges an injected `Response`
 parameter's accumulated headers into the reply on the RETURN path — raising `HTTPException`
-discards that object and builds a fresh one, so the three `Set-Cookie` deletions
-`_clear_token_cookies` wrote never reached the browser. A revoked/expired refresh token therefore
-left the dead cookies in place and the client kept replaying the same revoked token on every
-retry. Status code and body (`401`, `{"detail": "Refresh token expired or revoked"}`) are
-unchanged — only the header-delivery mechanism is.
+discards that object and builds a fresh one, so the `Set-Cookie` deletions never reached the
+browser and the client kept replaying a dead session. `_refresh_failure()` builds that 401
+response (with `_clear_auth_cookies` applied) and also backs the "no session" and "session ended"
+cases. A failed refresh deletes the `auth_sessions` row too, **unless** the stored refresh token
+changed while the call was in flight. That means another tab won the refresh race, so it reports
+success rather than signing every tab out.
 
 **User directory (`GET /api/v1/users`, admin-only).** Backs the Users page's
 Directory tab by listing realm users through Keycloak's Admin REST API, reusing

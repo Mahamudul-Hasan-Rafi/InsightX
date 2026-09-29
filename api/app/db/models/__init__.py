@@ -14,6 +14,7 @@
 from . import (  # noqa: F401
     annotation,       # column/table annotations, table_relationships
     artifact,         # chat_artifacts
+    auth_session,     # auth_sessions (server-side BFF login sessions)
     chat,             # chat_conversations, chat_messages
     datasource,       # datasources
     glossary,         # glossary_terms

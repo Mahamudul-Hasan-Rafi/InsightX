@@ -4,13 +4,21 @@
 #
 # The backend drives the entire OAuth dance:
 #   GET  /auth/login     → redirect browser to Keycloak login page (PKCE S256)
-#   GET  /auth/callback  → exchange code + PKCE verifier for tokens, set HttpOnly cookies
-#   GET  /auth/me        → return caller identity decoded from cookies
-#   POST /auth/refresh   → exchange refresh_token cookie for a fresh access_token cookie
-#   GET  /auth/logout    → revoke session in Keycloak, clear all auth cookies
+#   GET  /auth/callback  → exchange code + PKCE verifier for tokens, open a server-side session
+#   GET  /auth/me        → return caller identity from the session's tokens
+#   POST /auth/refresh   → rotate the session's tokens using its stored refresh_token
+#   GET  /auth/logout    → revoke session in Keycloak, delete it, clear auth cookies
 #
-# All tokens live exclusively in HttpOnly, SameSite=Lax cookies.
-# JavaScript never touches the raw token strings.
+# TOKENS NEVER LEAVE THE SERVER. Keycloak's tokens are stored encrypted in the
+# auth_sessions table (app/core/session_store.py); the browser holds only an
+# opaque, fixed-size `insightx_session` id in an HttpOnly, SameSite=Lax cookie.
+#
+# That is a deliberate change from the original design, which put the three
+# raw tokens in cookies. A Keycloak access token lists every client role the
+# user holds, InsightX grants tables via one client role EACH, and browsers
+# silently drop any cookie over 4096 bytes — so a user with a few dozen table
+# grants had their access_token cookie discarded on every sign-in and looped
+# between /me (401) and Keycloak forever. A session id's size never changes.
 
 import base64
 import hashlib
@@ -24,6 +32,7 @@ import httpx
 from fastapi import APIRouter, Cookie, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 
+from app.core import session_store
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -36,9 +45,24 @@ router = APIRouter()
 
 _STATE_COOKIE   = "oauth_state"
 _PKCE_COOKIE    = "pkce_verifier"
+
+# The ONLY long-lived auth cookie: an opaque id resolved server-side.
+_SESSION_COOKIE = session_store.SESSION_COOKIE
+
+# Cookies the BFF used to put raw tokens in, before tokens moved server-side.
+# Nothing reads them any more. They are still deleted on sign-in, failed
+# refresh and sign-out so a browser carrying them from before this change
+# gets cleaned up. (_ACCESS_COOKIE is also still the dev-mode placeholder
+# /login sets — harmless, nothing reads it in dev mode either.)
 _ACCESS_COOKIE  = "access_token"
 _ID_COOKIE      = "id_token"
 _REFRESH_COOKIE = "refresh_token"
+_LEGACY_TOKEN_COOKIES = (_ACCESS_COOKIE, _ID_COOKIE, _REFRESH_COOKIE)
+
+# Shown when the session table can't be reached. Surfaced as 503 — never
+# 401, which the frontend would answer with a Keycloak redirect that
+# Keycloak's live SSO session bounces straight back (a redirect loop).
+_SESSION_STORE_DOWN = "Sign-in service is temporarily unavailable. Please try again shortly."
 
 # state + PKCE cookies' lifetime. Was 15 min (covers a slow login/2FA) but
 # that was too tight in practice — a browser tab left open for a while
@@ -78,38 +102,47 @@ def _auth_cookie_kwargs(max_age: int | None = None) -> dict:
     return kw
 
 
-def _set_token_cookies(response: Response, tokens: dict) -> None:
-    """Write access_token, id_token, and refresh_token into HttpOnly cookies."""
+def _set_session_cookie(response: Response, raw_sid: str, tokens: dict) -> None:
+    """
+    Write the opaque session-id cookie. Its Max-Age tracks the refresh
+    token's lifetime (the session's real end) — the same value the DB row's
+    expires_at uses — and is re-issued on every refresh to slide it forward.
+    """
     response.set_cookie(
-        _ACCESS_COOKIE,
-        tokens["access_token"],
-        max_age=tokens.get("expires_in", 30),
+        _SESSION_COOKIE,
+        raw_sid,
+        max_age=session_store.session_ttl_seconds(tokens),
         **_auth_cookie_kwargs(),
     )
-    if "id_token" in tokens:
-        response.set_cookie(
-            _ID_COOKIE,
-            tokens["id_token"],
-            max_age=tokens.get("expires_in", 300),
-            **_auth_cookie_kwargs(),
-        )
-    if "refresh_token" in tokens:
-        response.set_cookie(
-            _REFRESH_COOKIE,
-            tokens["refresh_token"],
-            max_age=tokens.get("refresh_expires_in", 1800),
-            **_auth_cookie_kwargs(),
-        )
 
 
-def _clear_token_cookies(response: Response) -> None:
-    for name in (_ACCESS_COOKIE, _ID_COOKIE, _REFRESH_COOKIE):
+def _clear_auth_cookies(response: Response, *, keep_session: bool = False) -> None:
+    """
+    Delete the session cookie and any legacy raw-token cookies.
+
+    keep_session=True clears only the legacy ones — used by /callback, which
+    sets a fresh session cookie on the same response and must not also emit
+    a competing deletion for it.
+    """
+    names = _LEGACY_TOKEN_COOKIES if keep_session else (_SESSION_COOKIE, *_LEGACY_TOKEN_COOKIES)
+    for name in names:
         response.delete_cookie(
             name,
             path="/",
             secure=settings.cookie_secure,
             samesite=settings.cookie_samesite,
         )
+
+
+async def _load_session_tokens(request: Request) -> dict | None:
+    """
+    The caller's stored Keycloak tokens, or None if they have no live session.
+    Raises 503 (not 401 — see _SESSION_STORE_DOWN) if the store is unreachable.
+    """
+    try:
+        return await session_store.load_session(request.cookies.get(_SESSION_COOKIE))
+    except session_store.SessionStoreUnavailable:
+        raise HTTPException(status_code=503, detail=_SESSION_STORE_DOWN)
 
 
 def _decode_jwt_payload(token: str) -> dict:
@@ -182,11 +215,10 @@ async def _log_login_success(request: Request, tokens: dict) -> None:
     )
 
 
-async def _log_logout(request: Request) -> None:
-    """Record a sign-out, resolving identity from the id_token cookie."""
+async def _log_logout(request: Request, id_token_val: str | None) -> None:
+    """Record a sign-out, resolving identity from the session's id_token."""
     from app.modules.notifications.activity_service import client_ip, log_activity
 
-    id_token_val = request.cookies.get(_ID_COOKIE)
     if not id_token_val:
         # Nothing to attribute the event to — a cookie-less logout is a no-op
         # for the trail rather than an 'anonymous' row that says nothing.
@@ -362,22 +394,47 @@ async def callback(
     # log_activity() swallows its own failures, so this can never block a login.
     await _log_login_success(request, tokens)
 
+    # Keep the tokens server-side and hand the browser only a session id. The
+    # tokens can be any size (they grow with the user's role count); the
+    # cookie is always 43 characters. See the module header for the bug this
+    # replaced.
+    #
+    # A browser signing in again may still carry a previous session id —
+    # retire that row now rather than leaving it to expire (best-effort).
+    await session_store.delete_session(request.cookies.get(_SESSION_COOKIE))
+    try:
+        raw_sid = await session_store.create_session(
+            tokens, user_sub=session_store.token_subject(tokens),
+        )
+    except session_store.SessionStoreUnavailable:
+        # Keycloak accepted the user but we can't remember them. Fail visibly
+        # with 503 instead of redirecting on without a session — that would
+        # just 401 at /me and restart the login round trip.
+        raise HTTPException(status_code=503, detail=_SESSION_STORE_DOWN)
+
     response = RedirectResponse(settings.frontend_url, status_code=302)
     response.delete_cookie(_STATE_COOKIE, path="/api/auth")
     response.delete_cookie(_PKCE_COOKIE,  path="/api/auth")
-    _set_token_cookies(response, tokens)
+    # Drop any pre-session-store token cookies this browser still carries.
+    _clear_auth_cookies(response, keep_session=True)
+    _set_session_cookie(response, raw_sid, tokens)
     return response
 
 
-@router.get("/me", summary="Return the current user's identity from token cookies")
+@router.get("/me", summary="Return the current user's identity from the login session")
 async def get_me(request: Request) -> JSONResponse:
     """
-    Decodes the id_token cookie for identity claims (sub, email, name) and
-    reads roles from the access_token cookie (both realm and client roles).
+    Decodes the session's id_token for identity claims (sub, email, name) and
+    reads roles from its access_token (both realm and client roles).
 
-    No Bearer header required — tokens are read from HttpOnly cookies set
-    by /callback. This endpoint is for the frontend to populate its user
-    context immediately after login without an extra Keycloak call.
+    No Bearer header required — the tokens are looked up server-side from the
+    insightx_session cookie set by /callback. This endpoint is for the
+    frontend to populate its user context immediately after login without an
+    extra Keycloak call.
+
+    401 = no live session (frontend refreshes, then re-logs-in).
+    503 = session store unreachable (frontend shows an error; must NOT be a
+          401, or the Keycloak round trip would loop).
 
     Dev mode (KEYCLOAK_URL empty): returns a hardcoded dev identity so
     local development works without a running Keycloak instance.
@@ -393,8 +450,9 @@ async def get_me(request: Request) -> JSONResponse:
             "tenant_id":  "dev-tenant-001",
         })
 
-    id_token     = request.cookies.get(_ID_COOKIE)
-    access_token = request.cookies.get(_ACCESS_COOKIE)
+    tokens       = await _load_session_tokens(request) or {}
+    id_token     = tokens.get("id_token")
+    access_token = tokens.get("access_token")
 
     if not id_token or not access_token:
         raise HTTPException(status_code=401, detail="Not authenticated")
@@ -448,29 +506,32 @@ async def get_me(request: Request) -> JSONResponse:
 
 @router.post(
     "/refresh",
-    summary="Rotate access_token using refresh_token cookie",
+    summary="Rotate the login session's tokens using its stored refresh_token",
     # The handler returns either a plain dict (success) or a JSONResponse that
     # carries the cookie-clearing headers (failure). FastAPI cannot build a
     # response model from that union, and there is nothing to validate here.
     response_model=None,
 )
-async def refresh_token(
-    response: Response,
-    token:    str | None = Cookie(default=None, alias="refresh_token"),
-) -> dict | JSONResponse:
+async def refresh_token(request: Request, response: Response) -> dict | JSONResponse:
     """
-    Exchanges the refresh_token cookie for a fresh set of tokens and
-    rotates all three auth cookies in-place.
+    Exchanges the session's stored refresh_token for a fresh set of tokens,
+    stores them back into the same session, and slides the session cookie's
+    expiry forward. The session id itself does not change.
 
-    Returns 401 if the refresh token is missing, expired, or revoked.
-    The frontend should redirect to /auth/login on 401.
+    Returns 401 (and clears the auth cookies) if there is no session or
+    Keycloak rejects the refresh token. The frontend redirects to
+    /auth/login on 401. Returns 503 if the session store is unreachable.
     """
-    if not token:
-        raise HTTPException(status_code=401, detail="No refresh token")
+    raw_sid = request.cookies.get(_SESSION_COOKIE)
+    tokens  = await _load_session_tokens(request) or {}
+    stored_refresh = tokens.get("refresh_token")
+
+    if not stored_refresh:
+        return _refresh_failure("No active session")
 
     data = {
         "grant_type":    "refresh_token",
-        "refresh_token": token,
+        "refresh_token": stored_refresh,
         "client_id":     settings.keycloak_client_id,
         "client_secret": settings.keycloak_client_secret,
     }
@@ -483,45 +544,76 @@ async def refresh_token(
         )
 
     if resp.status_code != 200:
-        # RETURN the response rather than raising. FastAPI only merges the
-        # injected `response` object's headers into the reply on the RETURN
-        # path; raising HTTPException discards it and builds a fresh
-        # JSONResponse, so the three Set-Cookie deletions written by
-        # _clear_token_cookies never reached the browser. The dead cookies
-        # then survived, and the client replayed the revoked refresh token on
-        # every subsequent retry. Status code and body shape are unchanged
-        # ({"detail": ...}, 401), so callers behave exactly as before.
-        failure = JSONResponse(
-            status_code=401,
-            content={"detail": "Refresh token expired or revoked"},
-        )
-        _clear_token_cookies(failure)
-        return failure
+        # Lost-race check before declaring the session dead. Two tabs can
+        # refresh the same session at once; if Keycloak rotates refresh
+        # tokens, the slower call presents an already-used token and is
+        # rejected even though the faster call succeeded. If the stored
+        # refresh token has changed since we read it, that is what happened —
+        # the session is fine, so report success instead of logging the user
+        # out of every tab.
+        try:
+            latest = await session_store.load_session(raw_sid)
+        except session_store.SessionStoreUnavailable:
+            latest = None
+        if latest and latest.get("refresh_token") not in (None, stored_refresh):
+            return {"ok": True}
 
-    _set_token_cookies(response, resp.json())
+        await session_store.delete_session(raw_sid)
+        return _refresh_failure("Refresh token expired or revoked")
+
+    new_tokens = resp.json()
+    try:
+        still_live = await session_store.update_session(raw_sid, new_tokens)
+    except session_store.SessionStoreUnavailable:
+        raise HTTPException(status_code=503, detail=_SESSION_STORE_DOWN)
+    if not still_live:
+        # Signed out (e.g. in another tab) while this refresh was in flight.
+        return _refresh_failure("Session ended")
+
+    _set_session_cookie(response, raw_sid, new_tokens)
     return {"ok": True}
+
+
+def _refresh_failure(detail: str) -> JSONResponse:
+    """
+    401 for a refresh that cannot succeed, with the auth cookies cleared.
+
+    RETURNED rather than raised: FastAPI only merges an injected `response`
+    object's headers into the reply on the RETURN path; raising
+    HTTPException builds a fresh JSONResponse and would discard the
+    Set-Cookie deletions, leaving a dead cookie the client keeps replaying.
+    Status code and body shape ({"detail": ...}, 401) are what callers expect.
+    """
+    failure = JSONResponse(status_code=401, content={"detail": detail})
+    _clear_auth_cookies(failure)
+    return failure
 
 
 @router.get("/logout", summary="Terminate the Keycloak session and clear all auth cookies")
 async def logout(request: Request) -> RedirectResponse:
     """
     1. Calls Keycloak's RP-initiated logout endpoint to invalidate the session.
-    2. Clears access_token, id_token, and refresh_token cookies.
+    2. Deletes the server-side session and clears the auth cookies.
     3. Redirects the browser to the frontend login page.
 
     id_token_hint tells Keycloak exactly which SSO session to end — without
     it, the user could immediately re-authenticate via the still-active session
     without being prompted to log in again.
 
-    Keycloak errors are intentionally swallowed: cookies are always cleared
-    even if the server-side revocation fails.
+    Keycloak and session-store errors are intentionally swallowed: the
+    browser's cookies are always cleared even if server-side revocation fails.
     """
-    refresh_token_val = request.cookies.get(_REFRESH_COOKIE)
-    id_token_val      = request.cookies.get(_ID_COOKIE)
+    raw_sid = request.cookies.get(_SESSION_COOKIE)
+    try:
+        tokens = await session_store.load_session(raw_sid) or {}
+    except session_store.SessionStoreUnavailable:
+        tokens = {}
+    refresh_token_val = tokens.get("refresh_token")
+    id_token_val      = tokens.get("id_token")
 
-    # M7 Story 116900 — logged BEFORE the cookies are cleared, since the
-    # id_token cookie is where the actor's identity comes from.
-    await _log_logout(request)
+    # M7 Story 116900 — logged BEFORE the session is deleted, since its
+    # id_token is where the actor's identity comes from.
+    await _log_logout(request, id_token_val)
 
     if refresh_token_val and settings.keycloak_url:
         logout_data: dict = {
@@ -532,14 +624,21 @@ async def logout(request: Request) -> RedirectResponse:
         if id_token_val:
             logout_data["id_token_hint"] = id_token_val
 
-        async with httpx.AsyncClient() as client:
-            await client.post(
-                f"{_kc_oidc_base()}/logout",
-                data=logout_data,
-                headers={"Content-Type": "application/x-www-form-urlencoded"},
-                timeout=5.0,
-            )
+        try:
+            async with httpx.AsyncClient() as client:
+                await client.post(
+                    f"{_kc_oidc_base()}/logout",
+                    data=logout_data,
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                    timeout=5.0,
+                )
+        except httpx.HTTPError:
+            # Network failure reaching Keycloak. Previously this escaped and
+            # skipped the cookie clearing below, contradicting the docstring.
+            logger.warning("Keycloak logout call failed (non-fatal).", exc_info=True)
+
+    await session_store.delete_session(raw_sid)
 
     response = RedirectResponse(url=f"{settings.frontend_url}/login", status_code=302)
-    _clear_token_cookies(response)
+    _clear_auth_cookies(response)
     return response

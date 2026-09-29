@@ -9,7 +9,7 @@ import socketio
 
 from app.core.guards import get_data_clearance, get_allowed_tables
 from app.modules.datasources.service import get_datasource_name
-from app.core.security import resolve_user
+from app.core.security import resolve_user, session_access_token
 from app.db.models.chat import Conversation
 from app.db.session import AsyncSessionLocal
 from app.core.observability import get_tracer, record_exception, safe_set_attributes
@@ -41,15 +41,21 @@ def _owns(conv: Conversation | None, user: dict) -> bool:
 _running_tasks: dict[str, asyncio.Task] = {}
 
 
-def _extract_token(environ: dict) -> str | None:
-    """Parse the access_token cookie out of the raw ASGI environ's Cookie header."""
+def _parse_cookies(environ: dict) -> dict[str, str]:
+    """
+    Parse the raw ASGI environ's Cookie header into a plain name → value map.
+
+    The handshake has no Starlette Request, so this stands in for
+    `request.cookies` and feeds the same session_access_token() lookup that
+    get_current_user() uses — the browser's `insightx_session` id is resolved
+    to the server-side access token there (tokens are no longer cookies).
+    """
     raw_cookie = environ.get("HTTP_COOKIE", "")
     if not raw_cookie:
-        return None
+        return {}
     jar = SimpleCookie()
     jar.load(raw_cookie)
-    morsel = jar.get("access_token")
-    return morsel.value if morsel else None
+    return {name: morsel.value for name, morsel in jar.items()}
 
 
 def register_handlers(sio: socketio.AsyncServer) -> None:
@@ -57,8 +63,11 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
     @sio.event
     async def connect(sid: str, environ: dict, auth: dict | None = None) -> None:
-        token = _extract_token(environ)
         try:
+            # Inside the try: the session lookup can raise too (503 when the
+            # session store is down), and any failure here must refuse the
+            # connection rather than crash the handshake.
+            token = await session_access_token(_parse_cookies(environ))
             user = await resolve_user(token)
         except Exception as exc:
             logger.info("Socket.IO connection rejected (sid=%s): %s", sid, exc)

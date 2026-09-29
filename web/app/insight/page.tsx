@@ -2119,8 +2119,10 @@ function InsightChat() {
                 padding: "8px 16px",
                 fontSize: 12,
                 textAlign: "center",
-                background: "var(--danger-soft)",
-                color: "var(--danger)",
+                // Warning, not danger: this is a transient "still connecting /
+                // reconnecting" state the socket recovers from on its own.
+                background: "var(--warn-soft)",
+                color: "var(--warn)",
               }}
             >
               ⚠ {connectError ?? "Connecting to the chat server…"}

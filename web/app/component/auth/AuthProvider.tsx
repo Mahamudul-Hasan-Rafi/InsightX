@@ -5,10 +5,15 @@
 // Authentication is entirely server-driven:
 //   1. This component calls GET /api/auth/me (credentials: include).
 //   2. If 401 → redirect browser to GET /api/auth/login (backend starts PKCE flow).
-//   3. After Keycloak callback, backend sets HttpOnly cookies and redirects back here.
+//   3. After Keycloak callback, backend opens a server-side session, sets an
+//      opaque HttpOnly `insightx_session` cookie and redirects back here.
 //   4. /me is called again and returns the decoded identity — now we render children.
 //
-// Tokens never touch JavaScript; they live exclusively in HttpOnly cookies.
+// Tokens never touch JavaScript — or the browser at all: they stay on the
+// server, keyed by the session cookie. (They used to BE the cookies, which
+// broke for users with many table roles: an access token over 4 KB is
+// silently dropped by the browser, and step 2 then looped forever. The
+// redirect in step 2 is now also loop-guarded — see redirectToLogin().)
 //
 // PUBLIC-PATH BYPASS
 // ──────────────────
@@ -41,7 +46,11 @@ import { usePathname } from 'next/navigation';
 
 import { getAuthLogin, getAuthLogout, getAuthMe } from '@/config/url.config';
 import { isPublicPath } from '@/lib/utils/public-paths';
-import { refreshAccessToken } from '@/lib/utils/auth-fetch.utils';
+import {
+  redirectToLogin,
+  refreshAccessToken,
+  resetLoginRedirectGuard,
+} from '@/lib/utils/auth-fetch.utils';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -64,6 +73,34 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+/** What the full-page error shows when sign-in can't complete. */
+interface AuthFailure {
+  title: string;
+  message: string;
+  /** Show "Try again" / "Sign out" — only useful when Keycloak is reachable. */
+  offerRetry: boolean;
+}
+
+// Shown when redirectToLogin() refuses because the tab has already bounced
+// through Keycloak repeatedly without ending up with a valid session.
+// "Sign out" matters here: Keycloak's SSO session is what keeps silently
+// re-signing the same account in, so ending it is how a user switches to a
+// different account (or forces a clean login) from this dead end.
+const LOGIN_LOOP_FAILURE: AuthFailure = {
+  title: 'Sign-in could not be completed',
+  message:
+    'Your account was signed in, but the session could not be established, so we stopped ' +
+    'retrying automatically. Try again, or sign out to use a different account. If this keeps ' +
+    'happening, contact your administrator.',
+  offerRetry: true,
+};
+
+const UNREACHABLE_FAILURE: AuthFailure = {
+  title: 'Sign-in unavailable',
+  message: 'Could not reach the authentication server. Please try refreshing.',
+  offerRetry: false,
+};
+
 // ---------------------------------------------------------------------------
 // Provider
 // ---------------------------------------------------------------------------
@@ -73,7 +110,7 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
   const publicPath = isPublicPath(pathname);
 
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [failed, setFailed] = useState<string | null>(null);
+  const [failed, setFailed] = useState<AuthFailure | null>(null);
   // Guards against React StrictMode's dev-only double-invoke of effects.
   // Without this, /api/auth/me can fire twice on mount; if both see no
   // session, both redirect to /api/auth/login — and since each /login call
@@ -120,7 +157,11 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
             }
           }
           // Refresh token itself is gone/expired/revoked — genuinely signed out.
-          window.location.href = getAuthLogin;
+          // redirectToLogin() refuses if this tab is already looping through
+          // Keycloak; show why instead of bouncing forever.
+          if (!redirectToLogin()) {
+            setFailed(LOGIN_LOOP_FAILURE);
+          }
           return;
         }
         if (!res.ok) {
@@ -130,7 +171,7 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
       })
       .catch((err) => {
         console.error('[auth] Could not reach auth service:', err);
-        setFailed('Could not reach the authentication server. Please try refreshing.');
+        setFailed(UNREACHABLE_FAILURE);
       })
       .finally(() => clearTimeout(timeout));
   }, [publicPath]);
@@ -145,9 +186,35 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
   if (failed) {
     return (
       <div style={fullscreen}>
-        <div style={{ textAlign: 'center' }}>
-          <p style={{ fontWeight: 700, marginBottom: 6 }}>Sign-in unavailable</p>
-          <p style={{ opacity: 0.7, fontSize: 13 }}>{failed}</p>
+        <div style={{ textAlign: 'center', maxWidth: 440, padding: '0 16px' }}>
+          <p style={{ fontWeight: 700, marginBottom: 6 }}>{failed.title}</p>
+          <p style={{ opacity: 0.7, fontSize: 13 }}>{failed.message}</p>
+          {failed.offerRetry && (
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginTop: 16 }}>
+              {/* Both are deliberate user actions, so they clear the loop
+                  guard first — otherwise the guard would block them too. */}
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  resetLoginRedirectGuard();
+                  window.location.href = getAuthLogin;
+                }}
+              >
+                Try again
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => {
+                  resetLoginRedirectGuard();
+                  window.location.href = getAuthLogout;
+                }}
+              >
+                Sign out
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -165,7 +232,12 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
     <AuthContext.Provider
       value={{
         user,
-        logout: () => { window.location.href = getAuthLogout; },
+        // Explicit sign-out: clear the loop guard so the automatic redirect
+        // that follows it is never mistaken for part of a loop.
+        logout: () => {
+          resetLoginRedirectGuard();
+          window.location.href = getAuthLogout;
+        },
       }}
     >
       {children}

@@ -53,6 +53,23 @@ _STEP_LABELS: dict[str, tuple[str, str]] = {
     "result_analyzer":   ("summarise",  "Making sense of the results"),
     "chat_node":         ("reply",      "Thinking about how to answer"),
     "export_tool":       ("export",     "Putting your file together"),
+    "previous_result":   ("reuse",      "Working from your previous result"),
+}
+
+# Wording for the structured intent decision (active mode). Legacy decisions,
+# which carry no contract, keep their original "looks like a … question" text.
+_ROUTE_PHRASES = {
+    "sql_query":              "a data question",
+    "schema_exploration":     "a question about what data exists",
+    "previous_result_action": "about the result you already have",
+    "conversational":         "a conversational message",
+    "clarification_required": "unclear — I'll ask you to clarify",
+}
+_RELATION_PHRASES = {
+    "continuation": "that builds on your last question",
+    "refinement":   "that refines your last question",
+    "correction":   "correcting the previous answer",
+    "topic_switch": "on a new subject",
 }
 
 
@@ -67,6 +84,18 @@ def _describe(node: str, out: dict[str, Any], attempt: int) -> tuple[str, str]:
     # A node that reports an error is terminal for this turn.
     if out.get("error_message"):
         return "error", str(out["error_message"])[:200]
+
+    if node == "intent_classifier" and out.get("intent_contract"):
+        route_text = _ROUTE_PHRASES.get(out.get("route", ""), "")
+        relation_text = _RELATION_PHRASES.get(out.get("relation", ""), "")
+        return "ok", " ".join(p for p in (route_text, relation_text) if p)
+
+    if node == "previous_result":
+        if out.get("route") == "sql_query":
+            return "retry", "your previous result can't answer that — running a new query"
+        if out.get("route") == "clarification_required":
+            return "ok", "there is no previous result I can reuse, so I'll ask"
+        return "ok", ""
 
     if node == "intent_classifier":
         intent = out.get("intent", "")

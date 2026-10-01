@@ -66,7 +66,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.annotation import ColumnAnnotation, TableAnnotation
 from app.modules.annotations import service
-from app.modules.datasources.schema_inspector import discover_schema, inspect_table_columns
+from app.modules.datasources.schema_inspector import (
+    discover_key_columns,
+    discover_schema,
+    inspect_table_columns,
+)
 from app.modules.datasources.service import get_datasource_runtime_config
 
 logger = logging.getLogger(__name__)
@@ -371,6 +375,68 @@ async def detect_deviations(
     return _report_from_scan(scan, datasource_id, schema_name)
 
 
+async def refresh_key_flags(
+    datasource_id: str,
+    schema_name:   str,
+    tenant_id:     str,
+    db:            AsyncSession,
+) -> int:
+    """
+    Copy PRIMARY KEY / FOREIGN KEY roles from the live schema onto
+    column_annotations. Returns how many rows changed (the caller commits).
+
+    WHY THIS EXISTS. build_schema_context renders those flags into the DDL the
+    SQL model reads — "PK/FK markers tell the model which columns are join
+    keys", the single strongest join hint it gets. But the only writer was a
+    manual annotation save carrying the flags in its payload, so measured
+    across all four registered datasources, 0 of 2,975 columns had either flag
+    set and every CREATE TABLE in every prompt was keyless.
+
+    Matching is case-insensitive on both table and column: Oracle folds
+    unquoted identifiers to upper case, PostgreSQL to lower, and EKYC's schema
+    uses quoted mixed-case names.
+
+    Best effort. A failure here (unreachable target DB, a user without
+    ALL_CONSTRAINTS privilege) logs and returns 0 rather than failing the
+    reconcile that called it — stale key flags cost prompt quality, a failed
+    reconcile costs the whole drift workflow.
+    """
+    try:
+        config = await get_datasource_runtime_config(datasource_id, tenant_id, db)
+        live_keys = await discover_key_columns(config, schema_name)
+    except Exception as exc:
+        logger.warning(
+            "Could not read key constraints for %s.%s (%s) — key flags left unchanged.",
+            datasource_id, schema_name, type(exc).__name__,
+        )
+        return 0
+
+    rows = (await db.execute(
+        select(ColumnAnnotation).where(
+            ColumnAnnotation.datasource_id == service._parse_uuid(datasource_id),
+            ColumnAnnotation.tenant_id     == tenant_id,
+            ColumnAnnotation.schema_name   == schema_name,
+        )
+    )).scalars().all()
+
+    updated = 0
+    for row in rows:
+        is_pk, is_fk = live_keys.get(
+            ((row.table_name or "").upper(), (row.column_name or "").upper()), (False, False),
+        )
+        # A column that LOST its constraint is reset too — a key flag is a
+        # statement about the live schema, not an annotation someone wrote.
+        if bool(row.is_primary_key) != is_pk or bool(row.is_foreign_key) != is_fk:
+            row.is_primary_key = is_pk
+            row.is_foreign_key = is_fk
+            updated += 1
+
+    if updated:
+        await db.flush()
+        logger.info("Refreshed key flags on %d column(s) of %s.%s", updated, datasource_id, schema_name)
+    return updated
+
+
 async def reconcile_deviations(
     datasource_id: str,
     schema_name:   str,
@@ -556,11 +622,17 @@ async def reconcile_deviations(
             deviation_count=genuine_count,
         )
 
+    # Key roles are refreshed from the live schema on every reconcile, after
+    # the stubs above exist so brand-new columns get their flags in the same
+    # pass. Best effort — see refresh_key_flags().
+    key_flags_updated = await refresh_key_flags(datasource_id, schema_name, tenant_id, db)
+
     applied = _report_from_scan(scan, datasource_id, schema_name)
     return {
         "datasource_id":                datasource_id,
         "schema_name":                  schema_name,
         "applied":                      applied,
+        "key_flags_updated":            key_flags_updated,
         "new_tables_created":           new_tables_created,
         "dropped_tables_marked_stale":  dropped_tables_marked_stale,
         "new_columns_applied":          new_columns_applied,

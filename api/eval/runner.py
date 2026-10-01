@@ -69,12 +69,74 @@ for _stream in (sys.stdout, sys.stderr):
 from langchain_core.runnables import RunnableConfig  # noqa: E402
 
 from eval import matcher  # noqa: E402
-from eval.datasets.ekyc_golden import (  # noqa: E402
-    EKYC_DATASOURCE_ID, EKYC_SCHEMA, EKYC_TENANT, cases_for,
-)
+import importlib  # noqa: E402
+
+# ── Which golden set to run ──────────────────────────────────────────────────
+#
+# EKYC was the only dataset for a long time, so this module imported its
+# constants directly. ORBHRM is the schema every retrieval measurement in this
+# project was actually taken on, so gating retrieval work needed a second one —
+# and a gate that measures a different schema from the one being tuned is not
+# a gate.
+#
+# The datasource is resolved by NAME at run time (_resolve_datasource_id); the
+# recorded uuid is provenance only, because this harness has already been
+# silently disarmed once by a datasource being deleted and re-registered under
+# a new id.
+_DATASETS: dict[str, dict] = {
+    "ekyc": {
+        "module":   "eval.datasets.ekyc_golden",
+        "ds_name":  "EKYC",
+        "id":       "EKYC_DATASOURCE_ID",
+        "schema":   "EKYC_SCHEMA",
+        "tenant":   "EKYC_TENANT",
+        # Unchanged filename — the existing stored baseline stays valid.
+        "baseline": "baseline.json",
+    },
+    "orbhrm": {
+        "module":   "eval.datasets.orbhrm_golden",
+        "ds_name":  "HR Database",
+        "id":       "ORBHRM_DATASOURCE_ID",
+        "schema":   "ORBHRM_SCHEMA",
+        "tenant":   "ORBHRM_TENANT",
+        # A SEPARATE baseline file, deliberately. One baseline per dataset, or
+        # an ORBHRM run would overwrite the EKYC baseline and --compare would
+        # silently diff two different schemas against each other.
+        "baseline": "baseline-orbhrm.json",
+    },
+}
+
+
+class _Active:
+    """
+    The dataset this process is running.
+
+    Set once by main() before any case is loaded; every other function reads it
+    rather than importing one dataset's constants directly. That indirection is
+    the whole point — the previous shape made "which schema does the gate
+    measure" an import statement, which is not a thing anyone thinks to check.
+    """
+    key       = "ekyc"
+    ds_name   = ""
+    ds_id     = ""
+    schema    = ""
+    tenant    = ""
+    cases_for = staticmethod(lambda **kw: [])
+    baseline_file: Path
+
+
+def _select_dataset(key: str) -> None:
+    spec = _DATASETS[key]
+    mod  = importlib.import_module(spec["module"])
+    _Active.key           = key
+    _Active.ds_name       = spec["ds_name"]
+    _Active.ds_id         = getattr(mod, spec["id"])
+    _Active.schema        = getattr(mod, spec["schema"])
+    _Active.tenant        = getattr(mod, spec["tenant"])
+    _Active.cases_for     = mod.cases_for
+    _Active.baseline_file = RESULTS_DIR / spec["baseline"]
 
 RESULTS_DIR  = Path(__file__).resolve().parent / "results"
-BASELINE_FILE = RESULTS_DIR / "baseline.json"
 
 # Created at import, not lazily in _write(): callers routinely redirect this
 # module's stdout into results/ (e.g. `-m eval.runner --baseline > results/x.log`),
@@ -82,6 +144,10 @@ BASELINE_FILE = RESULTS_DIR / "baseline.json"
 # appeared at write time, the redirect would fail and abort a 25-minute run
 # before a single case executed.
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+
+# Default so an import, or a caller that never touches --dataset, behaves
+# exactly as before this flag existed.
+_select_dataset("ekyc")
 
 # Populated by run_cases() from the pipeline's own resolution, so the scorecard
 # reports the model that ACTUALLY served the run, not what config claims.
@@ -151,6 +217,39 @@ async def _run_pipeline(question: str, datasource_id: str, schema: str,
     )
 
 
+async def _resolve_datasource_id(db) -> str:
+    """
+    Find the active dataset's datasource by NAME, falling back to its
+    recorded id.
+
+    The dataset's recorded id is the one its ORIGINAL run used, preserved in
+    the dataset for provenance (it appears in `SQL Accuracy.md`'s own URLs).
+    But a datasource that is deleted and re-registered gets a NEW uuid, and
+    when that happened the whole harness died on its first call with
+    "Data source '713582a3-...' not found." — so the gate that is supposed to
+    catch regressions could not be run at all, which is a worse failure than
+    any regression it exists to detect.
+
+    Resolving by (name, tenant) survives a re-registration; the constant stays
+    as the fallback so a renamed datasource still works if the old id is live.
+    """
+    from sqlalchemy import text
+
+    row = (await db.execute(
+        text("""
+            SELECT id::text FROM datasources
+            WHERE name = :name AND tenant_id = :tid AND is_active = true
+            ORDER BY created_at DESC LIMIT 1
+        """),
+        {"name": _Active.ds_name, "tid": _Active.tenant},
+    )).scalar()
+
+    if row and row != _Active.ds_id:
+        print(f"note: {_Active.ds_name} datasource resolved by name to {row} "
+              f"(dataset records {_Active.ds_id})")
+    return row or _Active.ds_id
+
+
 async def run_cases(cases: list[dict], verbose: bool = False, repeat: int = 1) -> dict:
     """Execute every case and return the full scorecard payload."""
     from app.db.session import AsyncSessionLocal
@@ -159,8 +258,9 @@ async def run_cases(cases: list[dict], verbose: bool = False, repeat: int = 1) -
     records: list[dict] = []
 
     async with AsyncSessionLocal() as db:
-        db_config = await get_datasource_runtime_config(EKYC_DATASOURCE_ID, EKYC_TENANT, db)
-        db_config["schema_name"] = EKYC_SCHEMA
+        ds_id = await _resolve_datasource_id(db)
+        db_config = await get_datasource_runtime_config(ds_id, _Active.tenant, db)
+        db_config["schema_name"] = _Active.schema
 
         for n, case in enumerate(cases, 1):
             cid = case["id"]
@@ -170,7 +270,7 @@ async def run_cases(cases: list[dict], verbose: bool = False, repeat: int = 1) -
                 from app.core.llm_factory import resolve_model_name
                 try:
                     _MODEL_SEEN["sql"] = await resolve_model_name(
-                        purpose="sql", tenant_id=EKYC_TENANT, db=db)
+                        purpose="sql", tenant_id=_Active.tenant, db=db)
                 except Exception:
                     _MODEL_SEEN["sql"] = "unresolved"
 
@@ -197,7 +297,7 @@ async def run_cases(cases: list[dict], verbose: bool = False, repeat: int = 1) -
             trials: list[tuple[Any, str, list, float]] = []
             for _ in range(repeat):
                 sql, tables, perr, elapsed, _ = await _run_pipeline(
-                    case["question"], EKYC_DATASOURCE_ID, EKYC_SCHEMA, EKYC_TENANT, db,
+                    case["question"], ds_id, _Active.schema, _Active.tenant, db,
                 )
                 if not sql.strip():
                     r = matcher.MatchResult(outcome=matcher.FAIL_NO_SQL,
@@ -253,8 +353,23 @@ async def run_cases(cases: list[dict], verbose: bool = False, repeat: int = 1) -
 def _build_scorecard(records: list[dict]) -> dict:
     """Aggregate per-case records into the scorecard (spec §9 reporting shape)."""
     # Denominator excludes ERROR_GOLDEN (harness defect) and NA cases (vacuous).
-    scored = [r for r in records
-              if r["outcome"] != matcher.ERROR_GOLDEN and r["baseline_grade"] != "NA"]
+    # A case is scored unless its GOLDEN sql failed (a harness/data defect must
+    # never read as a pipeline regression).
+    #
+    # baseline_grade == "NA" is additionally excluded ONLY when the dataset has
+    # human grades to stay comparable with. The exclusion exists so accuracy can
+    # be compared against the human baseline run; a dataset with NO human
+    # baseline has nothing to stay comparable to, and excluding every case there
+    # reports "0.0% (0/0 scored)" while 11 cases passed — which is what the
+    # ORBHRM set did on its first run, because every case in it is "NA" by
+    # design (inventing grades for a schema nobody graded would put a number in
+    # the scorecard that nothing measured).
+    has_human_grades = any(r["baseline_grade"] in ("PASS", "FAIL") for r in records)
+    scored = [
+        r for r in records
+        if r["outcome"] != matcher.ERROR_GOLDEN
+        and (not has_human_grades or r["baseline_grade"] != "NA")
+    ]
     passed = [r for r in scored if r["outcome"] == matcher.PASS]
 
     by_category: dict[str, dict] = {}
@@ -285,7 +400,10 @@ def _build_scorecard(records: list[dict]) -> dict:
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
-        "datasource":   "EKYC",
+        # Was hardcoded "EKYC", so an ORBHRM run's scorecard claimed to be an
+        # EKYC one while querying ORBHRM.PYEMPMAS — the surest way to file one
+        # schema's numbers under the other.
+        "datasource":   f"{_Active.ds_name} ({_Active.schema})",
         # Recorded per run: two scorecards are only comparable under the same
         # model. A config change mid-project silently invalidated an earlier
         # measurement, which is why this is captured rather than assumed.
@@ -352,7 +470,8 @@ def _render_markdown(sc: dict) -> str:
 def _write(sc: dict, baseline: bool) -> Path:
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     stamp = sc["generated_at"].replace(":", "-").replace(".", "-")
-    jpath = RESULTS_DIR / (f"baseline.json" if baseline else f"run-{stamp}.json")
+    jpath = RESULTS_DIR / (_Active.baseline_file.name if baseline
+                       else f"run-{_Active.key}-{stamp}.json")
     jpath.write_text(json.dumps(sc, indent=2, default=str), encoding="utf8")
     mpath = jpath.with_suffix(".md")
     mpath.write_text(_render_markdown(sc), encoding="utf8")
@@ -361,10 +480,10 @@ def _write(sc: dict, baseline: bool) -> Path:
 
 def _compare(sc: dict) -> int:
     """Diff against the stored baseline. Returns a process exit code."""
-    if not BASELINE_FILE.exists():
+    if not _Active.baseline_file.exists():
         print("No baseline found — run with --baseline first.")
         return 2
-    base = json.loads(BASELINE_FILE.read_text(encoding="utf8"))
+    base = json.loads(_Active.baseline_file.read_text(encoding="utf8"))
     bmap = {r["case_id"]: r["outcome"] for r in base["records"]}
     regressions, fixes = [], []
     for r in sc["records"]:
@@ -387,16 +506,17 @@ def _compare(sc: dict) -> int:
 
 
 async def _amain(args) -> int:
-    ids = {args.case} if args.case else None
+    ids = ({c.strip().upper() for c in args.case.split(",") if c.strip()}
+           if args.case else None)
     if args.failures:
-        ids = {c["id"] for c in cases_for() if c["baseline_grade"] == "FAIL"}
+        ids = {c["id"] for c in _Active.cases_for() if c["baseline_grade"] == "FAIL"}
         print("Fast loop: known-failure cases only. This measures LIFT, not "
               "regression — run a full pass before merging.\n")
-    cases = cases_for(category=args.category, only_ids=ids)
+    cases = _Active.cases_for(category=args.category, only_ids=ids)
     if not cases:
         print("No cases matched the filter.")
         return 2
-    print(f"Running {len(cases)} case(s) against EKYC …\n")
+    print(f"Running {len(cases)} case(s) against {_Active.ds_name} ({_Active.schema}) ..." + "\n")
     sc = await run_cases(cases, verbose=args.verbose, repeat=max(1, args.repeat))
     print("\n" + _render_markdown(sc))
     if args.baseline or args.compare:
@@ -409,7 +529,15 @@ def main() -> int:
     p = argparse.ArgumentParser(description="E1 — NL→SQL execution-match eval harness")
     p.add_argument("--baseline", action="store_true", help="Store this run as THE baseline.")
     p.add_argument("--compare",  action="store_true", help="Diff against the stored baseline; non-zero exit on regression.")
-    p.add_argument("--case",     help="Run a single case by id (e.g. P24).")
+    p.add_argument(
+        "--case",
+        help=(
+            "Run specific case(s) by id — one (P24) or a comma-separated "
+            "list (P01,P07,P09). A list is what makes bisecting a regression "
+            "affordable: the 7 cases that actually regressed cost ~5 minutes "
+            "per commit instead of the full 30."
+        ),
+    )
     p.add_argument("--category", choices=["simple", "join", "nested", "analytical"])
     p.add_argument(
         "--failures", action="store_true",
@@ -430,8 +558,20 @@ def main() -> int:
             "N=3 is usually enough to stabilise a verdict."
         ),
     )
+    p.add_argument(
+        "--dataset", choices=sorted(_DATASETS), default="ekyc",
+        help=(
+            "Which golden set to run. ekyc (default) is the original 30-case "
+            "set; orbhrm is the 20-case legacy-Oracle HR set that every "
+            "retrieval measurement in this project was taken on. Each keeps "
+            "its OWN baseline file, so --baseline/--compare never cross "
+            "schemas."
+        ),
+    )
     p.add_argument("-v", "--verbose", action="store_true", help="Print SQL/tables for non-passing cases.")
     args = p.parse_args()
+    _select_dataset(args.dataset)
+
     try:
         return asyncio.run(_amain(args))
     except KeyboardInterrupt:

@@ -9,9 +9,21 @@ structure explicit and avoids magic string bugs at compile time.
 
 Graph routing summary
 ─────────────────────
+  export_detector (first node — the deterministic turn detector)
+    → "viz_only"        — pure chart re-render of the previous result → END
+    → "export_only"     — pure export of the previous result → export_tool
+    → "conversation"    — decided deterministically: greeting / clarification → chat_node
+    → "classify"        — everything else → intent_classifier
+
   intent_classifier
-    → "sql_pipeline"    — data_retrieval / aggregation / trend / comparison / anomaly
-    → "conversation"    — schema_exploration / conversational / ambiguous
+    → "sql_pipeline"    — route sql_query, or (legacy) a data intent
+    → "previous_result" — route previous_result_action → previous_result
+    → "conversation"    — schema_exploration / conversational / clarification
+
+  previous_result
+    → "export"          — export of the previous result → export_tool
+    → "sql_pipeline"    — the follow-up needs a fresh query after all → context_loader
+    → "done"            — re-rendered, answered, or clarified → END
 
   safety_validator
     → "safe"            — no DML detected
@@ -34,10 +46,6 @@ Graph routing summary
     → "has_tables"      — at least one (permission-scoped) table selected
     → "no_tables"       — empty selection → END (no annotations, or none permitted)
 
-  export_detector
-    → "export_only"     — standalone export follow-up, prior result loaded → export_tool
-    → "sql_pipeline" / "conversation" — same as route_intent() above
-
   result_analyzer / chat_node
     → "export"          — an export was requested for THIS turn's result → export_tool
     → "none"            — no export requested, or the turn errored → END
@@ -57,34 +65,61 @@ from app.modules.nl_query.agent.state import (
 
 def route_intent(
     state: NLQueryState,
-) -> Literal["sql_pipeline", "conversation"]:
-    """Route after intent_classifier."""
+) -> Literal["sql_pipeline", "previous_result", "conversation"]:
+    """
+    Route after intent_classifier.
+
+    `route` (the structured contract) wins when set — active mode. Otherwise the
+    legacy single `intent` label decides, exactly as it always has.
+    """
+    route = state.get("route", "")
+    if route:
+        if route == "sql_query":
+            return "sql_pipeline"
+        if route == "previous_result_action":
+            return "previous_result"
+        return "conversation"   # schema_exploration / conversational / clarification_required
     intent = state.get("intent", "data_retrieval")
     if intent in SQL_INTENTS:
         return "sql_pipeline"
     return "conversation"
 
 
-def route_after_export_detection(
+def route_after_turn_detection(
     state: NLQueryState,
-) -> Literal["viz_only", "export_only", "sql_pipeline", "conversation"]:
+) -> Literal["viz_only", "export_only", "conversation", "classify"]:
     """
-    Route after export_detector_node — a standalone export follow-up
-    ("now export that as excel") skips the SQL/conversational pipeline
-    entirely since export_detector_node already loaded the prior result it
-    needs. Otherwise falls back to the normal route_intent() decision
-    (export_format may still be set for a COMBINED request — that's picked
-    up by route_export() after the pipeline finishes, not here).
+    Route after export_detector_node, which now runs BEFORE classification so
+    that turns with a certain outcome never pay for a classifier call.
+
+    `export_format` may still be set for a COMBINED request ("show X and export
+    it") — that turn is classified normally and route_export() exports its fresh
+    result once the pipeline finishes.
     """
-    # A pure "re-draw the last result as a pie chart" follow-up. Skips SQL
-    # generation entirely: the rows already exist and re-rendering is pure
-    # formatting. Checked BEFORE export_only because a viz-only message names
-    # no export format, so the two can never both be set.
+    # A pure "re-draw the last result as a pie chart" follow-up. Checked BEFORE
+    # export_only because a viz-only message names no export format, so the two
+    # can never both be set.
     if state.get("viz_only"):
         return "viz_only"
     if state.get("export_only"):
         return "export_only"
-    return route_intent(state)
+    # Greeting or clarification decided without a model (active mode only).
+    if state.get("route") in ("conversational", "clarification_required"):
+        return "conversation"
+    return "classify"
+
+
+def route_previous_result(
+    state: NLQueryState,
+) -> Literal["export", "sql_pipeline", "done"]:
+    """Route after previous_result_node."""
+    if state.get("export_only"):
+        return "export"
+    # The follow-up could not be answered from the stored rows (too large, or
+    # the model reported it needs other data) — run a real query instead.
+    if state.get("route") == "sql_query":
+        return "sql_pipeline"
+    return "done"
 
 
 def route_export(
@@ -172,7 +207,11 @@ def route_execution(
     instead of wasting a retry attempt it was never going to use anyway.
     """
     if not state.get("execution_error"):
-        return "success"
+        # The query ran, but a JOIN matched nothing — one regeneration with the
+        # join hint (sql_executor.empty_join_hint), then the empty result
+        # stands. The hint is rewritten on every execution, so this cannot
+        # loop.
+        return "retry" if state.get("empty_result_hint") else "success"
     if state.get("error_message"):
         return "failed"
     retry_count = state.get("exec_retry_count", 0)

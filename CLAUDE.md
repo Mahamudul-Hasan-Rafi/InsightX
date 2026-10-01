@@ -46,7 +46,7 @@ Only `web/` and `api/` are active today. `infra/`, `job/`, and `mcp/` are placeh
 ```bash
 cd web
 npm install
-npm run dev       # :3000, hot reload
+npm run dev       # :5500, hot reload (same port docker-compose maps in production)
 npm run build     # type-check + compile
 npm run lint      # ESLint with Next.js/TS configs
 ```
@@ -79,6 +79,17 @@ Interactive API docs: http://localhost:8091/docs
 `app.main:app` is a Socket.IO ASGI app wrapping the FastAPI app (`socketio.ASGIApp(sio, other_asgi_app=fastapi_app)`), not the FastAPI instance directly — this is why it still works as a single `uvicorn` target despite chat now running over WebSockets (see Module 3 below).
 
 **Always install from `requirements.txt` as a whole, never package-by-package.** The LangChain/LangGraph pins and the `starlette` pin are both deliberately exact (`==`, not `>=`) — the file's own comments explain two past incidents where installing individually (or pasting in a broader `pip freeze`) silently drifted the resolved versions into an incompatible state (`mcp`'s resolver wants a newer Starlette whose `Router` API breaks FastAPI 0.115.5).
+
+### Running tests
+
+```bash
+cd api
+pytest                    # whole suite
+pytest tests/test_intent_deterministic.py -v   # one file
+pytest -k hybrid_retrieval                     # by keyword
+```
+
+`pytest`/`pytest-asyncio`/`pytest-benchmark` are pinned in `requirements.txt` (no separate dev-requirements file). No `pytest.ini`/`[tool.pytest.ini_options]` exists — `tests/conftest.py` puts `api/` on `sys.path` so `import app...` works regardless of invocation directory, and that's the only shared fixture setup. Most of the suite (the `test_intent_*`, `test_hybrid_retrieval`, `test_column_pruner`, `test_code_grounding`, `test_adaptive_k`, `test_composite_join_paths`, etc. files under M3) is pure unit/contract testing of prompt-construction, ranking-fusion, and routing logic — no live DB or Ollama connection required; `test_alembic_migrations.py` is explicitly a static/in-memory check for the same reason. `web/` has no test runner configured — `package.json` only has `dev`/`build`/`start`/`lint`.
 
 ### Backend `.env`
 
@@ -143,7 +154,7 @@ Browser (Next.js :3000)
               └─ MSSQL via pyodbc
 ```
 
-Docker Compose maps the frontend to host port `5500` (container listens on `5500` in production, see `web/Dockerfile`) and the backend to `8091`; local `npm run dev` / `uvicorn` use `3000` / `8091` respectively. Don't assume the port a given command binds to without checking which of these two contexts you're in.
+Docker Compose maps the frontend to host port `5500` (container listens on `5500` in production, see `web/Dockerfile`) and the backend to `8091`; local `npm run dev` (`next dev -p 5500`) already binds the same `5500`, so there is no dev/prod port split on the frontend today — only the backend's local `uvicorn --port 8091` vs. its own Docker mapping is worth double-checking.
 
 **Two distinct database concepts — never confuse them:**
 
@@ -343,7 +354,9 @@ Key files: `api/app/modules/auth/router.py`, `api/app/core/session_store.py`, `a
 **Tokens live server-side, never in cookies.** The browser holds exactly one auth cookie,
 `insightx_session` — an opaque 43-char id. The Keycloak access/refresh/id tokens are stored
 AES-256-GCM-encrypted (same `credential_encryptor` + key as datasource credentials) in the
-`auth_sessions` table (Alembic `0014_auth_sessions`), keyed by the SHA-256 of the cookie value so
+`auth_sessions` table (Alembic `0020_auth_sessions` — originally written as `0014_auth_sessions`,
+rebased onto the tip of the `0014_chat_message_route_relation`→`0019_orbhrm_value_grounding` chain
+after both claimed `0013` as their parent and produced two Alembic heads), keyed by the SHA-256 of the cookie value so
 a leaked row can't be replayed. All reads/writes go through `app/core/session_store.py`.
 _Why:_ the original design put the raw tokens in cookies, and a Keycloak access token lists every
 client role the user holds. Table access is granted with one client role **per table**
@@ -866,9 +879,31 @@ found" error path the rest of the app already uses for a missing datasource.
 | POST   | `/{ds_id}/feedback/{qid}` | Record thumbs-up/down on a result                        |
 | GET    | `/health`                 | Check Ollama connectivity and model availability         |
 
-**Pipeline (LangGraph, `api/app/modules/nl_query/agent/graph.py`):** `intent_classifier` → `export_detector` → (routes to `export_tool` / `context_loader`+`chat_node` / `table_selector`) → `sql_generator` → `safety_validator` → `syntax_validator` → `sql_executor` → `visualization` → `result_analyzer` → (export routing) → `END`. Two bounded retry cycles: `syntax_validator ↔ sql_generator` (max 3, sqlglot-caught errors) and `sql_executor ↔ sql_generator` (max 2, real-DB errors) — see `agent/state.py` / `agent/edges.py` before changing generation/execution behavior in either the `/nl-query` REST surface or chat.
+**Pipeline (LangGraph, `api/app/modules/nl_query/agent/graph.py`):** `export_detector` (deterministic turn detector — pure chart re-render / pure export of the previous result, and in active mode greetings and unresolvable references, never reach a classifier) → `intent_classifier` → (routes to `previous_result` / `context_loader` / `chat_node`) → `table_selector` → `sql_generator` → `safety_validator` → `syntax_validator` → **`semantic_critic`** → `sql_executor` → `visualization` → `result_analyzer` → (export routing) → `END`. Three bounded retry/revision cycles, all landing back on `sql_generator`: `syntax_validator ↔ sql_generator` (max 3, sqlglot-caught errors), `semantic_critic ↔ sql_generator` (max 1, `MAX_CRITIC_RETRIES` — see below), and `sql_executor ↔ sql_generator` (max 2, real-DB errors, including a zero-row JOIN — `route_execution` in `agent/edges.py` treats an empty result from a query that joins tables as a retry trigger, not success: a real case invented an extra join condition between two same-named-but-unrelated columns and silently zeroed out a month with 563 real rows, reporting "none found" instead of erroring). See `agent/state.py` / `agent/edges.py` before changing generation/execution behavior in either the `/nl-query` REST surface or chat. 14 nodes total, each traced identically via `_traced()` in `graph.py` (uniform `async def f(state, config) -> dict` signature) — adding a node costs one `_traced()`-wrapped `add_node`, no observability code.
 
-**Report export (agent tool-calling loop):** after `intent_classifier`, `export_detector_node` (`agent/nodes/export_detector.py`) deterministically checks whether the message also asks for a PDF/Excel export — either combined with a fresh data question ("show district-wise accounts and then a pdf report") or as a standalone follow-up referencing the previous turn ("now export that as excel", which pre-loads that prior turn's stored result from `ChatMessage`/`NLQueryHistory` and skips the SQL pipeline entirely). If requested, `export_tool_node` (`agent/nodes/export_tool_node.py`) runs a genuine ReAct tool-calling sub-agent (`langgraph.prebuilt.create_react_agent`, bound to `generate_pdf_report` / `generate_excel_export`) that decides which tool(s) to invoke — falling back to a deterministic call keyed off `export_detector_node`'s regex hint if Ollama tool-calling itself fails or calls nothing. The tools' underlying document generation is 100% deterministic Python (`agent/tools/pdf_tool.py`, `agent/tools/excel_tool.py`) — the LLM only ever picks which tool to call, never touches the actual rows/SQL. The PDF is insight-only (narrative + a server-side matplotlib-rendered chart, see `chart_renderer.py` — no SQL shown, unlike `insights/pdf_generator.py`'s conversation-transcript export, itself dead code — see Module 4); the Excel export is the raw tabular result. Generated files are archived to the SAME `chat_artifacts` table/MinIO bucket as CSV/chart-spec artifacts (`artifact_type` `pdf_report` / `excel_export` — see `012_add_report_artifact_types.sql`), best-effort, in `chat/service.py` right before the `export_ready` socket event fires.
+**Intent classification (`api/app/modules/nl_query/intent/`) — a five-stage pipeline, not a single classifier call.** `settings.intent_classifier_mode: Literal["legacy","shadow","active"]`, currently **`active`** (`legacy` = the original single-label classifier, kept as the rollback switch; `shadow` = legacy still routes, the structured classifier only logs its decision via `schedule_shadow_classification` for agreement measurement, fire-and-forget on its own DB session).
+
+1. **Lightweight** (`classifier.py::run_lightweight`) — a small LOCAL Ollama model (`settings.intent_model`, default `granite4.1:3b`, chosen on a synthetic 10-case benchmark: 7/10 vs 6/10 for llama3.2:3b at ~3.0s p50; `prefer_local=True` so this stays local even when the tenant's narrative provider is cloud) produces a structured `IntentContract` under schema-constrained decoding, with one controlled retry on validation failure that feeds the model its own error back.
+2. **Normalize** (`classifier.py::normalize`) — fixes what code can decide with certainty (forcing `relation` from wording markers when no history exists, several reroute guards — see below) so the verifier is spent only on genuine judgment calls.
+3. **Escalate** (`escalation_reasons`) — purely OBSERVABLE risk signals, never a self-reported confidence number (deliberately excluded from the contract): contradictory fields, a value-request wording on a non-data route, `model_requested_clarification`, or a `relation` in the cautious-rollout set (`settings.intent_escalate_relations = "correction,topic_switch"` — measured on synthetic multi-turn cases: both 3B candidates produced schema-valid JSON every time yet still mis-routed exactly these two relations to `clarification`/`schema_exploration`).
+4. **Verifier** (`run_verifier`) — the tenant's own larger narrative-purpose model (whatever provider they've configured in M9) re-decides, constrained to a narrowed `candidate_routes()` set. **Must be re-passed through `normalize()` as the LAST step** — forcing a relation from wording markers is literally what *causes* escalation in step 3, so trusting the verifier's raw output unnormalized would let it silently overwrite a correctly-forced relation, defeating the reason escalation fired in the first place.
+5. **Fallback** — if the verifier is unavailable or invalid, `salvage_without_verifier` narrowly recovers relation-only escalations and lightweight-originated clarifications; anything else becomes `clarification_required`, never a guessed query. The reason recorded (`verifier_unavailable` vs `ambiguous`) is honest about which, so an outage doesn't read as the user's fault.
+
+**The contract** (`intent/contract.py`, `PROMPT_VERSION = "intent-v4"`) is four orthogonal dimensions instead of one flat label: `route` (`sql_query | schema_exploration | previous_result_action | conversational | clarification_required`, drives graph routing) × `relation` (`new_topic | continuation | refinement | correction | topic_switch`, drives history policy) × `analytical_operations`/`presentation_action`/`chart_type` (narrative focus and post-processing) × `result_operation` (`rerender | export | answer`, disambiguates "export that" from "which district is highest?" on the `previous_result_action` route). A legacy single-label projection (`to_legacy_intent`/`legacy_intent_to_route`) keeps every existing consumer — the frontend stage label, `chat_messages.intent`, narrative focus — working unchanged.
+
+**`intent/deterministic.py`** — narrow, whole-message-only regex detectors that never spend an LLM call: greetings, acknowledgements, pure references with no history ("do the same again" → clarification), negative feedback with no new info, correction/topic-switch wording markers, vague requests, and `result_cannot_answer()` (see the previous-result guards below).
+
+**`intent/context_policy.py`** decides what conversation history SQL generation sees, keyed on `relation`: `new_topic`/`topic_switch` get none; `continuation`/`refinement` get only the current topic's turns (segmented at the last topic-boundary AI message via `segment_current_topic`), with SQL included; `correction` gets the same plus `corrected_by_user=True` flagged on the corrected assistant turn, so the model treats that prior SQL as possibly wrong. Nothing is deleted from the DB — this is a per-turn read projection only.
+
+**`intent/history.py`** builds the classifier's OWN input — a compact, XML-escaped block (last `intent_history_turns=3` turns, one-line assistant summaries, previous route/outcome, previous-result row count + column names, glossary term *names*) — deliberately separate from the history `sql_generator` sees, which includes full SQL. Routing has no business seeing SQL (an injection surface and pure token noise for what is a classification decision), so it never does.
+
+**`intent/clarification.py`** renders what the user sees on `clarification_required`: the model's own generated question if `is_usable_question()` passes it (10-300 chars, contains "?", no SQL/markup injection), else a fixed template keyed by reason. Fixed text is deliberate — templates fire exactly when a model failed or disagreed, the worst moment to depend on one for wording.
+
+**A clarification answer used to get silently dropped.** A clarification turn persists with `relation=NULL`, and a bare-fragment reply ("May 2023 for employee 000323") superficially resembles a `new_topic` — if the classifier read it that way, `context_policy` handed SQL generation zero history and the model had no idea what the fragment was answering, producing a re-ask loop. Fixed via `intent/history.py::awaiting_clarification()` + `looks_like_an_answer()` forcing `relation=refinement` whenever the prior assistant turn asked a question and this message reads as its answer rather than a new one.
+
+`chat_messages.route`/`relation` persist the decision (Alembic `0014`). Benchmark routing with `eval/intent_runner.py`.
+
+**Report export (agent tool-calling loop):** before classification, `export_detector_node` (`agent/nodes/export_detector.py`) deterministically checks whether the message also asks for a PDF/Excel export — either combined with a fresh data question ("show district-wise accounts and then a pdf report") or as a standalone follow-up referencing the previous turn ("now export that as excel", which pre-loads that prior turn's stored result from `ChatMessage`/`NLQueryHistory` and skips the SQL pipeline entirely). If requested, `export_tool_node` (`agent/nodes/export_tool_node.py`) runs a genuine ReAct tool-calling sub-agent (`langgraph.prebuilt.create_react_agent`, bound to `generate_pdf_report` / `generate_excel_export`) that decides which tool(s) to invoke — falling back to a deterministic call keyed off `export_detector_node`'s regex hint if Ollama tool-calling itself fails or calls nothing. The tools' underlying document generation is 100% deterministic Python (`agent/tools/pdf_tool.py`, `agent/tools/excel_tool.py`) — the LLM only ever picks which tool to call, never touches the actual rows/SQL. The PDF is insight-only (narrative + a server-side matplotlib-rendered chart, see `chart_renderer.py` — no SQL shown, unlike `insights/pdf_generator.py`'s conversation-transcript export, itself dead code — see Module 4); the Excel export is the raw tabular result. Generated files are archived to the SAME `chat_artifacts` table/MinIO bucket as CSV/chart-spec artifacts (`artifact_type` `pdf_report` / `excel_export` — see `012_add_report_artifact_types.sql`), best-effort, in `chat/service.py` right before the `export_ready` socket event fires.
 
 **Visualization payload:** `visualization_node` calls `visualization_builder.build_visualization()`, which returns the exact `{vizType, title, data}` envelope `VISUALIZATION_SPEC.md` defines. **Only 9 of the spec's 12 `vizType` values are auto-detected today** — `kpi_card, pie_chart, bar_chart, stacked_bar_chart, line_chart, scatter_plot, pivot_table, map, data_table` (see `_detect_candidates` in `visualization_builder.py`). `waterfall_chart`, `sankey_diagram`, and `gauge_chart` are deliberately excluded from auto-detection (per that module's own docstring) — the frontend has full renderer components for all 12 (`web/app/component/visualization/`, demoed on `/viz-demo`), but nothing in the backend pipeline currently produces those 3 payload shapes from a live query. `app/core/chart_renderer.py` (used only to rasterize a static PNG into PDF exports) has the same 9/12 coverage and gracefully falls back to a plain table for the other 3.
 
@@ -905,11 +940,165 @@ fast pre-check's false positives on ordinary status/action columns.
 
 **Prerequisite:** run `POST /{ds_id}/index` at least once per schema before using `/query`. Re-run after bulk annotation changes (single-table saves auto-reindex via M2 background task).
 
-**Indexing is INCREMENTAL and the query path keeps itself honest.** `index_schema` compares each table's freshly built document against the `embedded_text` stored beside its vector and embeds only what changed — authoritative rather than heuristic, since the vector is a pure function of the document, and it catches deletions that no `updated_at` can express. A repeat index of an unchanged 39-table schema went 15.1s → 0.26s. `IndexSchemaRequest.force` re-embeds everything, for when the VECTORS are suspect rather than the documents. Two prerequisites made this possible and are load-bearing: the relationships query in **both** index paths uses `SELECT DISTINCT ... ORDER BY` (without the order the document is non-deterministic and every multi-FK table looks changed on every run; without DISTINCT, real duplicate `table_relationships` rows repeat in the document).
+**Indexing is INCREMENTAL and the query path keeps itself honest.** `index_schema` compares each table's freshly built document against the `embedded_text` stored beside its vector **and the embedding model against `embed_model`** (migration `027`), embedding only what changed — authoritative rather than heuristic, since a vector is a pure function of *(document, model)*, and it catches deletions that no `updated_at` can express. **The model half is not optional:** M9 lets an admin switch the embed model from the Settings modal, which changes no document, so a document-only comparison keeps every stored vector and leaves one index holding vectors from two models whose cosine distances are not comparable — silently, with no error and no log line. `embed_model` stores `provider:model` (the provider counts — the same model served by Ollama and OpenRouter is not guaranteed to produce identical vectors) and is resolved through `llm_factory.get_embed_fingerprint()`, never read off the embedder object, because `index_schema` needs it *before* it knows whether anything must be embedded at all. A `NULL` means "unknown provenance" and is deliberately treated as stale. A repeat index of an unchanged 39-table schema went 15.1s → 0.26s. `IndexSchemaRequest.force` re-embeds everything, for when the VECTORS are suspect rather than the documents. Two prerequisites made this possible and are load-bearing: the relationships query in **both** index paths uses `SELECT DISTINCT ... ORDER BY` (without the order the document is non-deterministic and every multi-FK table looks changed on every run; without DISTINCT, real duplicate `table_relationships` rows repeat in the document).
 
 `context_loader` calls `context_builder.ensure_index_fresh()` on every SQL turn, which always runs a cheap membership reconcile (metadata-DB only — two indexed SELECTs and a conditional DELETE, 20-40ms) and blocks on embedding only when the schema has nothing usable yet. This replaced a `COUNT(*) == 0` gate that one stale row suppressed forever, which is how 89 undocumented ORBHRM tables sat in the index competing for the fixed top-12 until someone POSTed `/index` by hand. It is the single choke point for socket chat, REST `/query`, resumed conversations and the external API. `POST /index` now bumps `context_version` and invalidates the result cache **only when it actually changed something** — unconditional invalidation would thrash the cache on every no-op source selection.
 
 **Only tables with curated content are indexed.** `is_indexable_table()` requires a description or at least one annotated column; `reconcile_deviations` creates a stub row for every live table, and such a table's document is a bare keyword list that out-ranks properly documented tables against a fixed top-12. Three code paths share that one predicate (`index_schema`, `index_single_table`, `reconcile_index_membership`) — a disagreement would have one evicting exactly what another re-adds.
+
+### Table retrieval — hybrid, LLM-reranked, and (as of this pass) one implementation
+
+`context_builder.py::select_relevant_tables()` is the ONLY table-selection code
+path — `agent/nodes/table_selector.py::table_selector_node` is a thin adapter
+around it, genuinely so. **This was not always true, and the fix is worth
+knowing even though it has landed.** The node used to run a SECOND,
+independent selector: a single dense channel
+(`ORDER BY embedding <=> :q_vec LIMIT 12`) with its own no-embeddings and
+embed-failure fallbacks, reachable from socket chat, REST `/query` and the
+external API — every user-facing path — while the hybrid fusion below was
+reachable only from `POST /{ds}/generate`. Every retrieval number ever
+measured against `select_relevant_tables()` directly therefore described code
+no real user executed. Don't reintroduce a second selector in the node; if you
+see this described elsewhere as "two implementations that have drifted," that
+state is fixed.
+
+**Three channels fused by Reciprocal Rank Fusion** (`rank_fusion()`,
+`_RRF_K = 60`) at `_CHANNEL_DEPTH = 30` per channel, cut to
+`MAX_TABLES_IN_CONTEXT = 12`:
+
+1. **document** — cosine over `embedding`, the whole-table document (identity +
+   description + every column's prose). The original single channel.
+2. **heading** — cosine over `heading_embedding`, identity + description only
+   (migration `026`). Rows with a NULL heading vector are **excluded, not
+   sorted last**, so pre-026 rows cannot pollute the ranking.
+3. **lexical** — Postgres full-text `ts_rank_cd` over `embedded_text`, gated on
+   `settings.retrieval_hybrid_enabled` (default `True`; off leaves only the
+   document channel).
+
+RRF is used because cosine similarity and `ts_rank_cd` are not comparable
+numbers but their RANKS are — agreement across channels beats a single first
+place, and no channel needs its score calibrated against the others. Ties
+break on the document channel's order so results are deterministic. A channel
+that throws returns `[]` and is dropped, never fails the turn — a missing GIN
+index must not cost the user an answer.
+
+**Why hybrid exists.** Measured on ORBHRM: "How many employees are there in
+the employee master?" ranked `PYEMPMAS` **24th of 29** on the document vector —
+its own description diluted by 17,514 characters of column prose — but **1st**
+on the heading vector. For a question whose match lives in column detail, the
+ordering reverses. Neither channel wins everywhere.
+
+**The lexical channel used to be inert on 11 of 20 golden questions.**
+`plainto_tsquery` ANDs every term, so any table document missing even one word
+of a multi-word question scored zero. `settings.retrieval_lexical_or_enabled`
+(default `True`) switches it to OR-ed lexemes (`_TSQUERY_OR`, each lexeme
+`quote_literal`-escaped so a value like `http://evil.com/a:b` can't be parsed
+as tsquery weight-label syntax) — took recall@12 from 32/34 to 34/34 on that
+gate. `websearch_to_tsquery` was tried first as "the obvious fix" and measured
+identical, since it also ANDs unquoted terms.
+
+**`table_reranker.py` — an LLM rescue pass for bridge tables, the one failure
+class no embedding channel can catch.** Gated on
+`settings.retrieval_llm_rerank_enabled` (default `True`). A bridge table
+needed only to JOIN two others ("leave applications by division name" needing
+an employee↔division bridge) shares almost no vocabulary with the question, so
+it can rank outside the top 12 on every channel even after fusion. When the
+flag is on, `table_selector_node` retrieves *wider* than the prompt can hold
+(`table_reranker._CANDIDATE_DEPTH`, not `MAX_TABLES_IN_CONTEXT`) so there's
+something to rescue from; an LLM call (purpose `"sql"` — the strongest
+configured model, not `"narrative"`, because the small local model regressed
+one case the strong model didn't) is shown a compact "table of contents" —
+heading text + foreign keys, including any `join_rule` override, see composite
+joins below — over the top-24 fused candidates and asked which are needed. It
+can only **promote, never invent**: output is validated case-insensitively
+against the candidate list, an unparseable/erroring/empty reply fails open to
+the untouched fused ranking, and `_MAX_PROMOTIONS = 6` caps how many of the 12
+slots one call can claim. Measured EKYC 34.48%→55.17%; ORBHRM 55%→60% but a
+wash there specifically (3 fixed, 2 broken), since ORBHRM's retrieval was
+already near 100%.
+
+**Retrieval is now topic-aware on follow-up turns (R3), closing a real
+column-validation gap.** `table_selector_node` used to embed the bare current
+message even on a dependent turn, so a refinement like "and in April?"
+retrieved on that fragment alone and the topic's own table could fall out of
+the top-12 (measured: recall@12 7/11 for follow-ups as typed vs 11/11 with the
+topic-opening question prepended — `PYHOLTAB` rank 22→2, `PYATNYER` 26→2). The
+turn usually still *answered* correctly because the previous turn's SQL sits
+in the generation prompt and the model copies the table name out of it — but
+it was then writing SQL against a table whose DDL was never in context, and
+`find_hallucinated_columns` silently skips column-checking any table it has no
+column list for. `_topic_aware_question()` now prepends the topic-opening
+question (found via `intent/context_policy.py::segment_current_topic` —
+deliberately not re-derived here, so a second definition can't drift from it
+the way the two selectors once did) whenever `relation` is one of
+`intent/contract.py::DEPENDENT_RELATIONS`.
+
+**Adaptive-k is a deliberate no-op — `MIN_TABLES_IN_CONTEXT ==
+MAX_TABLES_IN_CONTEXT`.** Three separate narrowing attempts all regressed the
+30-case eval gate and are kept in the code, not deleted, as a documented dead
+end: ceiling 12→8 (dropped `applicant` from a profession-count question; the
+model emitted a hardcoded `0` and charted zeros), R1 query enrichment
+(72.41%→62.07%), R2 adaptive similarity-ratio cut (72.41%→68.97%, and slower —
+p95 72.5s→82.6s). On this schema the similarity tail (observed top scores only
+~0.32–0.45) isn't discriminative enough to trim safely; a needed table
+genuinely ranks 9th. `_adaptive_cut()`/`SIMILARITY_RATIO = 0.75` and
+`test_adaptive_k.py` stay in place so re-enabling is "restore," not "rebuild"
+— don't re-enable without a fresh measurement, and if you do, it belongs
+inside `select_relevant_tables()` applied to the FUSED ranking, not to one
+channel's raw cosine scores.
+
+**`column_pruner.py` (Phase 3, `settings.ddl_column_pruning_enabled`, default
+`False`) prunes COLUMNS, not tables** — a finer axis on the same idea, still
+off because its failure mode is worse than table-pruning's. Two tiers per
+selected table with ≥`_MIN_COLUMNS_TO_PRUNE = 20` columns: Set A is
+unconditional and never budgeted away (PKs, FKs, resolved join columns,
+date/timestamp columns, declared lookup/display-label columns); Set B is
+ranked-and-capped (`_MATCH_BUDGET = 15`) by matching question terms against
+column name/annotation. Measured 1,979→731 columns (37%) with zero
+needed-column drops on the ORBHRM golden set — but a missing *column* (unlike
+a missing table) makes the model silently substitute a present-but-wrong
+column and return a confident, wrong number, with nothing to raise an error.
+Applies to the first generation attempt only; any retry sees full DDL.
+`select_ddl_columns()` is called by both `build_schema_context` (what the
+model sees) and `get_known_columns` (what the hallucination checker treats as
+legitimate) — the same structural-parity requirement Module 2's governance
+section documents for those two functions, now shared by a second caller.
+
+**`code_grounding.py` (`settings.code_domain_grounding_enabled`, default
+`False`) tells the SQL model what a code column's actual stored values are**
+(e.g. `PYLEVTYP = 'LV003'` for "sick leave") — the model sees schema, never
+data, and can't derive a code literal by reasoning about a column name alone.
+Selection is structural, not semantic: derived from the discriminator literal
+already stored in `table_relationships.join_condition` (migration `0015`),
+because vector search over embedded domains was measured and doesn't separate
+a correct hit from a wrong one (0.2386 vs 0.3236 — no usable floor). Small
+domains render in full rather than filtered to question terms, because
+filtering was measured to drop the correct answer whenever the organization's
+vocabulary and the data's stored labels disagree.
+
+**Composite/discriminated joins — a naive column-pair join hint is sometimes
+worse than none.** ORBHRM stores some lookup codes without a type prefix
+(`'310'`) in one place and with one (`'DV0310'`) in another, and a single
+lookup table serves three different domains distinguished only by a
+discriminator column. A plain `A.col = B.col` relationship renders a join that
+matches nothing at all — it *looks* like a real hint, which is worse than
+having none. Migration `025_relationship_join_condition.sql` adds a verbatim
+`join_condition`/`join_rule` override on `table_relationships` that must win
+over the naive column-pair rendering everywhere a join hint reaches the model
+— both `table_reranker.py`'s table-of-contents and the DDL/context the SQL
+generator actually sees.
+
+**Retrieval/generation feature flags** (`api/app/core/config.py`):
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `retrieval_hybrid_enabled` | `True` | 3-channel fusion vs. document-vector-only |
+| `retrieval_lexical_or_enabled` | `True` | OR- vs AND-ed lexical channel terms |
+| `retrieval_llm_rerank_enabled` | `True` | LLM bridge-table rescue re-ranker |
+| `ddl_column_pruning_enabled` | `False` | Phase-3 column-level DDL pruning |
+| `code_domain_grounding_enabled` | `False` | Show code-column literal values in the prompt |
+| `semantic_critic_enabled` | `True` | LLM semantic critic (the two deterministic pre-checks below always run) |
+| `intent_classifier_mode` | `"active"` | `legacy` / `shadow` / `active` (see Intent classification above) |
 
 **Ollama models required** (pull before using M3):
 
@@ -917,7 +1106,96 @@ fast pre-check's false positives on ordinary status/action columns.
 ollama pull nomic-embed-text   # embeddings
 ollama pull sqlcoder:7b        # SQL generation
 ollama pull llama3.1:8b        # narrative generation
+ollama pull granite4.1:3b      # lightweight intent classification (settings.intent_model)
 ```
+
+### Semantic critic — the one gate that reads the question, not just the SQL
+
+`agent/nodes/semantic_critic.py::semantic_critic_node` runs between
+`syntax_validator` and `sql_executor`. Every gate before it checks a property
+of the SQL in isolation — is it a write, does it parse, do the columns exist —
+none compares the SQL back against the QUESTION, so a query can be safe,
+valid, and executable while being confidently wrong. Three baseline failures
+are exactly that shape and all execute cleanly: a unit mismatch
+(`executionTime > 1000` against a column documented in seconds), a grain error
+(`GROUP BY code, name` when the question asked for one row per code), and a
+dropped row limit. Verified against a bare, unannotated two-table schema with
+no InsightX context at all that the same model still produces the grain error
+— no amount of better retrieval, join pruning, or richer DDL reaches this
+class; it needs a reviewer that reads the question.
+
+**Two deterministic pre-checks run unconditionally — before any LLM call, and
+even when `semantic_critic_enabled=False`:**
+1. **Cartesian join** (`result_shape.check_cartesian_join`) — catastrophic
+   (plausible numbers from an unrelated cross product) and free to detect.
+2. **Filter carry-over** (`sql_validator.dropped_filters`) — an arithmetic diff
+   of two parse trees, the previous turn's SQL vs. this turn's, catching a
+   refinement that silently drops a predicate it wasn't asked to drop.
+   Measured on a real conversation: "late arrivals in May 2023?" → "and in
+   June?" moved the month but dropped the year clause, counting every June
+   ever (3,916) as June 2023's figure — non-deterministically, the same
+   question sometimes kept the year and sometimes didn't. This is deliberately
+   an AST diff rather than an LLM judgment, and runs ahead of the LLM critic,
+   because the LLM critic's single most common complaint was literally
+   "missing filters" and it was measured *net harmful* for exactly this —
+   guessing from question wording alone instead of comparing two real parse
+   trees.
+
+**The LLM critic itself** — gated on `semantic_critic_enabled` (default
+`True`) AND `is_hard_query()` (a cheap regex on the generated SQL for GROUP
+BY/HAVING/window/aggregate/subquery/2+ joins, so the ~simple majority never
+pays for a second model call) — reviews against seven categories via an
+explicit six-step procedure at `reasoning_effort="high"` on the `"narrative"`
+purpose: a reading-comprehension judgment, not code generation, so the
+SQL-specialized model is deliberately not used here. **`MAX_CRITIC_RETRIES =
+1`** — one revision only, feedback text injected into the next
+`sql_generator` call; the critic never rewrites SQL itself, so `sql_generator`
+stays the sole author of every statement the system executes. **Fails open
+universally**: timeout, error, or unparseable output all proceed to execution
+unchanged (`route_critic()` in `agent/edges.py` routes every non-"fail" state,
+including all three skip reasons, straight to `sql_executor`) — a broken
+reviewer must never become an availability regression. One A/B configuration
+measured the LLM pass alone as *net harmful* (18/20 fires, many false
+complaints; +25 points from disabling it) and it stays on "until the A/B says
+otherwise" — the two deterministic pre-checks above are unconditional
+specifically because, unlike the LLM pass, they have never produced a
+spurious complaint.
+
+### Previous-result reuse — guards against answering the wrong question
+
+`nl_query/previous_result.py` defines "the previous result" as the most
+recent assistant turn that actually ran SQL and succeeded — a prior re-render
+or export turn stores row copies with no SQL and is skipped as a source, so
+provenance stays traceable. Reuse re-runs BOTH security gates against the
+caller's *current* grants, not the grants at query time: table permissions
+(`find_unauthorized_tables`, fails closed on unparseable SQL) and column
+masking (`mask_rows`, one-way — a lowered clearance masks more, never less).
+
+**Three guards keep a stored result from answering a question it can't, all
+in `intent/classifier.py::normalize` / `intent/deterministic.py`, and all
+reroute to a fresh `sql_query` rather than block outright:**
+- **Too large** — more than `settings.result_answer_max_rows = 100` rows is a
+  SQL question, not a model reading exercise.
+- **Too small** — 1 row or fewer, but the question's wording needs multiple
+  (`needs_multiple_rows()` — "list", "each", "compare"). Deliberately biased
+  toward rerouting: a false positive costs one extra correct query, a false
+  negative reads an answer out of rows that don't contain it.
+- **`result_cannot_answer()`** — right size, but a different question:
+  `period_change` (a new month/year named that the stored result's
+  originating question didn't have) or `column_mismatch` (subject words
+  matching neither the stored columns nor the originating question, 4-char
+  prefix matching, no stemmer). Two separate signals because one measured
+  failure named no subject word ("same for the whole year") and another named
+  an unchanged period ("how many employees in total" against a stored
+  `["HOLIDAYS"]` result).
+
+**A narrative can be a complete, successful, non-empty response and still be
+garbage.** `agent/nodes/result_analyzer.py` treats the literal four-character
+string `"null"` (and `"none"`, `"nil"`, `"undefined"`, `"n/a"`, `"na"`,
+`"nan"`) as a degenerate narrative, not a real answer — `if not narrative`
+alone doesn't catch it, since those are non-empty strings. Any code path that
+trusts "the model returned something" as "the model returned a real answer"
+needs the same content-level check, not just an emptiness/exception guard.
 
 ### Executors (`nl_query/executors/`) — MSSQL, row caps, timeouts
 
@@ -1418,6 +1696,6 @@ the `GRAFANA_PG_*` variables.
 
 1. Create `api/app/modules/<name>/` with `router.py`, `schemas.py`, `service.py`.
 2. Register the router in `api/app/main.py`.
-3. Add a migration under `api/database/migrations/` — pick the next unused numeric prefix and check the directory listing first (see the Module 4 note above about the `011` duplicate; don't repeat that mistake). **Next unused prefix as of the token-usage cost-accuracy pass: `025`.**
+3. Add a migration under `api/database/migrations/` — pick the next unused numeric prefix and check the directory listing first (see the Module 4 note above about the `011` duplicate; don't repeat that mistake). **Next unused prefix as of migration `027` (retrieval index integrity): `028`.** (This line said `025` long after `025`, `026` and `027` existed — check the directory listing, don't trust it.)
 4. Add frontend types in `web/lib/types/interface/features/<name>.interface.ts`, add all endpoint URLs to `web/config/url.config.ts`, and create the route under `web/app/<name>/`. Use `get`/`post`/`del` from `web/lib/utils/fetch.utils.ts` for all API calls, and `useSWR`/`useSWRMutation` for data fetching — not Redux, not a bespoke `useEffect` fetch (see Frontend patterns above).
 5. Update `docs/local/requirements.md` and `CLAUDE.local.md`'s status table (both gitignored) with the new module's progress — that's where progress tracking belongs, not here.

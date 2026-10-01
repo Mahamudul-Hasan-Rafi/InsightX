@@ -16,6 +16,8 @@
 #   MAX_UPLOAD_SIZE_MB        — 5
 
 from functools import lru_cache
+from typing import Literal
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
@@ -162,6 +164,157 @@ class Settings(BaseSettings):
     # writing task, not a code-generation one.
     ollama_annotation_model: str = "qwen3-coder:30b"
 
+    # Context window for LOCAL narrative-purpose calls (narratives, the intent
+    # verifier, the semantic critic, report synthesis). 0 = the model's default.
+    #
+    # LOAD-BEARING on a shared host. This Ollama version allocates a model's
+    # FULL default context: granite4.1:8b loaded with 131,072 tokens and took
+    # 40.9 GB — far past the host's free memory, so it spilled onto CPU and a
+    # single call took minutes. The largest narrative prompt is report
+    # synthesis (~100 tokens per chat turn), so 16,384 covers ~120-turn
+    # conversations while keeping an 8B model around 7 GB.
+    ollama_narrative_num_ctx: int = 16384
+
+    # Same cap for LOCAL sql/annotation calls, which need a much bigger window:
+    # the schema DDL for 12 tables runs 25k-44k characters (~7k-13k tokens)
+    # before history, glossary terms and retry context. Measured on the shared
+    # host: qwen3-coder:30b at 32,768 tokens occupies 22 GB and generates
+    # correct SQL — its OWN default is 256k, which no host here can hold.
+    # 0 = the model's default (uncapped).
+    ollama_sql_num_ctx: int = 32768
+
+    # Hybrid table retrieval (migration 026): fuse the whole-document vector
+    # with a title+description vector and a lexical channel. False falls back
+    # to the single whole-document vector, which ranked the employee master
+    # 24th of 29 for a question naming it. Present so the change can be turned
+    # off without a redeploy, not because it is expected to be.
+    retrieval_hybrid_enabled: bool = True
+
+    # Lexical channel: OR the question's terms instead of ANDing them.
+    #
+    # plainto_tsquery ANDs every term, so the channel required a table document
+    # to contain ALL of them. Measured on the 20 ORBHRM golden questions it
+    # returned nothing for 11 — inert on any question longer than a few words.
+    # OR-ing the same to_tsvector-derived lexemes took recall@12 from 32/34 to
+    # 34/34. websearch_to_tsquery was measured and is not a fix (it ANDs too).
+    #
+    # False restores the AND form exactly. Present because this changes ranking
+    # for every question, not because a revert is expected — see
+    # context_builder._TSQUERY_OR and _LEXICAL_DEPTH.
+    retrieval_lexical_or_enabled: bool = True
+
+    # EXPERIMENT (STAIR-inspired): let an LLM re-rank the retrieved table
+    # candidates before the top-k cut.
+    #
+    # Every retrieval miss measured on both golden sets is a BRIDGE table —
+    # PYEMPMAS needed only to turn a code into a name (H14) or to hop
+    # PYLEVAPR -> PYCODMAS (H17); `applicant` needed only to connect account to
+    # risk_grading (P07). Those questions contain no vocabulary pointing at the
+    # bridge, so NO embedding can rank it: similarity is the wrong instrument
+    # for "B is the only way to join A and C". A model shown the candidates and
+    # their foreign keys can reason it out.
+    #
+    # ON, and it earned it. Gated --repeat 3 on both golden sets:
+    #
+    #   EKYC     34.48% -> 55.17%   6 cases fixed, 0 broken
+    #   ORBHRM   55.00% -> 60.00%   3 fixed, 2 broken (net +1: a WASH, not a win)
+    #
+    # The EKYC result is what justifies this: +20.7 points is far outside the
+    # 6.9-point run-to-run spread eval/VARIANCE.md documents, and the cases it
+    # fixed (P01, P07, P14) are exactly the ones the retrieval probe showed it
+    # recovering `applicant` on — mechanism and outcome agree.
+    #
+    # ORBHRM is honestly a wash and is NOT evidence for this flag: retrieval
+    # there was already at 100% after re-ranking, so there was nothing left to
+    # fix and all the re-ranker could do was perturb which twelve tables
+    # surround the required ones. It broke two working cases doing so. Expect
+    # this to help where BRIDGE tables are the binding constraint and to be
+    # neutral-to-slightly-negative where they are not.
+    #
+    # Two costs accepted knowingly: an LLM call on the critical path of every
+    # question, and a dependency on the STRONG model — measured, the small local
+    # model (llama3.1:8b) evicts a correct table where gpt-oss-120b evicts none.
+    # Turn this off if cloud availability must not affect retrieval quality.
+    #
+    # See app/modules/nl_query/table_reranker.py, including why this is NOT
+    # "STAIR without the training" — that configuration scores BELOW plain dense
+    # retrieval in the paper's own Table 4.
+    retrieval_llm_rerank_enabled: bool = True
+
+    # PHASE 3 — prune COLUMNS out of the DDL, not just tables.
+    #
+    # A real 12-table ORBHRM context is 1,979 columns / ~14,300 tokens and a
+    # typical answer reads three to six of them. Shadow-measured in
+    # eval/phase3_shadow.py: 1,979 -> 731 columns (37%) while dropping a needed
+    # column in 0 of 19 golden cases.
+    #
+    # OFF by default, and the asymmetry is why: a missing TABLE errors, a
+    # missing COLUMN makes the model use a different one that IS present and
+    # return a confident wrong number with nothing raising. Shadow mode shows
+    # it can be made SAFE; it cannot show it HELPS, and every
+    # context-composition change measured so far moved ORBHRM cases in both
+    # directions inside variance. Enable only on a gate result that clears it.
+    ddl_column_pruning_enabled: bool = False
+
+    # Code-domain grounding: tell the SQL model what a code column's VALUES are.
+    #
+    # The model sees the schema and never the data, so "how many sick leave
+    # applications" cannot become PYLEVTYP = 'LV003' by any amount of reasoning.
+    # Selection is STRUCTURAL — derived from the discriminator literal already
+    # stored in table_relationships.join_condition — because a vector search over
+    # the embedded domains was measured and does not work: a wrong hit (0.3236)
+    # outscored a correct one (0.2386), so no floor separates them.
+    #
+    # Off by default. Coverage on ORBHRM today is six relationship rows pointing
+    # at a registered lookup source, so most questions ground nothing; see
+    # app/modules/nl_query/code_grounding.py for what has to be declared first.
+    code_domain_grounding_enabled: bool = False
+
+    # EVAL DETERMINISM: pin OpenRouter to one upstream provider.
+    #
+    # MEASURED: ten IDENTICAL calls to openai/gpt-oss-120b at temperature 0
+    # were served by FIVE distinct upstreams (CoreWeave x3, Novita x2,
+    # DekaLLM, AkashML, DeepInfra) and produced FOUR distinct completions.
+    # The divergence is reproducible per provider, not random: CoreWeave,
+    # DekaLLM, AkashML and DeepInfra all returned the identical consensus
+    # answer while Novita differed on 2 of 2 - a different inference stack,
+    # not GPU batch noise. The variation showed up as a changed column alias
+    # and as EXTRACT(YEAR ...) in place of a date range, which are exactly
+    # the shapes that flip FAIL_COLUMNS and FAIL_ROWS in the eval harness.
+    #
+    # Neither model_provider (always 'openai') nor system_fingerprint (always
+    # None) identifies the upstream, so this cannot be detected after the fact
+    # without a follow-up GET /api/v1/generation call.
+    #
+    # NOT FOR PRODUCTION. Pinning sets allow_fallbacks=false, which turns a
+    # provider outage into a hard failure on every question. Leave unset
+    # outside the eval harness.
+    #
+    # This is NOT the provider.require_parameters field that
+    # _build_openrouter_chat warns about: that one is a CAPABILITY FILTER
+    # which matched no provider and 404'd every request. `order` names a
+    # provider directly.
+    openrouter_pinned_provider: str | None = None
+
+    # The LLM semantic critic (agent/nodes/semantic_critic.py).
+    #
+    # MEASURED: it fires on 18 of 20 ORBHRM golden questions and a large share
+    # of its complaints are wrong - 'the question asks to show the employee
+    # name, but the SQL only selects PYEMPNAM' (PYEMPNAM IS the employee name);
+    # 'asks for holidays in March 2023, but the SQL does not filter by month or
+    # day' on a case that PASSED. Every 'fail' spends a regeneration, so a
+    # spurious complaint rewrites SQL that was already correct.
+    #
+    # is_hard_query() admits any GROUP BY / HAVING / window / aggregate /
+    # subquery / 2+ joins, which in an analytical workload is essentially every
+    # question - so the gate its own docstring calls provisional gates nothing.
+    #
+    # False skips the LLM critic ONLY. The deterministic Cartesian-join check
+    # still runs: it is free, it never produced a spurious complaint, and a
+    # cross product yields plausible-looking numbers from unrelated tables.
+    # Default True preserves today's behaviour until the A/B says otherwise.
+    semantic_critic_enabled: bool = True
+
     # HTTP timeout for Ollama calls (seconds).
     # Local 7B models on consumer GPUs take ~10-30s.
     # 13B models may need 60-120s on CPU.
@@ -226,6 +379,83 @@ class Settings(BaseSettings):
     # red. If a bad classification blocks production again, flip this, fix the
     # tag, flip it back — do not edit code.
     column_governance_enabled: bool = True
+
+    # ── M3 multi-turn intent classification (nl_query/intent/) ───────────────
+    #
+    # INTENT_CLASSIFIER_MODE decides who controls routing:
+    #   legacy — the original single-label classifier, unchanged. This is the
+    #            rollback switch: it restores the old routing with no deploy
+    #            and no data migration.
+    #   shadow — legacy still routes; the structured classifier runs in the
+    #            background and only LOGS its decision beside the legacy one
+    #            (agreement, escalation, latency — never the question text).
+    #            Default, because the new classifier has no reviewed evaluation
+    #            set yet and must not control routing before its shadow
+    #            agreement has been reviewed.
+    #   active — the structured contract routes the turn: clarification instead
+    #            of guessing, relation-aware history, deterministic greetings,
+    #            and answering follow-up questions from the previous result.
+    intent_classifier_mode: Literal["legacy", "shadow", "active"] = "active"
+
+    # Lightweight LOCAL model that classifies every non-deterministic turn.
+    # Always served by Ollama (get_chat prefer_local=True), even when the
+    # tenant's narrative model is on OpenRouter: the classifier reads
+    # conversation history, which should not leave the premises just to pick a
+    # route.
+    #
+    # granite4.1:3b chosen on a small SYNTHETIC benchmark (10 multi-turn cases)
+    # against this deployment's Ollama host: 7/10 correct routes vs 6/10 for
+    # llama3.2:3b, ~3.0s vs ~3.8s warm p50, 10/10 schema-valid for both, and it
+    # was the only one that did not obey an injected instruction in history.
+    # qwen3.5:4b could not load (host had 7.6 GiB free, model needs 10.1 GiB).
+    # Ten cases is not an evaluation — re-benchmark with eval/intent_runner.py
+    # once reviewed cases exist, and change this value, not code.
+    intent_model: str = "granite4.1:3b"
+    # Keeps the small model loaded between turns. The same Ollama host serves
+    # 27B-120B models, so without this the 3B model is evicted and every
+    # classification pays a cold load — defeating the point of a small model.
+    intent_keep_alive: str = "30m"
+    # Context window allocated for the intent model. LOAD-BEARING on this host:
+    # Ollama sizes the KV cache for the model's DEFAULT context, and for
+    # granite4.1:3b that request was 10.8 GiB — refused whenever the shared
+    # host had less free ("model requires more system memory (10.8 GiB) than is
+    # available (10.3 GiB)"). The classifier prompt is ~2k tokens (system
+    # prompt + a clipped 3-turn window) plus <=350 output tokens, so 4096 fits
+    # with room and makes the model small enough to load and stay loaded.
+    intent_num_ctx: int = 4096
+    # Wall-clock budget for one lightweight call. A timeout escalates the turn
+    # to the verifier; it never fails the turn on its own.
+    intent_timeout_seconds: float = 12.0
+    # Output ceiling. The contract is ~60-120 tokens plus three short evidence
+    # strings.
+    intent_max_tokens: int = 350
+
+    # The larger VERIFIER is the tenant's narrative model (whichever provider
+    # the tenant chose). It runs only when the lightweight output is invalid,
+    # contradicts application state, or falls into a risk category.
+    intent_verifier_timeout_seconds: float = 30.0
+    intent_verifier_max_tokens: int = 400
+    # Relations the verifier always double-checks during the cautious rollout
+    # (comma-separated; empty disables relation-based escalation).
+    intent_escalate_relations: str = "correction,topic_switch"
+
+    # How much conversation the CLASSIFIER sees: the last N turns, with each
+    # user message and assistant summary clipped. Deliberately small: reference
+    # resolution ("what about last year?", "export that") almost always targets
+    # the previous one or two turns, and a 3B model degrades as older, unrelated
+    # context fills the prompt. Replay cases at different N with
+    # eval/intent_runner.py before changing it.
+    intent_history_turns: int = 3
+    intent_history_user_chars: int = 300
+    intent_history_summary_chars: int = 200
+
+    # Answering a follow-up FROM the previous result without re-querying
+    # ("which district had the highest count?"). Bigger results go back to SQL
+    # generation instead: a model reading hundreds of rows is slower, costlier
+    # and less reliable than a GROUP BY / ORDER BY, and every row sent here goes
+    # to the tenant's narrative provider.
+    result_answer_max_rows: int = 100
+    result_answer_max_chars: int = 12000
 
     # ── MCP server (mcp/server.py) — exposes the NL-to-SQL pipeline as an ────
     # ── "ask_database" tool for external MCP clients (Claude Desktop, Claude ─

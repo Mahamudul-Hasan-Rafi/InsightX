@@ -1,8 +1,19 @@
 """M10: auth_sessions table (server-side BFF login sessions)
 
-Revision ID: 0014_auth_sessions
-Revises: 0013_repair_age_join_graph
+Revision ID: 0020_auth_sessions
+Revises: 0019_orbhrm_value_grounding
 Create Date: 2026-09-27
+
+Originally written as 0014_auth_sessions, down_revision=0013 — a second,
+unrelated 0014 (0014_chat_message_route_relation, which grew into the
+0015..0019 chain) was merged into main off the same 0013 parent, producing
+two Alembic heads. Rebased here onto the tip of that chain rather than
+`alembic merge heads`, since nothing in a live database had recorded
+0014_auth_sessions as applied yet (it was applied by hand, bypassing
+Alembic's version marker — see CLAUDE.md), so no lineage was actually being
+rewritten, and this keeps the strictly-numbered, linear revision history
+every other migration here follows instead of introducing a two-parent
+merge node for a migration that shares no tables with the ORBHRM chain.
 
 THE BUG THIS FIXES
 ──────────────────
@@ -30,8 +41,8 @@ from typing import Sequence, Union
 
 from alembic import op
 
-revision: str = "0014_auth_sessions"
-down_revision: Union[str, None] = "0013_repair_age_join_graph"
+revision: str = "0020_auth_sessions"
+down_revision: Union[str, None] = "0019_orbhrm_value_grounding"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

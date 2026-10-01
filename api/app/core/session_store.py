@@ -70,7 +70,7 @@ _TOKEN_KEYS = ("access_token", "refresh_token", "id_token")
 
 class SessionStoreUnavailable(RuntimeError):
     """The auth_sessions table could not be read or written (DB down, or the
-    0014_auth_sessions migration not applied). Callers map this to 503."""
+    0020_auth_sessions migration not applied). Callers map this to 503."""
 
 
 # ---------------------------------------------------------------------------

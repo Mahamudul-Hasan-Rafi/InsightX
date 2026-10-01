@@ -99,6 +99,13 @@ class ChatMessage(Base):
 
     # ── Assistant-only fields (null for user messages) ────────────────────────
     intent:       Mapped[Optional[str]] = mapped_column(String(50),  nullable=True)
+    # Structured routing decision (nl_query/intent/contract.py). `route` is
+    # where the turn went; `relation` is how it related to earlier turns and is
+    # what marks a topic boundary for later history cuts. NULL for rows written
+    # before migration 0014 and, for `relation`, whenever no classifier decided
+    # one (legacy/shadow mode, deterministic greetings).
+    route:        Mapped[Optional[str]] = mapped_column(String(40),  nullable=True)
+    relation:     Mapped[Optional[str]] = mapped_column(String(20),  nullable=True)
     sql:          Mapped[Optional[str]] = mapped_column(Text,        nullable=True)
     columns:      Mapped[Optional[list]] = mapped_column(ARRAY(Text), nullable=True)
     rows:         Mapped[Optional[str]] = mapped_column(Text,         nullable=True)   # JSON-encoded list[list]

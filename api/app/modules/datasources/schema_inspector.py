@@ -151,6 +151,26 @@ class EngineDriver(ABC):
           fk_column      str|None — target column name (only when is_foreign_key=True)
         """
     @abstractmethod
+    async def key_columns(self, schema_name: str) -> dict[tuple[str, str], tuple[bool, bool]]:
+        """
+        Key roles for EVERY column in a schema, in ONE query:
+            {(TABLE_NAME, COLUMN_NAME): (is_primary_key, is_foreign_key)}
+
+        `columns()` already returns these per table, but populating a whole
+        schema that way costs one round trip per table (118 on ORBHRM). This
+        is the bulk form used to keep column_annotations' key flags current —
+        those flags render the PRIMARY KEY / FOREIGN KEY markers in the DDL the
+        SQL model reads, and were empty for every column of every datasource
+        (0 of 2,975) because nothing but a manual annotation save ever wrote
+        them.
+
+        Keys are UPPER-CASED on both sides. Oracle folds unquoted identifiers
+        to upper case while PostgreSQL folds to lower and EKYC's Oracle schema
+        uses quoted mixed-case names, so the caller matches case-insensitively
+        rather than hoping two sources agree.
+        """
+
+    @abstractmethod
     async def discover_relationships(self, schema_name: str) -> list[dict]:
         """
         Discover all FK relationships defined in the schema.
@@ -464,6 +484,35 @@ class PostgresDriver(EngineDriver):
         finally:
             await self._release()
 
+    async def key_columns(self, schema_name: str) -> dict[tuple[str, str], tuple[bool, bool]]:
+        conn = await self._connect()
+        try:
+            # pg_constraint rather than information_schema: conkey gives the
+            # constrained columns directly, so one row per (table, column)
+            # covers both roles without a join per constraint type.
+            rows = await conn.fetch("""
+                SELECT
+                    cls.relname AS table_name,
+                    att.attname AS column_name,
+                    bool_or(con.contype = 'p') AS is_primary_key,
+                    bool_or(con.contype = 'f') AS is_foreign_key
+                FROM pg_constraint con
+                JOIN pg_class     cls ON cls.oid = con.conrelid
+                JOIN pg_namespace nsp ON nsp.oid = cls.relnamespace
+                JOIN LATERAL unnest(con.conkey) AS k(attnum) ON TRUE
+                JOIN pg_attribute att ON att.attrelid = cls.oid AND att.attnum = k.attnum
+                WHERE nsp.nspname = $1
+                  AND con.contype IN ('p', 'f')
+                GROUP BY cls.relname, att.attname
+            """, schema_name)
+            return {
+                (str(r["table_name"]).upper(), str(r["column_name"]).upper()):
+                    (bool(r["is_primary_key"]), bool(r["is_foreign_key"]))
+                for r in rows
+            }
+        finally:
+            await self._release()
+
     async def discover_relationships(self, schema_name: str) -> list[dict]:
         conn = await self._connect()
         try:
@@ -772,6 +821,39 @@ class OracleDriver(EngineDriver):
         finally:
             await self._release()
 
+    async def key_columns(self, schema_name: str) -> dict[tuple[str, str], tuple[bool, bool]]:
+        conn = await self._connect()
+        try:
+            cursor = conn.cursor()
+            try:
+                # 'P' = primary key, 'R' = referential (foreign key). One row
+                # per (table, column) regardless of how many constraints it
+                # takes part in — a column can be both, e.g. a child table
+                # whose PK is also an FK to its parent.
+                await cursor.execute("""
+                    SELECT
+                        acc.table_name  AS table_name,
+                        acc.column_name AS column_name,
+                        MAX(CASE WHEN ac.constraint_type = 'P' THEN 1 ELSE 0 END) AS is_primary_key,
+                        MAX(CASE WHEN ac.constraint_type = 'R' THEN 1 ELSE 0 END) AS is_foreign_key
+                    FROM all_cons_columns acc
+                    JOIN all_constraints ac
+                      ON ac.constraint_name = acc.constraint_name
+                     AND ac.owner           = acc.owner
+                    WHERE acc.owner = UPPER(:schema_name)
+                      AND ac.constraint_type IN ('P', 'R')
+                    GROUP BY acc.table_name, acc.column_name
+                """, schema_name=schema_name)
+                rows = await cursor.fetchall()
+            finally:
+                cursor.close()
+            return {
+                (str(t).upper(), str(c).upper()): (bool(pk), bool(fk))
+                for t, c, pk, fk in rows
+            }
+        finally:
+            await self._release()
+
     async def discover_relationships(self, schema_name: str) -> list[dict]:
         conn = await self._connect()
         try:
@@ -848,6 +930,9 @@ class MSSQLDriver(EngineDriver):
 
     async def columns(self, schema_name: str, table_name: str) -> list[dict]:
         return await asyncio.to_thread(self._sync_columns, schema_name, table_name)
+
+    async def key_columns(self, schema_name: str) -> dict[tuple[str, str], tuple[bool, bool]]:
+        return await asyncio.to_thread(self._sync_key_columns, schema_name)
 
     async def discover_relationships(self, schema_name: str) -> list[dict]:
         return await asyncio.to_thread(self._sync_discover_relationships, schema_name)
@@ -1156,6 +1241,39 @@ class MSSQLDriver(EngineDriver):
         finally:
             conn.close()
 
+    def _sync_key_columns(self, schema_name: str) -> dict[tuple[str, str], tuple[bool, bool]]:
+        conn = self._connect()
+        try:
+            cursor = conn.cursor()
+            try:
+                # KEY_COLUMN_USAGE lists the CONSTRAINED columns for both
+                # constraint kinds, which is what a key flag describes.
+                # (CONSTRAINT_COLUMN_USAGE would name the REFERENCED column
+                # for a foreign key — the parent side, not this one.)
+                cursor.execute("""
+                    SELECT
+                        kcu.TABLE_NAME,
+                        kcu.COLUMN_NAME,
+                        MAX(CASE WHEN tc.CONSTRAINT_TYPE = 'PRIMARY KEY' THEN 1 ELSE 0 END) AS is_primary_key,
+                        MAX(CASE WHEN tc.CONSTRAINT_TYPE = 'FOREIGN KEY' THEN 1 ELSE 0 END) AS is_foreign_key
+                    FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
+                    JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
+                      ON kcu.CONSTRAINT_NAME   = tc.CONSTRAINT_NAME
+                     AND kcu.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA
+                    WHERE tc.CONSTRAINT_SCHEMA = ?
+                      AND tc.CONSTRAINT_TYPE IN ('PRIMARY KEY', 'FOREIGN KEY')
+                    GROUP BY kcu.TABLE_NAME, kcu.COLUMN_NAME
+                """, schema_name)
+                rows = cursor.fetchall()
+            finally:
+                cursor.close()
+            return {
+                (str(r[0]).upper(), str(r[1]).upper()): (bool(r[2]), bool(r[3]))
+                for r in rows
+            }
+        finally:
+            conn.close()
+
     def _sync_discover_relationships(self, schema_name: str) -> list[dict]:
         conn = self._connect()
         try:
@@ -1278,6 +1396,20 @@ async def inspect_table_columns(
         driver.columns(schema_name, table_name),
         timeout=_SCHEMA_TIMEOUT,
     )
+
+
+async def discover_key_columns(
+    config: dict,
+    schema_name: str,
+) -> dict[tuple[str, str], tuple[bool, bool]]:
+    """
+    {(TABLE, COLUMN): (is_primary_key, is_foreign_key)} for a whole schema in
+    one query — see EngineDriver.key_columns(). Used to keep the key flags on
+    column_annotations current, which is what renders PRIMARY KEY / FOREIGN KEY
+    in the DDL the SQL model reads.
+    """
+    driver = _get_driver(config)
+    return await asyncio.wait_for(driver.key_columns(schema_name), timeout=_SCHEMA_TIMEOUT)
 
 
 async def discover_schema_relationships(

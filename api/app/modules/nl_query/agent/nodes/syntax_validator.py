@@ -51,10 +51,35 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clearance import Clearance
 from app.modules.nl_query import context_builder
-from app.modules.nl_query.agent.state import MAX_SYNTAX_RETRIES, NLQueryState
+from app.modules.nl_query.agent.state import (
+    MAX_SPARSE_RETRIES,
+    MAX_SYNTAX_RETRIES,
+    NLQueryState,
+)
+from app.modules.nl_query.column_quality import (
+    find_sparse_filters,
+    load_sparse_columns,
+    retry_message as sparse_retry_message,
+)
 from app.modules.nl_query.sql_validator import find_hallucinated_columns, find_unauthorized_tables, validate_sql
 
 logger = logging.getLogger(__name__)
+
+
+async def _sparse_filters(
+    state: NLQueryState, sql: str, engine: str, db,
+) -> list[tuple[str, str]]:
+    """Flagged columns this query filters or groups on. Never raises."""
+    if db is None:
+        return []
+    flagged = await load_sparse_columns(
+        datasource_id=state.get("datasource_id", ""),
+        schema_name=state.get("schema_name", ""),
+        tenant_id=state.get("tenant_id", ""),
+        table_names=state.get("selected_tables") or [],
+        db=db,
+    )
+    return find_sparse_filters(sql, flagged, engine=engine)
 
 
 async def syntax_validator_node(
@@ -86,6 +111,10 @@ async def syntax_validator_node(
             # a matched pair: this function decides what the model was ALLOWED
             # to see, and find_hallucinated_columns flags anything outside it.
             clearance=Clearance.from_state(state),
+            # MUST match the decision sql_generator made, from the same
+            # retry_count. If one prunes and the other does not, a column the
+            # model was legitimately shown gets reported as a hallucination.
+            question=state["question"] if not state.get("retry_count") else None,
         )
         bad_columns = find_hallucinated_columns(result.sql, known_columns, engine=engine)
 
@@ -95,6 +124,38 @@ async def syntax_validator_node(
             unauthorized = find_unauthorized_tables(result.sql, allowed, engine=engine)
 
             if not unauthorized:
+                # Last check before execution: is this query FILTERING on a
+                # column that is almost always NULL? See column_quality — the
+                # measured case answered "0 employees" for a question whose
+                # true answer was 18, because it filtered a joining date that
+                # is populated on 8.6% of attendance rows. The DDL says so in
+                # the column's own description and the model did it anyway,
+                # three runs out of three, so this cannot be left to the
+                # prompt.
+                sparse_issues = await _sparse_filters(state, result.sql, engine, db)
+                sparse_retries = state.get("sparse_retry_count", 0)
+                if sparse_issues and sparse_retries < MAX_SPARSE_RETRIES:
+                    logger.warning(
+                        "Query filters on sparsely-populated column(s) %s — "
+                        "regenerating once.", [c for c, _ in sparse_issues],
+                    )
+                    return {
+                        "syntax_passed":      False,
+                        "syntax_error":       sparse_retry_message(sparse_issues),
+                        # Shares the syntax retry budget (the generator only
+                        # injects syntax_error when retry_count > 0) but has
+                        # its own counter, so this can fire at most once and
+                        # a genuinely unavoidable column still gets through.
+                        "retry_count":        retries + 1,
+                        "sparse_retry_count": sparse_retries + 1,
+                    }
+                if sparse_issues:
+                    logger.warning(
+                        "Query still filters on sparsely-populated column(s) %s "
+                        "after a regeneration — letting it run.",
+                        [c for c, _ in sparse_issues],
+                    )
+
                 logger.info("Syntax validation passed.")
                 return {
                     "syntax_passed":  True,

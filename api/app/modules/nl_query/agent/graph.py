@@ -9,17 +9,20 @@ Graph topology
   START
     │
     ▼
-  intent_classifier
-    │
+  export_detector  (deterministic turn detector — see route_after_turn_detection)
+    │ viz_only → END      export_only → export_tool      conversation → chat_node
+    │ classify
     ▼
-  export_detector ──────────────────────────────────────┐
-    │ route_after_export_detection()                     │
-    │ export_only    sql_pipeline      conversation      │
-    ▼                    ▼                  ▼            │
-  export_tool        context_loader      chat_node       │
-    │                    │                  │            │
-    ▼                    ▼                  ▼            │
-   END               table_selector    route_export()────┤
+  intent_classifier ────────────────────────────────────┐
+    │ route_intent()                                     │
+    │ previous_result   sql_pipeline      conversation   │
+    ▼                       ▼                  ▼         │
+  previous_result      context_loader      chat_node     │
+    │ export→export_tool    │                  │         │
+    │ sql_pipeline→context_loader              │         │
+    │ done→END              │                  │         │
+    ▼                       ▼                  ▼         │
+                         table_selector    route_export()┤
                           │ route_table_selection()       │
                           │ has_tables    no_tables        │
                           ▼                  │             │
@@ -68,10 +71,12 @@ import time
 from langgraph.graph import END, START, StateGraph
 
 from app.modules.nl_query.agent.edges import (
-    route_after_export_detection,
+    route_after_turn_detection,
     route_execution,
     route_export,
     route_critic,
+    route_intent,
+    route_previous_result,
     route_safety,
     route_syntax,
     route_table_selection,
@@ -81,6 +86,7 @@ from app.modules.nl_query.agent.nodes.context_loader import context_loader_node
 from app.modules.nl_query.agent.nodes.export_detector import export_detector_node
 from app.modules.nl_query.agent.nodes.export_tool_node import export_tool_node
 from app.modules.nl_query.agent.nodes.intent_classifier import intent_classifier_node
+from app.modules.nl_query.agent.nodes.previous_result_node import previous_result_node
 from app.modules.nl_query.agent.nodes.result_analyzer import result_analyzer_node
 from app.modules.nl_query.agent.nodes.safety_validator import safety_validator_node
 from app.modules.nl_query.agent.nodes.semantic_critic import semantic_critic_node
@@ -231,23 +237,45 @@ def _build_graph():
     builder.add_node("result_analyzer",   _traced("result_analyzer",   result_analyzer_node))
     builder.add_node("chat_node",         _traced("chat_node",         chat_node))
     builder.add_node("export_tool",       _traced("export_tool",       export_tool_node))
+    builder.add_node("previous_result",   _traced("previous_result",   previous_result_node))
 
-    # ── Entry point ───────────────────────────────────────────────────────────
-    builder.add_edge(START, "intent_classifier")
-    builder.add_edge("intent_classifier", "export_detector")
+    # ── Entry point: deterministic turn detection BEFORE classification ───────
+    # Pure chart re-renders and pure exports of the previous result used to pay
+    # for a full intent-classifier LLM call whose answer was then discarded.
+    builder.add_edge(START, "export_detector")
 
-    # ── Export-aware intent routing ───────────────────────────────────────────
     builder.add_conditional_edges(
         "export_detector",
-        route_after_export_detection,
+        route_after_turn_detection,
         {
             # Straight to END: export_detector_node has already re-rendered the
             # previous turn's rows with the requested chart type, so there is
             # no SQL to generate, nothing to execute, and no narrative to write.
             "viz_only":     END,
             "export_only":  "export_tool",
-            "sql_pipeline": "context_loader",
             "conversation": "chat_node",
+            "classify":     "intent_classifier",
+        },
+    )
+
+    # ── Intent routing ────────────────────────────────────────────────────────
+    builder.add_conditional_edges(
+        "intent_classifier",
+        route_intent,
+        {
+            "sql_pipeline":    "context_loader",
+            "previous_result": "previous_result",
+            "conversation":    "chat_node",
+        },
+    )
+
+    builder.add_conditional_edges(
+        "previous_result",
+        route_previous_result,
+        {
+            "export":       "export_tool",
+            "sql_pipeline": "context_loader",
+            "done":         END,
         },
     )
 

@@ -40,11 +40,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.llm_factory import get_chat, resolve_model_name
 from app.core.clearance import Clearance
 from app.modules.nl_query import context_builder
+from app.modules.nl_query import code_grounding
 from app.modules.nl_query.agent.state import (
     MAX_EXECUTION_RETRIES,
     MAX_SYNTAX_RETRIES,
     NLQueryState,
 )
+from app.modules.nl_query.intent.context_policy import sql_history_for
+from app.modules.nl_query.intent.history import clarification_asked
 from app.modules.nl_query.knowledge_base.few_shot import fetch_few_shot_examples
 from app.modules.nl_query.knowledge_base.known_mistakes import fetch_known_mistakes
 
@@ -68,6 +71,7 @@ async def sql_generator_node(
     prev_error       = state.get("syntax_error", "")
     exec_retry_count = state.get("exec_retry_count", 0)
     prev_exec_error  = state.get("execution_error", "")
+    empty_result_hint = state.get("empty_result_hint", "")
 
     if not selected_tables:
         return {
@@ -88,6 +92,12 @@ async def sql_generator_node(
         selected_tables=selected_tables,
         db=db,
     )
+    # Phase 3 ESCALATION: prune only the FIRST attempt. Any retry sees the
+    # full DDL, so a column pruning removed can never cause the same
+    # failure twice. syntax_validator makes the IDENTICAL decision from the
+    # same retry_count, which is what keeps the two sets in parity.
+    _prune_question = state["question"] if not state.get("retry_count") else None
+
     schema_ctx, join_paths = await context_builder.build_schema_context(
         datasource_id=datasource_id,
         schema_name=schema_name,
@@ -99,10 +109,32 @@ async def sql_generator_node(
         # same turn. If the two disagree, a cleared caller's legitimate
         # reference to a restricted column is reported as a hallucination.
         clearance=Clearance.from_state(state),
+        question=_prune_question,
     )
+    # Relation-aware history (intent/context_policy.py): a new topic or topic
+    # switch gets NO prior SQL, a refinement gets only the current topic's
+    # turns, and a correction flags the answer being corrected. With no
+    # relation (legacy/shadow mode) the history is passed through unchanged.
+    messages = state.get("messages") or []
     conversation_history = context_builder.format_conversation_history(
-        state.get("messages") or []
+        sql_history_for(messages, state.get("relation", ""))
     )
+
+    # The previous turn asked the user something and THIS message answers it.
+    # The history block alone leaves that to inference — three lines where the
+    # last one is a bare fragment ("May 2023") — so the relationship is stated
+    # outright. Without it, the model either asks again (the pair loops) or
+    # tries to build a query out of the fragment alone.
+    asked = clarification_asked(messages)
+    if asked and question:
+        conversation_history = (
+            f"{conversation_history}\n" if conversation_history else ""
+        ) + (
+            f"[The assistant asked the user: {asked}]\n"
+            f"[The user answered: {question}]\n"
+            f"Answer the user's EARLIER question, using this answer to fill in "
+            f"what was missing. The answer on its own is not the question."
+        )
 
     # Resolve the effective SQL model name for THIS tenant right now — used
     # for model-specific prompt formatting (sqlcoder/qwen/llama3.x heuristics
@@ -119,6 +151,30 @@ async def sql_generator_node(
         engine=engine,
         conversation_history=conversation_history,
     )
+    # M3 code-domain grounding - what the code columns' VALUES are.
+    #
+    # Prepended BEFORE few_shot/known_mistakes/glossary so it ends up
+    # CLOSEST to the DDL and the question. Deliberate: this block is about
+    # the very columns rendered below it, while the three blocks above it
+    # are general guidance.
+    #
+    # Unlike DDL column pruning this ADDS information rather than removing
+    # it, so it applies on retries too - there is no "a retry sees the full
+    # context" escalation to honour, because nothing was withheld.
+    #
+    # Returns "" when the feature is off or nothing grounded, which is the
+    # common case today, leaving the prompt byte-identical to before.
+    grounding = await code_grounding.grounding_for_question(
+        datasource_id=datasource_id,
+        schema_name=schema_name,
+        tenant_id=tenant_id,
+        question=question,
+        selected_tables=selected_tables,
+        db=db,
+    )
+    if grounding:
+        prompt = grounding + "\n\n" + prompt
+
     if few_shot:
         prompt = few_shot + "\n\n" + prompt
     if known_mistakes:
@@ -145,6 +201,20 @@ async def sql_generator_node(
             "SQL retry %d/%d for: %.80s | error: %s",
             retry_count, MAX_SYNTAX_RETRIES, question, prev_error[:120],
         )
+    # A join that matched nothing (sql_executor.empty_join_hint). Distinct
+    # from the two blocks above: nothing FAILED here — the SQL was valid and
+    # the database accepted it — so the model is told what is suspicious, not
+    # what is broken.
+    if empty_result_hint:
+        prompt = (
+            prompt.rstrip()
+            + "\n\n-- PREVIOUS ATTEMPT RETURNED NO ROWS:\n"
+            + f"-- {empty_result_hint}\n"
+            + "-- Generate a corrected query. If you conclude the join was "
+              "right and the data really is empty, return the same query "
+              "unchanged.\n"
+        )
+        logger.info("Regenerating after an empty joined result for: %.80s", question)
     if exec_retry_count > 0 and prev_exec_error:
         prompt = (
             prompt.rstrip()

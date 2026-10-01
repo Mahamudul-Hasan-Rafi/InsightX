@@ -35,7 +35,9 @@ from decimal import Decimal
 from typing import Any
 import uuid as _uuid_module
 import asyncpg
+import oracledb
 import sqlglot
+from sqlglot import exp
 
 from app.core.config import settings
 from app.core.datasource_pool import pool_manager
@@ -288,6 +290,11 @@ async def _execute_oracle(config: dict, sql: str, max_rows: int) -> dict:
             connection.call_timeout = settings.nl_query_statement_timeout_seconds * 1000
 
             cursor = connection.cursor()
+            # CLOB/NCLOB come back inline as plain strings instead of LOB
+            # locators — see _oracle_output_type_handler below. Set on the
+            # cursor (not the pooled connection) so it can never leak into
+            # any other code path that borrows this connection.
+            cursor.outputtypehandler = _oracle_output_type_handler
             try:
                 # ── Set current schema ─────────────────────────────────────────
                 if schema_name:
@@ -394,7 +401,15 @@ async def _execute_oracle(config: dict, sql: str, max_rows: int) -> dict:
                 # Lower-case the names since Oracle returns them in UPPERCASE.
                 columns = [col[0].lower() for col in (cursor.description or [])]
                 rows_raw = await cursor.fetchmany(max_rows)
-                rows     = [_serialise_row(list(row)) for row in rows_raw]
+                # LOB locators are only readable while THIS connection is
+                # still borrowed — once the `async with` above exits the
+                # connection returns to the pool and every locator is dead.
+                # So they are resolved here, inside the block, before the
+                # engine-agnostic _serialise_row pass.
+                rows = [
+                    _serialise_row(await _materialise_oracle_lobs(list(row)))
+                    for row in rows_raw
+                ]
 
                 exec_ms = int(time.time() * 1000) - start_ms
                 logger.info("Oracle query done in %dms — %d rows.", exec_ms, len(rows))
@@ -421,6 +436,62 @@ async def _execute_oracle(config: dict, sql: str, max_rows: int) -> dict:
 # ─────────────────────────────────────────────────────────────────────────────
 # Oracle SQL helpers
 # ─────────────────────────────────────────────────────────────────────────────
+
+# Oracle PSEUDO-COLUMNS that sqlglot's Oracle reader parses as ordinary
+# columns, so `identify=True` quotes them and Oracle then rejects the query.
+#
+# Deliberately only these two. Both are RESERVED words in Oracle, so no table
+# can have a real column of either name and the rewrite is unambiguous.
+#
+# LEVEL, CONNECT_BY_ISLEAF and CONNECT_BY_ISCYCLE are pseudo-columns too and
+# are NOT here on purpose: LEVEL is not reserved, so `SELECT LEVEL FROM grade`
+# is a legitimate reference to a real column called LEVEL, and unquoting it
+# would break that query to fix a hierarchical-query case this product has
+# never issued. Add them only alongside a CONNECT BY check.
+_ORACLE_PSEUDO_COLUMNS = frozenset({"ROWNUM", "ROWID"})
+
+
+def _unquote_oracle_pseudo_columns(tree) -> None:
+    """
+    Stop `identify=True` from quoting Oracle pseudo-columns. Mutates in place.
+
+    THE BUG. _transpile_to_oracle renders with identify=True, which wraps every
+    exp.Identifier in double quotes. sqlglot's Oracle reader parses ROWNUM as
+    an ordinary column, so `WHERE ROWNUM <= 5` came out as `WHERE "ROWNUM" <= 5`
+    — and a QUOTED "ROWNUM" is a case-sensitive lookup for a column literally
+    named that, which no table has:
+
+        ORA-00904: "ROWNUM": invalid identifier
+
+    This is the SAME defect this function's docstring already records for
+    SYSDATE, which was fixed by switching the reader to the Oracle dialect.
+    That fix worked because sqlglot models SYSDATE as its own AST node; it does
+    not model ROWNUM that way, so the reader change never covered it.
+
+    WHY IT MATTERS. `WHERE ROWNUM <= N` is the idiomatic Oracle row limiter and
+    the one an Oracle-targeted model reaches for on any "top N" question —
+    especially on 11g, where the FETCH FIRST alternative is unavailable (see
+    the ORA-00909 note in _execute_oracle). Every such query died before
+    reaching the database, with an error that reads like a hallucinated column
+    rather than a rewriting bug in our own transpiler.
+
+    Swapping the Column node for an exp.Var is what makes this work: a Var is
+    rendered verbatim and identify=True does not apply to it, so no generator
+    flag has to be relaxed and every genuine identifier stays quoted.
+
+    A pseudo-column the model QUOTED itself, or qualified with a table
+    (`t."ROWID"`), is left exactly as written — that spelling can only mean a
+    real column, and guessing otherwise would silently rewrite a valid query.
+    """
+    for col in list(tree.find_all(exp.Column)):
+        if (
+            col.name.upper() in _ORACLE_PSEUDO_COLUMNS
+            and not col.table                       # unqualified only
+            and isinstance(col.this, exp.Identifier)
+            and not col.this.quoted                 # the model didn't quote it
+        ):
+            col.replace(exp.var(col.name.upper()))
+
 
 def _transpile_to_oracle(sql: str) -> str:
     """
@@ -468,15 +539,16 @@ def _transpile_to_oracle(sql: str) -> str:
         #       SELECT COUNT(*) FROM "account"
         #   — the star and the aggregate function are unaffected.
 
-        results = sqlglot.transpile(
-            sql,
-            read="oracle",
-            write="oracle",
-            pretty=False,
-            identify=True,   # force double-quoting of all identifiers
-        )
-        if results:
-            transpiled = results[0].strip()
+        # Parse rather than transpile() in one shot, because the pseudo-column
+        # pass below has to run on the AST BETWEEN read and write.
+        tree = sqlglot.parse_one(sql, read="oracle")
+        if tree is not None:
+            _unquote_oracle_pseudo_columns(tree)
+            transpiled = tree.sql(
+                dialect="oracle",
+                pretty=False,
+                identify=True,   # force double-quoting of all identifiers
+            ).strip()
             logger.debug("Transpile postgres→oracle: %s → %s", sql[:80], transpiled[:80])
             return transpiled
     except Exception as e:
@@ -697,28 +769,158 @@ async def _execute_mssql(config: dict, sql: str, max_rows: int) -> dict:
     logger.info("MSSQL query done in %dms — %d rows.", exec_ms, result["row_count"])
     return {**result, "exec_ms": exec_ms}
 
+# ─────────────────────────────────────────────────────────────────────────────
 # Row serialisation  (shared by all engines)
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Every value a query returns flows on to masking, the visualization builder,
+# the narrative prompt, the Socket.IO payload, chat_messages (rows as TEXT,
+# visualization as JSONB), PDF/Excel exports and the previous-result cache.
+# All of those need plain JSON values. A value that is not JSON-serialisable
+# does not fail here — it fails much later, at the chat_messages flush, which
+# rolls back the whole turn (the user's own question included). That is how
+# an Oracle BLOB (`oracledb.AsyncLOB`) surfaced as "Object of type AsyncLOB is
+# not JSON serializable" after the answer had already been generated.
+#
+# So this is the one boundary where every driver type is made safe, and its
+# last rule is a whitelist: anything that is not a JSON primitive becomes its
+# string form. An unexpected type then degrades to text, never to a crash.
+
+# Shown in place of binary content (photos, signatures, PDFs, uploaded files).
+# A chat answer, chart or PDF report cannot display raw bytes meaningfully,
+# and shipping megabytes of image data through the pipeline would bloat every
+# payload and the narrative prompt for nothing.
+BINARY_PLACEHOLDER = "[binary data]"
+
+# Long free text (CLOB remarks, JSON documents, logs) is cut to this many
+# characters. One cell of a chat result or a PDF table never needs more, and
+# an unbounded value would flow into the narrative prompt and every payload.
+MAX_TEXT_CHARS = 4000
+_TRUNCATION_MARK = "…"
+
+# Oracle LOB types that hold TEXT (fetched inline as strings, see below).
+_ORACLE_TEXT_LOBS = {
+    oracledb.DB_TYPE_CLOB: oracledb.DB_TYPE_LONG,
+    oracledb.DB_TYPE_NCLOB: oracledb.DB_TYPE_LONG_NVARCHAR,
+}
+
+
+def _oracle_output_type_handler(cursor, metadata):
+    """
+    python-oracledb output type handler for NL-to-SQL result cursors.
+
+    By default the driver returns CLOB/NCLOB/BLOB/BFILE columns as LOB
+    LOCATORS (`oracledb.AsyncLOB`) — a handle to data still on the server that
+    needs one more async round trip per value to read, and only while the
+    connection is still borrowed.
+
+    - CLOB / NCLOB (text): fetched INLINE as a plain string (LONG /
+      LONG NVARCHAR), in the same round trip as the rest of the row. Remarks
+      and descriptions then behave like any VARCHAR2 column. The trade-off is
+      that the full value is transferred; _serialise_row caps what flows on,
+      and the row count is already capped by max_rows.
+    - BLOB / BFILE (binary): left as locators on purpose and NEVER read —
+      _materialise_oracle_lobs replaces them with BINARY_PLACEHOLDER, so a
+      2,000-row query over an employee table never downloads 2,000 photos.
+
+    Returning None keeps the driver's default for every other type.
+    """
+    fetch_as = _ORACLE_TEXT_LOBS.get(metadata.type_code)
+    if fetch_as is not None:
+        return cursor.var(fetch_as, arraysize=cursor.arraysize)
+    return None
+
+
+async def _materialise_oracle_lobs(values: list) -> list:
+    """
+    Resolve any LOB locator left in an Oracle row. Must run while the
+    connection that produced the row is still borrowed.
+
+    Binary LOBs become BINARY_PLACEHOLDER without reading a single byte. A
+    text LOB only reaches here if the type handler above did not apply (it
+    always should); it is read up to the text cap, never in full.
+    """
+    out: list = []
+    for v in values:
+        if isinstance(v, (oracledb.AsyncLOB, oracledb.LOB)):
+            out.append(await _read_text_lob(v) if v.type in _ORACLE_TEXT_LOBS else BINARY_PLACEHOLDER)
+        else:
+            out.append(v)
+    return out
+
+
+async def _read_text_lob(lob) -> str:
+    try:
+        # One extra character, so _cap_text can tell "exactly at the cap"
+        # from "longer than the cap" and add the truncation mark.
+        text = lob.read(1, MAX_TEXT_CHARS + 1)
+        if asyncio.iscoroutine(text):
+            text = await text
+        return text if isinstance(text, str) else str(text)
+    except Exception as exc:
+        logger.warning("Could not read an Oracle text LOB (%s) — shown as unavailable.", type(exc).__name__)
+        return "[text unavailable]"
+
+
+def _cap_text(text: str) -> str:
+    if len(text) <= MAX_TEXT_CHARS:
+        return text
+    return text[:MAX_TEXT_CHARS] + _TRUNCATION_MARK
+
+
+def _bytes_to_text(raw: bytes) -> str:
+    """
+    Raw bytes (Oracle RAW / LONG RAW, PostgreSQL bytea, MSSQL varbinary) are
+    shown as text ONLY when they are genuinely text: valid UTF-8 and made of
+    printable characters. The previous rule — "decodes as UTF-8" — let a small
+    binary that happened to be valid UTF-8 through as gibberish.
+    """
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return BINARY_PLACEHOLDER
+    if all(ch.isprintable() or ch in "\r\n\t" for ch in text):
+        return _cap_text(text)
+    return BINARY_PLACEHOLDER
+
+
 def _serialise_row(values: list) -> list:
     """Convert driver-specific types to JSON-serialisable Python primitives."""
     result = []
     for v in values:
         if v is None:
             result.append(None)
+        elif isinstance(v, bool):
+            result.append(v)
         elif isinstance(v, Decimal):
-            result.append(float(v))
+            # NaN / Infinity are not valid JSON — PostgreSQL's JSONB rejects
+            # them — so they travel as text.
+            result.append(float(v) if v.is_finite() else str(v))
+        elif isinstance(v, float):
+            result.append(v if v == v and v not in (float("inf"), float("-inf")) else str(v))
+        elif isinstance(v, int):
+            result.append(v)
+        elif isinstance(v, str):
+            result.append(_cap_text(v))
         elif isinstance(v, (datetime, date)):
             result.append(v.isoformat())
         elif isinstance(v, _uuid_module.UUID):
             result.append(str(v))
         elif isinstance(v, (bytes, bytearray, memoryview)):
-            try:
-                result.append(bytes(v).decode("utf-8"))
-            except (UnicodeDecodeError, TypeError):
-                result.append("<binary>")
+            result.append(_bytes_to_text(bytes(v)))
+        elif isinstance(v, (oracledb.AsyncLOB, oracledb.LOB)):
+            # Defence in depth: _materialise_oracle_lobs normally resolves
+            # these first. A locator can no longer be read here (this code is
+            # synchronous and may run after the connection was released), so
+            # never pass the object itself on.
+            result.append(BINARY_PLACEHOLDER)
         elif isinstance(v, (list, tuple)):
             result.append(_serialise_row(list(v)))
         elif isinstance(v, dict):
-            result.append({k: _serialise_row([val])[0] for k, val in v.items()})
+            result.append({str(k): _serialise_row([val])[0] for k, val in v.items()})
         else:
-            result.append(v)
+            # Whitelist, not blacklist: time, timedelta, intervals, driver
+            # objects we have never seen — anything else becomes its string
+            # form rather than crashing the turn at persistence time.
+            result.append(_cap_text(str(v)))
     return result

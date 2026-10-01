@@ -1,0 +1,177 @@
+"""
+tests/test_column_pruner.py
+────────────────────────────
+Phase 3's safety properties. The retrieval benefit is measured live
+(eval/phase3_shadow.py); these are the invariants that hold with no database.
+
+The asymmetry that shapes all of it: a missing TABLE errors or returns an
+obviously empty result, while a missing COLUMN makes the model substitute a
+different column that IS present and return a confident wrong number, with
+nothing raising.
+"""
+from __future__ import annotations
+
+import asyncio
+import inspect
+
+import pytest
+
+from app.core.config import Settings, settings
+from app.modules.nl_query import column_pruner as cp
+from app.modules.nl_query import context_builder as cb
+
+
+def test_it_is_off_by_default():
+    """Shadow mode shows pruning can be made SAFE. It cannot show it HELPS, and
+    every context-composition change measured so far moved ORBHRM cases in both
+    directions inside variance."""
+    assert Settings().ddl_column_pruning_enabled is False
+
+
+def _select(**kw):
+    base = dict(datasource_id="d", schema_name="s", tenant_id="t",
+                table_names=["T"], question="q", db=None)
+    base.update(kw)
+    return asyncio.run(cp.select_ddl_columns(**base))
+
+
+def test_disabled_shows_everything():
+    assert _select() is None
+
+
+def test_no_question_shows_everything():
+    """A retry passes question=None, so the full DDL comes back and a pruned
+    column cannot cause the same failure twice."""
+    settings.ddl_column_pruning_enabled = True
+    try:
+        assert _select(question=None) is None
+    finally:
+        settings.ddl_column_pruning_enabled = False
+
+
+def test_a_metadata_failure_shows_everything():
+    """db=None makes the metadata query raise. Failing open costs nothing;
+    failing closed would silently narrow what the model can see."""
+    settings.ddl_column_pruning_enabled = True
+    try:
+        assert _select() is None
+    finally:
+        settings.ddl_column_pruning_enabled = False
+
+
+def test_no_tables_shows_everything():
+    settings.ddl_column_pruning_enabled = True
+    try:
+        assert _select(table_names=[]) is None
+    finally:
+        settings.ddl_column_pruning_enabled = False
+
+
+# ── the parity invariant ─────────────────────────────────────────────────────
+
+def test_both_sides_call_the_same_selector():
+    """
+    build_schema_context decides what the model is SHOWN; get_known_columns
+    decides what find_hallucinated_columns accepts as legitimate. If pruning
+    applied to one and not the other, a valid column reference would be
+    reported as a hallucination. One function called twice is the only version
+    of this that cannot rot.
+    """
+    for fn in (cb.build_schema_context, cb.get_known_columns):
+        src = inspect.getsource(fn)
+        assert "column_pruner.select_ddl_columns" in src, f"{fn.__name__} bypasses the selector"
+        assert "question=question" in src, f"{fn.__name__} does not pass the question through"
+
+
+def test_both_sides_accept_a_question():
+    for fn in (cb.build_schema_context, cb.get_known_columns):
+        assert "question" in inspect.signature(fn).parameters
+
+
+def test_the_two_callers_make_the_same_retry_decision():
+    """sql_generator and syntax_validator must prune on the same attempts, or
+    the two sets diverge exactly when a retry is in flight."""
+    from app.modules.nl_query.agent.nodes import sql_generator, syntax_validator
+    gen = inspect.getsource(sql_generator)
+    val = inspect.getsource(syntax_validator)
+    assert 'state.get("retry_count")' in gen
+    assert 'state.get("retry_count")' in val
+
+
+# ── the matcher ──────────────────────────────────────────────────────────────
+
+def test_a_five_char_prefix_reaches_an_abbreviation():
+    """"absences" must reach PYABSENT; the column names here are 8-character
+    abbreviations, so exact substring matching alone is not enough."""
+    assert cp._matches("absences", "pyabsent employee absence flag")
+
+
+def test_matching_cannot_reach_pyempnam_and_that_is_the_point():
+    """
+    THE reason migration 028 exists, pinned as a test.
+
+    "employees"[:5] is "emplo", which does not occur in "pyempnam" — so no
+    amount of lexical matching reaches the employee-name column from a question
+    saying "which employees". 3- and 4-character prefixes were measured too and
+    recovered nothing while admitting more noise into a fixed budget.
+
+    The column survives pruning only because table_annotations
+    .display_label_column DECLARES it. If someone later "simplifies" that away,
+    this test says why it was there.
+    """
+    assert not cp._matches("employees", "pyempnam")
+    assert not cp._matches("employee", "pyempnam")
+    # and a term that genuinely does occur still matches
+    assert cp._matches("division", "pydivcde division code")
+
+
+def test_question_terms_drop_stopwords():
+    t = cp._terms("How many employees are there in the employee master?")
+    assert "employees" in t and "master" in t
+    assert not {"how", "many", "are", "there", "the", "in"} & t
+
+
+def test_the_budget_bounds_the_matched_set_only():
+    """An earlier version computed room = CAP - len(must_keeps), which starved
+    matching whenever the must-keeps already filled the cap — PYEMPMAS has 116
+    columns with many keys and dates — and made shadow mode report 7/19 unsafe.
+    That was a defect in the selector, not evidence about pruning."""
+    src = inspect.getsource(cp.select_ddl_columns)
+    assert "scored[:_MATCH_BUDGET]" in src
+    assert "_MATCH_BUDGET - len" not in src
+
+
+def test_narrow_tables_are_left_alone():
+    """Pruning relieves attention pressure; a narrow table contributes none."""
+    assert cp._MIN_COLUMNS_TO_PRUNE >= 20
+
+
+def test_the_generator_actually_calls_build_schema_context_correctly():
+    """
+    REGRESSION. The first wiring of this passed `question` to
+    Clearance.from_state() instead of build_schema_context():
+
+        clearance=Clearance.from_state(state,
+        question=_prune_question,
+        ),
+
+    That is valid Python, so ast.parse was happy and the source-text tests
+    above — which only check that the right names APPEAR — passed too. The
+    gate caught it: 18 of 20 cases returned FAIL_NO_SQL and accuracy was 0.0%.
+
+    Binding the call signature is what those tests were missing: a name being
+    present in a file says nothing about which function receives it.
+    """
+    import inspect
+    from app.modules.nl_query.agent.nodes import sql_generator
+
+    src = inspect.getsource(sql_generator)
+    assert "clearance=Clearance.from_state(state),\n        question=_prune_question,\n    )" in src, (
+        "question must be an argument of build_schema_context, not of "
+        "Clearance.from_state"
+    )
+    # And prove it against the real signature rather than the text.
+    from app.modules.nl_query.context_builder import build_schema_context
+    from app.core.clearance import Clearance
+    assert "question" in inspect.signature(build_schema_context).parameters
+    assert "question" not in inspect.signature(Clearance.from_state).parameters

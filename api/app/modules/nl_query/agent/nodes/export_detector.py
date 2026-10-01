@@ -46,20 +46,25 @@ from __future__ import annotations
 import json
 import logging
 import re
-import uuid
 from typing import Any, Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clearance import Clearance
+from app.core.config import settings
 from app.core.llm_factory import get_chat
-from app.db.models.chat import ChatMessage
+from app.modules.nl_query.agent.state import NLQueryState
+from app.modules.nl_query.intent.deterministic import (
+    deterministic_conversational,
+    is_negative_feedback,
+    is_vague_request,
+    is_pure_reference,
+)
+from app.modules.nl_query.previous_result import ReuseOutcome, load_reusable_result
 from app.modules.nl_query.viz_request import detect_viz_only_request
 from app.modules.nl_query.visualization_builder import build_visualization
-from app.db.models.nl_query import NLQueryHistory
-from app.modules.nl_query.agent.state import NLQueryState
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +138,19 @@ _REFERENCE_FILLER_WORDS = frozenset({
     "either", "same", "one", "copy", "version", "file", "report", "pdf",
     "excel", "xlsx", "xls", "spreadsheet", "workbook", "above", "previous",
     "result", "data",
+    # MEASURED (intent gold C045): "download that as csv" fell through to
+    # export_only=False because "csv" was absent while pdf / excel / xlsx / xls /
+    # spreadsheet / workbook were all present - a plain omission rather than a
+    # judgement. "send" was missing on the same footing, with give / get / make /
+    # create / generate / export / download / save already listed, so "send me a
+    # pdf of that" failed too. "formats" is here because the LLM prompt above
+    # names "give me both formats" as a true case and the fallback disagreed.
+    #
+    # Eight phrasings fixed, with no change to any of the negatives the bias
+    # exists to protect: "show total loans by branch as a pdf" and "district wise
+    # account count, make it an excel file" still read as fresh queries, because
+    # every one of them leaves a real metric or dimension word behind.
+    "csv", "send", "email", "document", "attach", "format", "formats",
 })
 
 
@@ -208,86 +226,134 @@ def detect_export_format(question: str) -> str:
     return ""
 
 
-async def _load_previous_result(
-    conversation_id: str, tenant_id: str, db: AsyncSession,
-) -> Optional[dict[str, Any]]:
+async def _reuse(state: NLQueryState, db: AsyncSession) -> ReuseOutcome:
     """
-    Fetches the most recent successfully-answered turn in this conversation
-    (an assistant ChatMessage with actual result rows) plus its original
-    question text (via the soft FK to NLQueryHistory — the only place that
-    question is stored verbatim for an assistant row; see chat/service.py's
-    _load_recent_history for the same query_id link used for feedback).
+    The previous result, re-authorised and re-masked for the CURRENT caller —
+    see previous_result.py for why reuse cannot trust the stored rows as-is.
     """
-    try:
-        conv_uuid = uuid.UUID(conversation_id)
-    except (ValueError, TypeError):
-        # By this point conversation_id has already passed socket_handlers'
-        # own UUID validation for this turn, so seeing a bad one HERE means
-        # something upstream changed shape — not a normal "nothing to export"
-        # case, which is why this gets a log while the sibling json.loads
-        # failure below (a data-integrity concern, not a code-path one) does.
-        logger.warning(
-            "Unexpected non-UUID conversation_id in _load_previous_result: %r",
-            conversation_id,
-        )
-        return None
+    conversation_id = state.get("conversation_id", "")
+    if not conversation_id:
+        return ReuseOutcome(None, "none")   # stateless REST endpoint: nothing to reuse
+    allowed = state.get("allowed_tables")
+    return await load_reusable_result(
+        conversation_id=conversation_id,
+        tenant_id=state["tenant_id"],
+        datasource_id=state["datasource_id"],
+        schema_name=state["schema_name"],
+        allowed_tables=set(allowed) if allowed is not None else None,
+        clearance=Clearance.from_state(state),
+        db=db,
+    )
 
-    msg = (
-        await db.execute(
-            select(ChatMessage)
-            .where(
-                ChatMessage.conversation_id == conv_uuid,
-                ChatMessage.role == "assistant",
-                ChatMessage.rows.is_not(None),
-                ChatMessage.error_message.is_(None),
-            )
-            .order_by(ChatMessage.created_at.desc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    if msg is None:
-        return None
 
-    question = ""
-    if msg.query_id is not None:
-        hist = await db.get(NLQueryHistory, msg.query_id)
-        if hist is not None and hist.tenant_id == tenant_id:
-            question = hist.question or ""
+def _clarify(reason: str, question: str = "") -> dict[str, Any]:
+    """
+    A deterministic clarification: routed to chat_node, no LLM involved.
 
-    try:
-        rows = json.loads(msg.rows) if msg.rows else []
-    except (TypeError, ValueError):
-        # msg.rows is a stored JSON blob (see chat/service.py's persistence
-        # step) — a parse failure here means the stored value is corrupted,
-        # not merely absent. Without this, a corrupted row silently looks
-        # identical to "this turn had no results", which is a real data
-        # problem hidden behind a bland "nothing meaningful to export".
-        logger.warning(
-            "Corrupt ChatMessage.rows for message %s (conversation %s) — "
-            "could not parse as JSON.", msg.id, conversation_id,
-        )
-        rows = []
-
-    if not rows:
-        return None   # nothing meaningful to export
-
+    `question` is an optional ready-made question for THIS turn; chat_node
+    prefers it over the fixed template for `reason` (clarification.py), and
+    falls back to the template when it is empty or fails that module's
+    safety/shape check.
+    """
     return {
-        "question":      question or (msg.content or "")[:120],
-        "narrative":     msg.content or "",
-        "columns":       msg.columns or [],
-        "rows":          rows,
-        "row_count":     msg.row_count or len(rows),
-        "visualization": msg.visualization,
+        "intent":               "ambiguous",
+        "intent_reason":        f"deterministic: {reason}",
+        "route":                "clarification_required",
+        "clarification_question": question,
+        "clarification_reason": reason,
+        "intent_source":        "deterministic",
+        "export_format":        "",
+        "export_only":          False,
     }
+
+
+# Long questions are quoted back trimmed — the reply must stay one readable
+# line, and the user recognises their own question from its opening words.
+_QUOTED_QUESTION_CHARS = 90
+
+
+def _what_went_wrong(state: NLQueryState) -> str:
+    """
+    "Sorry — that wasn't right. What should I change about "<their question>":
+    the person or record, the time period, or how it's counted?"
+
+    Quoting the question they are complaining about makes the reply concrete
+    and confirms what the assistant thought it was answering — which is often
+    the misunderstanding itself. Empty when there is no earlier question, and
+    then the fixed template is used instead.
+    """
+    previous = ""
+    for message in reversed(state.get("messages") or []):
+        if isinstance(message, HumanMessage):
+            previous = str(message.content or "").strip()
+            break
+    if not previous:
+        return ""
+    if len(previous) > _QUOTED_QUESTION_CHARS:
+        previous = previous[:_QUOTED_QUESTION_CHARS].rstrip() + "…"
+    return (
+        f"Sorry — that wasn't right. What should I change about “{previous}”: "
+        f"the person or record, the time period, or how it's counted?"
+    )
+
+
+def _unavailable_reason(outcome: ReuseOutcome) -> str:
+    return "result_unavailable" if outcome.refusal == "unauthorized" else "no_previous_result"
 
 
 async def export_detector_node(
     state: NLQueryState,
     config: RunnableConfig,
 ) -> dict[str, Any]:
-    """LangGraph node — runs right after intent_classifier, before routing."""
+    """
+    LangGraph node — the deterministic TURN DETECTOR, and the FIRST node of every
+    turn. It runs BEFORE intent classification, so that a turn whose outcome is
+    already certain never pays for a classifier call:
+
+      * a pure chart re-render of the previous result      -> previous_result_action
+      * a pure export of the previous result               -> previous_result_action
+      * (active mode) a bare greeting / acknowledgement    -> conversational
+      * (active mode) a bare reference with no history, or
+        a re-render/export with nothing reusable            -> clarification_required
+
+    Everything else falls through to intent_classifier with `export_format`
+    recorded, so a combined request ("show X and export it as PDF") still runs
+    its query and exports the fresh result afterwards.
+
+    The node keeps its historical name: chat/service.py dispatches socket events
+    and the reasoning trace keys on graph node names.
+    """
     question = state.get("question", "")
     db: AsyncSession = config["configurable"]["db"]
+    active = settings.intent_classifier_mode == "active"
+
+    if active:
+        # Whole-message greetings/thanks. Legacy mode keeps sending these through
+        # its classifier so that flipping to legacy truly restores old behaviour.
+        kind = deterministic_conversational(question)
+        if kind:
+            return {
+                "intent":        "conversational",
+                "intent_reason": f"deterministic: {kind}",
+                "route":         "conversational",
+                "intent_source": "deterministic",
+                "export_format": "",
+                "export_only":   False,
+            }
+        # "do the same", "show that again" as the FIRST message: there is
+        # nothing it could refer to, and no model can invent a referent.
+        if not state.get("messages") and is_pure_reference(question):
+            return _clarify("unresolved_reference")
+        # "show me the data" / "report": a generic verb and a generic object,
+        # naming no measure and referring to nothing. MEASURED (intent gold
+        # C017/C049/C052): all three were routed sql_query, which hands a bare
+        # "report" to SQL generation as though it were a question.
+        if is_vague_request(question):
+            return _clarify("vague_request")
+        # "Stupid" / "that's wrong": criticism with nothing to act on. No query
+        # can answer it, so ask what to fix — quoting the question it refers to.
+        if is_negative_feedback(question):
+            return _clarify("negative_feedback", question=_what_went_wrong(state))
 
     # ── Visualization-only follow-up ────────────────────────────────────────
     # "in pie chart" after a result means RE-DRAW what is already on screen,
@@ -296,17 +362,10 @@ async def export_detector_node(
     # no actual question to answer — the model invented one: a user asking for
     # their district counts as a pie chart got back an unrelated upazila
     # breakdown, 20-40s later.
-    #
-    # Handled here rather than in a node of its own because this file already
-    # owns the "standalone follow-up that reuses the previous turn" pattern for
-    # exports, including _load_previous_result below.
     viz_requested = detect_viz_only_request(question)
     if viz_requested:
-        conversation_id = state.get("conversation_id", "")
-        prev = (
-            await _load_previous_result(conversation_id, state["tenant_id"], db)
-            if conversation_id else None
-        )
+        outcome = await _reuse(state, db)
+        prev = outcome.result
         cols = (prev or {}).get("columns") or []
         rows = (prev or {}).get("rows") or []
         if prev and cols and rows:
@@ -327,6 +386,12 @@ async def export_detector_node(
             )
             return {
                 "viz_only":      True,
+                "intent":           "previous_result_action",
+                "intent_reason":    "deterministic: chart re-render of the previous result",
+                "route":            "previous_result_action",
+                "relation":         "continuation",
+                "result_operation": "rerender",
+                "intent_source":    "deterministic",
                 "columns":       cols,
                 "rows":          rows,
                 "row_count":     len(rows),
@@ -340,12 +405,15 @@ async def export_detector_node(
                     f"A {viz_requested.replace('_', ' ')} does not suit this data, "
                     f"so it is shown as a {actual.replace('_', ' ')} instead."
                 ),
+                "narrative_summary": f"Re-rendered the previous result as a {actual.replace('_', ' ')}.",
                 "export_format": "", "export_only": False,
             }
-        # No previous result to re-draw (first message in the conversation).
-        # Fall through and treat it as a normal question rather than answering
-        # with an empty chart.
-        logger.info("Visualization-only phrasing but no prior result — treating as a new question.")
+        if active:
+            # Nothing reusable. Asking is better than inventing a question to
+            # answer, which is what running the SQL pipeline here would do.
+            return _clarify(_unavailable_reason(outcome))
+        # Legacy: fall through and treat it as a normal question, as before.
+        logger.info("Visualization-only phrasing but no reusable prior result — treating as a new question.")
 
     export_format = detect_export_format(question)
 
@@ -364,22 +432,26 @@ async def export_detector_node(
         return {"export_format": export_format, "export_only": False}
 
     # Pure follow-up ("now export that as excel") — needs a prior result.
-    # `db` already bound above for the export_only LLM call.
-    conversation_id = state.get("conversation_id", "")
-    prior = (
-        await _load_previous_result(conversation_id, state["tenant_id"], db)
-        if conversation_id else None
-    )
+    outcome = await _reuse(state, db)
+    prior = outcome.result
 
     if prior is None:
+        if active:
+            return _clarify(_unavailable_reason(outcome))
         logger.info(
-            "Export-only request with no prior result available — "
+            "Export-only request with no reusable prior result — "
             "falling back to the normal conversational path."
         )
         return {"export_format": "", "export_only": False}
 
     label = format_label(export_format)
     return {
+        "intent":            "previous_result_action",
+        "intent_reason":     "deterministic: export of the previous result",
+        "route":             "previous_result_action",
+        "relation":          "continuation",
+        "result_operation":  "export",
+        "intent_source":     "deterministic",
         "export_format":     export_format,
         "export_only":       True,
         "question":          prior["question"],

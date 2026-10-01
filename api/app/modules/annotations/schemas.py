@@ -131,6 +131,9 @@ class ReconcileResponse(BaseModel):
     new_columns_applied:          int = 0
     dropped_columns_marked_stale: int = 0
     type_changes_applied:         int = 0
+    # Columns whose PRIMARY KEY / FOREIGN KEY flags were refreshed from the
+    # live schema during this reconcile — see refresh_key_flags().
+    key_flags_updated:            int = 0
     total_applied:                int = 0
 
 

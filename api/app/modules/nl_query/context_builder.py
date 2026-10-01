@@ -81,6 +81,7 @@ that quotes any identifier the model still produced without quotes.
 """
 
 import asyncio
+import re
 import logging
 import uuid
 from typing import Any, Optional
@@ -91,10 +92,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clearance import Clearance
 from app.core.config import settings
-from app.core.llm_factory import get_embeddings
+from app.core.llm_factory import get_embed_fingerprint, get_embeddings
+from app.modules.nl_query import column_pruner
 from app.modules.nl_query.column_governance import hide_restricted_columns
 from app.modules.nl_query.schema_graph import (
-    build_schema_graph_sync, dedup_edges, find_join_paths_sync,
+    build_schema_graph_sync, dedup_edges, edge_key, find_join_paths_sync,
     purge_schema_graph_sync,
 )
 
@@ -139,7 +141,12 @@ def format_conversation_history(messages: list[BaseMessage]) -> str:
             lines.append(f"User: {msg.content}")
             continue
         sql = msg.additional_kwargs.get("sql")
-        marked_wrong = msg.additional_kwargs.get("is_correct") is False
+        # Set by intent/context_policy.sql_history_for when the CURRENT message
+        # corrects this answer — the model must not treat it as a template.
+        marked_wrong = (
+            msg.additional_kwargs.get("is_correct") is False
+            or msg.additional_kwargs.get("corrected_by_user") is True
+        )
         if sql:
             tag = " — ⚠ MARKED INCORRECT BY USER, DO NOT REPEAT THIS SQL/APPROACH" if marked_wrong else ""
             lines.append(f"Assistant: [Previous SQL{tag}]: {sql}\n[Answer]: {msg.content}")
@@ -193,6 +200,33 @@ def is_indexable_table(description: Optional[str], has_annotated_column: bool) -
     never re-introduce a row a full reindex just evicted.
     """
     return bool((description or "").strip() or has_annotated_column)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Binary columns are never shown to the SQL model
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Photos, signatures, scanned documents and uploaded files (ORBHRM alone has
+# them in six tables: PYEMPMAS.PYEIMAGE / PYEIMAGE2, PYEMPIMG, PYLEVDTL,
+# PYPAYSLP, PYCOMMAS, PYXLSSAL). A chat answer, chart or PDF cannot display
+# them — the executor replaces any that are fetched with "[binary data]" — so
+# the only thing selecting one achieves is a wider, slower result. Keeping
+# them out of the DDL means the model never selects them in the first place.
+#
+# Matched as a PostgreSQL regex on column_annotations.data_type. Deliberately
+# LARGE-binary types only: short RAW(n) / varbinary(n) stay visible, because
+# Oracle commonly uses RAW(16) for GUID keys and hiding a key column would
+# break joins. CLOB stays visible — it is text.
+#
+# Applied in build_schema_context AND get_known_columns — the same matched
+# pair as the governance filter. If only the DDL hid them, a model that named
+# one anyway would pass find_hallucinated_columns; hiding them in both makes
+# such a reference a flagged hallucination, i.e. a retry.
+#
+# NOT applied to the embedding documents (index_schema / index_single_table):
+# a column NAME in a retrieval document costs nothing, and changing the
+# documents would re-embed every affected table for no gain.
+BINARY_COLUMN_TYPE_PATTERN = r"^\s*(blob|long raw|bfile|bytea|image|varbinary\s*\(\s*max\s*\))\s*$"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -289,14 +323,35 @@ _DB_SQL_NOTES_STATIC: dict[str, str] = {
 # 1.  Offline indexing  (called by /index endpoint + annotation save hook)
 # ─────────────────────────────────────────────────────────────────────────────
 
-def needs_reembed(new_doc: str, stored_doc: Optional[str]) -> bool:
+def needs_reembed(
+    new_doc:      str,
+    stored_doc:   Optional[str],
+    new_model:    Optional[str] = None,
+    stored_model: Optional[str] = None,
+) -> bool:
     """
     Should this table be embedded again?
 
-    Compares the document that WOULD be embedded against the one that WAS.
-    This is authoritative rather than heuristic: the vector is a pure function
-    of the document, so identical text means an identical vector and the
-    embedding call is pure waste.
+    Compares the document that WOULD be embedded against the one that WAS, AND
+    the model that would produce the vector against the one that did. Both are
+    required: a vector is a pure function of (document, MODEL), not of the
+    document alone.
+
+    The model half exists because M9 lets an admin change the embedding model
+    from the Settings modal (app/core/model_allowlist.py offers three). That
+    changes no document, so a document-only comparison judges every table
+    unchanged and keeps every stored vector — leaving one index holding vectors
+    from two models whose cosine distances are not comparable. Nothing errors,
+    nothing is logged, and retrieval quietly degrades. `embed_model` (migration
+    027) is NULL for rows indexed before that column existed, which reads as
+    "unknown provenance" and is deliberately treated as stale.
+
+    Passing neither model argument preserves the old document-only behaviour,
+    for callers that genuinely cannot know the model.
+
+    The document half is authoritative rather than heuristic: identical text
+    under an identical model means an identical vector, so the embedding call
+    is pure waste.
 
     Chosen over a timestamp comparison
     (GREATEST(table_annotations.updated_at, MAX(column_annotations.updated_at))
@@ -312,7 +367,12 @@ def needs_reembed(new_doc: str, stored_doc: Optional[str]) -> bool:
     the relationships query, without which every multi-FK table looks changed
     on every run.
     """
-    return stored_doc != new_doc
+    if stored_doc != new_doc:
+        return True
+    # Only compare models when the caller supplied one — see the docstring.
+    if new_model is not None and stored_model != new_model:
+        return True
+    return False
 
 
 async def index_schema(
@@ -561,6 +621,9 @@ async def index_schema(
     # ── 4. Build structured document text for every table ─────────────────────
     table_names: list[str] = []
     doc_texts:   list[str] = []
+    # Kept so the heading (identity + description) can be embedded separately
+    # from the document — see table_heading() and rank_fusion().
+    descriptions: dict[str, str] = {}
 
     for tbl in tables:
         tname = tbl["table_name"]
@@ -571,6 +634,7 @@ async def index_schema(
         doc = _build_table_document(schema_name, tname, tdesc, cols, rels)
         table_names.append(tname)
         doc_texts.append(doc)
+        descriptions[tname] = tdesc
 
     # ── 4b. Skip tables whose document is byte-identical to what is indexed ───
     #
@@ -584,22 +648,28 @@ async def index_schema(
     # so comparing against it catches description edits, column annotation
     # edits, FK changes AND deletions uniformly, with no new column, no
     # migration and no timestamp bookkeeping. See needs_reembed().
-    existing_docs: dict[str, str] = {}
+    # The MODEL is compared alongside the document — see needs_reembed(). This
+    # is resolved before the embedder is built, because the embedder is only
+    # constructed when there is pending work and the fingerprint is part of
+    # deciding what "pending" means.
+    embed_fingerprint = await get_embed_fingerprint(tenant_id=tenant_id, db=db)
+
+    existing_docs:   dict[str, str] = {}
+    existing_models: dict[str, Optional[str]] = {}
     if not force:
         try:
-            existing_docs = {
-                r["table_name"]: r["embedded_text"]
-                for r in (await db.execute(
-                    text("""
-                        SELECT table_name, embedded_text
-                        FROM m3_table_embeddings
-                        WHERE datasource_id = :ds_id
-                          AND tenant_id     = :tid
-                          AND schema_name   = :schema
-                    """),
-                    params,
-                )).mappings().all()
-            }
+            for r in (await db.execute(
+                text("""
+                    SELECT table_name, embedded_text, embed_model
+                    FROM m3_table_embeddings
+                    WHERE datasource_id = :ds_id
+                      AND tenant_id     = :tid
+                      AND schema_name   = :schema
+                """),
+                params,
+            )).mappings().all():
+                existing_docs[r["table_name"]]   = r["embedded_text"]
+                existing_models[r["table_name"]] = r["embed_model"]
         except Exception as exc:
             # Fall back to re-embedding everything: correct, just slower. A
             # failure to read the CACHE must never fail the index itself.
@@ -607,22 +677,38 @@ async def index_schema(
                 "Could not read existing embedding documents for %s (%s) — "
                 "re-embedding the whole schema.", schema_name, exc,
             )
-            existing_docs = {}
+            existing_docs   = {}
+            existing_models = {}
 
     pending = [
         (tname, doc)
         for tname, doc in zip(table_names, doc_texts)
-        if force or needs_reembed(doc, existing_docs.get(tname))
+        if force or needs_reembed(
+            doc,
+            existing_docs.get(tname),
+            embed_fingerprint,
+            existing_models.get(tname),
+        )
     ]
     skipped_unchanged = len(table_names) - len(pending)
 
     # ── 5. Batch embed the changed documents in a single Ollama call ──────────
     # M9 — factory picks the tenant's chosen embed model + base_url.
     vectors: list[list[float]] = []
+    heading_vectors: list[list[float]] = []
+    headings: list[str] = []
     if pending:
         embedder = await get_embeddings(tenant_id=tenant_id, db=db)
+        # The heading is embedded SEPARATELY, in the same batch call — see
+        # rank_fusion(). One call, documents first then headings, so the
+        # provider round trip is unchanged.
+        headings = [
+            table_heading(schema_name, tname, descriptions.get(tname, ""))
+            for tname, _ in pending
+        ]
         try:
-            vectors = await embedder.aembed_documents([d for _, d in pending])
+            both = await embedder.aembed_documents([d for _, d in pending] + headings)
+            vectors, heading_vectors = both[: len(pending)], both[len(pending):]
         except Exception as exc:
             logger.error(
                 "Batch embedding failed for schema %s/%s: %s — index aborted.",
@@ -637,16 +723,21 @@ async def index_schema(
 
     # ── 6. Upsert each (document, vector) pair into m3_table_embeddings ───────
     indexed = 0
-    for (tname, doc_text), vector in zip(pending, vectors):
+    for (tname, doc_text), vector, heading_text_, heading_vector in zip(
+        pending, vectors, headings, heading_vectors
+    ):
         vec_str = "[" + ",".join(str(v) for v in vector) + "]"
+        head_vec_str = "[" + ",".join(str(v) for v in heading_vector) + "]"
         try:
             await db.execute(
                 text("""
                     INSERT INTO m3_table_embeddings
                         (datasource_id, tenant_id, schema_name, table_name,
-                         embedded_text, embedding, table_annotation_id)
+                         embedded_text, embedding, heading_text, heading_embedding,
+                         embed_model, table_annotation_id)
                     VALUES
                         (:ds_id, :tid, :schema, :tname, :etext, CAST(:vec AS vector),
+                         :htext, CAST(:hvec AS vector), :emodel,
                          (SELECT id FROM table_annotations
                           WHERE datasource_id = :ds_id2 AND schema_name = :schema2
                             AND table_name = :tname2))
@@ -654,6 +745,9 @@ async def index_schema(
                     DO UPDATE SET
                         embedded_text        = EXCLUDED.embedded_text,
                         embedding            = EXCLUDED.embedding,
+                        heading_text         = EXCLUDED.heading_text,
+                        heading_embedding    = EXCLUDED.heading_embedding,
+                        embed_model          = EXCLUDED.embed_model,
                         indexed_at           = NOW(),
                         table_annotation_id  = EXCLUDED.table_annotation_id
                 """),
@@ -664,6 +758,9 @@ async def index_schema(
                     "tname":  tname,
                     "etext":  doc_text,
                     "vec":    vec_str,
+                    "htext":  heading_text_,
+                    "hvec":   head_vec_str,
+                    "emodel": embed_fingerprint,
                     # Deliberately DUPLICATE bind params for the subquery, not a
                     # reuse of :ds_id/:schema/:tname. asyncpg prepares one type
                     # per parameter for the WHOLE statement, inferred from every
@@ -1075,13 +1172,30 @@ async def index_single_table(
             )
         return False
 
-    doc_text = _build_table_document(schema_name, table_name, tdesc, cols, rels)
+    doc_text  = _build_table_document(schema_name, table_name, tdesc, cols, rels)
+    head_text = table_heading(schema_name, table_name, tdesc)
 
     # M9 — factory picks the tenant's chosen embed model + base_url.
     embedder = await get_embeddings(tenant_id=tenant_id, db=db)
     try:
-        vector  = await embedder.aembed_query(doc_text)
-        vec_str = "[" + ",".join(str(v) for v in vector) + "]"
+        # BOTH vectors, in ONE call — mirrors index_schema()'s batched
+        # `[documents] + [headings]` embed. Two separate awaits would be two
+        # HTTP round trips to a shared Ollama host for no benefit.
+        #
+        # The heading vector is not optional here. This function is the path
+        # fired by every annotation save (the BackgroundTask in
+        # annotations/router.py), and it previously wrote embedded_text/
+        # embedding only — so a table first indexed through a save carried a
+        # NULL heading_embedding permanently. The heading channel in
+        # select_relevant_tables() EXCLUDES NULL-heading rows rather than
+        # ranking them last (correct — a NULL must not be scored), so such a
+        # table silently competed on fewer channels than its neighbours until
+        # somebody ran a full index_schema by hand.
+        both    = await embedder.aembed_documents([doc_text, head_text])
+        vec_str = "[" + ",".join(str(v) for v in both[0]) + "]"
+        hvec_str = "[" + ",".join(str(v) for v in both[1]) + "]"
+        # Recorded so needs_reembed() can see a model change — see migration 027.
+        embed_fingerprint = await get_embed_fingerprint(tenant_id=tenant_id, db=db)
     except Exception as exc:
         logger.warning("Embedding failed for %s.%s: %s", schema_name, table_name, exc)
         return False
@@ -1090,9 +1204,11 @@ async def index_single_table(
         text("""
             INSERT INTO m3_table_embeddings
                 (datasource_id, tenant_id, schema_name, table_name,
-                 embedded_text, embedding, table_annotation_id)
+                 embedded_text, embedding, heading_text, heading_embedding,
+                 embed_model, table_annotation_id)
             VALUES
                 (:ds_id, :tid, :schema, :tname, :etext, CAST(:vec AS vector),
+                 :htext, CAST(:hvec AS vector), :emodel,
                  (SELECT id FROM table_annotations
                   WHERE datasource_id = :ds_id2 AND schema_name = :schema2
                     AND table_name = :tname2))
@@ -1100,6 +1216,9 @@ async def index_single_table(
             DO UPDATE SET
                 embedded_text        = EXCLUDED.embedded_text,
                 embedding            = EXCLUDED.embedding,
+                heading_text         = EXCLUDED.heading_text,
+                heading_embedding    = EXCLUDED.heading_embedding,
+                embed_model          = EXCLUDED.embed_model,
                 indexed_at           = NOW(),
                 table_annotation_id  = EXCLUDED.table_annotation_id
         """),
@@ -1110,6 +1229,9 @@ async def index_single_table(
             "tname":  table_name,
             "etext":  doc_text,
             "vec":    vec_str,
+            "htext":  head_text,
+            "hvec":   hvec_str,
+            "emodel": embed_fingerprint,
             # See the matching comment in index_schema()'s upsert above: these
             # are deliberately DUPLICATE params, not a reuse of :ds_id/:schema/
             # :tname, so asyncpg never has to infer two different types for one
@@ -1123,6 +1245,41 @@ async def index_single_table(
     )
     await db.flush()
     return True
+
+
+# ── What gets embedded, and what gets embedded SEPARATELY ────────────────────
+#
+# Runtime instructions written into annotations ("SPARSELY POPULATED: only 8.6%
+# of rows have a value — use X instead") are for the SQL model reading the DDL.
+# In an embedding document they are noise AND they are IDENTICAL across tables,
+# so they pull every table's vector toward a common centroid. Measured on
+# PYEMPMAS: 10.4% of its document was this boilerplate, costing it 3 ranks.
+# Ends at the first period that actually ENDS A SENTENCE — one followed by
+# whitespace and a capital, or by end of text. Stopping at the first period
+# would cut inside "8.6%" or inside ORBHRM."PYEMPMAS"."PYJOINDT", leaving the
+# tail of the warning in the document (measured while writing this).
+_RUNTIME_INSTRUCTION_RE = re.compile(
+    r"SPARSELY POPULATED:.*?\.(?=\s+[A-Z]|\s*$)\s*", re.DOTALL,
+)
+
+
+def strip_runtime_instructions(text_: str) -> str:
+    """Annotation text with DDL-only instructions removed, for embedding."""
+    return _RUNTIME_INSTRUCTION_RE.sub("", text_ or "").strip()
+
+
+def table_heading(schema_name: str, table_name: str, table_desc: str) -> str:
+    """
+    The "what is this table" slice — identity plus description, nothing else.
+
+    Embedded on its own because a single vector over the full document (up to
+    17.5k chars of column prose) averages this away: asking for "the employee
+    master" ranked PYEMPMAS 24th of 29 on the full document and 1st on this.
+    """
+    lines = [f"TABLE: {table_name}", f"SCHEMA: {schema_name}"]
+    if table_desc:
+        lines.append(f"DESCRIPTION: {strip_runtime_instructions(table_desc)}")
+    return "\n".join(lines)
 
 
 def _build_table_document(
@@ -1167,7 +1324,9 @@ def _build_table_document(
         lines.append("COLUMNS:")
         for col in columns:
             name  = col.get("column_name", "")
-            annot = (col.get("annotation") or "").strip()
+            # Runtime instructions belong in the DDL, not in the vector —
+            # see strip_runtime_instructions().
+            annot = strip_runtime_instructions(col.get("annotation") or "")
             if annot:
                 lines.append(f"  - {name}: {annot}")
             else:
@@ -1266,6 +1425,96 @@ async def _build_age_graph(
 # 2.  Live: select relevant tables via pgvector
 # ─────────────────────────────────────────────────────────────────────────────
 
+# How deep each retrieval channel looks before fusion. Deeper than top_k on
+# purpose: a table that one channel ranks 20th can still win overall if the
+# other two rank it highly — which is exactly the PYEMPMAS case (document rank
+# 24, heading rank 1).
+_CHANNEL_DEPTH = 30
+
+# Reciprocal Rank Fusion constant. 60 is the value from the original RRF paper
+# (Cormack et al.) and the usual default: large enough that the difference
+# between rank 1 and rank 2 does not dominate, small enough that deep ranks
+# contribute little.
+_RRF_K = 60
+
+# Lexical channel depth — deliberately SMALLER than _CHANNEL_DEPTH.
+#
+# A channel that returns almost every table conveys no ordering information:
+# every table earns a lexical vote and the fusion's corroboration signal — the
+# thing that makes RRF work — flattens out. With 29 indexed tables in ORBHRM,
+# depth 30 IS "everything". Measured across a 5..30 sweep on the 34
+# required-table observations, 8/10/12 all reach 34/34 while 5 and >=15 give
+# 33/34.
+#
+# The value is MAX_TABLES_IN_CONTEXT rather than the best-scoring 10, and that
+# choice is deliberate: it is a constant this module already carries for an
+# independent reason and it sits inside the measured plateau, so the depth is
+# not a number fitted against the evaluation set. Revisit it as a RATIO of the
+# schema's table count when a much larger schema is onboarded — a constant 12
+# against 250 tables is a different regime from 12 against 29.
+_LEXICAL_DEPTH = MAX_TABLES_IN_CONTEXT
+
+# The two lexical query forms. Module constants rather than inline SQL so the
+# safety property below is assertable in a unit test without a database.
+#
+# AND (the original): plainto_tsquery combines every term with '&', so a
+# table's document had to contain ALL of them.
+_TSQUERY_AND = "plainto_tsquery('english', :q_text)"
+
+# OR: the same lexemes, combined with '|'.
+#
+# quote_literal per lexeme is NOT cosmetic. to_tsvector legitimately emits
+# url/email tokens containing ':' , and unquoted that is parsed as a WEIGHT
+# LABEL — measured, 'http://evil.com/a:b' silently became "'/a':B". No
+# exception raised, just a different query than intended.
+#
+# The lexemes are still produced by to_tsvector, so raw user text is never
+# parsed as tsquery syntax and the injection property of the AND form is
+# preserved. A question of pure stopwords yields NULL, and '@@ NULL' matches
+# nothing — the same empty result the AND form gave, without a NOTICE.
+_TSQUERY_OR = (
+    "(SELECT string_agg(quote_literal(lex), ' | ') "
+    "FROM unnest(tsvector_to_array(to_tsvector('english', :q_text))) AS lex)"
+    "::tsquery"
+)
+
+
+def rank_fusion(channels: dict[str, list[str]], *, top_k: int) -> list[str]:
+    """
+    Reciprocal Rank Fusion over several ranked candidate lists.
+
+    score(table) = SUM over channels of 1 / (_RRF_K + rank_in_that_channel)
+
+    WHY FUSION RATHER THAN PICKING ONE CHANNEL. Measured on ORBHRM, asking
+    "How many employees are there in the employee master?":
+
+        whole-document vector   PYEMPMAS rank 24 of 29   (never selected)
+        title+description       PYEMPMAS rank  1
+        lexical overlap         PYEMPMAS rank  6
+
+    but for "late arrivals by division name", where the match lives in column
+    detail rather than the description:
+
+        whole-document vector   PYCODMAS rank  5
+        title+description       PYCODMAS rank  9
+
+    Neither channel dominates, so the choice between them cannot be made
+    globally. RRF needs no score calibration — cosine similarity and ts_rank_cd
+    are not comparable numbers, but their RANKS are — and a table strong in two
+    channels beats one that is first in a single channel and absent elsewhere.
+    """
+    scores: dict[str, float] = {}
+    for ranked in channels.values():
+        for position, table in enumerate(ranked, start=1):
+            scores[table] = scores.get(table, 0.0) + 1.0 / (_RRF_K + position)
+    # Ties broken by the document channel's own order, so the result is
+    # deterministic rather than dict-insertion dependent.
+    document_order = {t: i for i, t in enumerate(channels.get("document") or [])}
+    return sorted(
+        scores, key=lambda t: (-scores[t], document_order.get(t, len(scores)))
+    )[:top_k]
+
+
 async def select_relevant_tables(
     datasource_id:  str,
     schema_name:    str,
@@ -1330,29 +1579,105 @@ async def select_relevant_tables(
         result = await db.execute(text(query), params)
         return [row[0] for row in result.all()]
 
-    # FIX: CAST(:q_vec AS vector) — NOT :q_vec::vector
-    params = {"q_vec": q_vec_str, "ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name, "k": top_k}
-    query = """
-        SELECT table_name,
-               1 - (embedding <=> CAST(:q_vec AS vector)) AS similarity
-        FROM m3_table_embeddings
-        WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
-    """
+    # ── Three channels, fused ────────────────────────────────────────────────
+    # Each answers a different question about the same table, and none is right
+    # alone — see rank_fusion() and migration 026 for the measurements.
+    scope = " AND table_name = ANY(:allowed)" if allowed_tables is not None else ""
+    shared: dict[str, Any] = {
+        "q_vec": q_vec_str, "ds_id": str(ds_uuid), "tid": tenant_id,
+        "schema": schema_name, "k": _CHANNEL_DEPTH,
+    }
     if allowed_tables is not None:
-        query += " AND table_name = ANY(:allowed)"
-        params["allowed"] = list(allowed_tables)
-    query += " ORDER BY embedding <=> CAST(:q_vec AS vector) LIMIT :k"
+        shared["allowed"] = list(allowed_tables)
 
-    result   = await db.execute(text(query), params)
-    rows     = result.mappings().all()
-    selected = [r["table_name"] for r in rows]
-    logger.info(
-        "Table selection: %d tables via pgvector (top sim=%.3f) for: %.80s",
-        len(selected),
-        rows[0]["similarity"] if rows else 0.0,
-        question,
+    async def _channel(name: str, sql: str, extra: Optional[dict] = None) -> list[str]:
+        """
+        One ranked candidate list. A channel that fails contributes NOTHING
+        rather than failing the turn: two channels still fuse into a usable
+        ranking, and a missing GIN index or a pre-026 row must not cost the
+        user an answer.
+        """
+        try:
+            rows = (await db.execute(text(sql), {**shared, **(extra or {})})).mappings().all()
+            return [r["table_name"] for r in rows]
+        except Exception as exc:
+            logger.warning("Retrieval channel %s unavailable (%s).", name, type(exc).__name__)
+            return []
+
+    document = await _channel("document", f"""
+        SELECT table_name
+        FROM m3_table_embeddings
+        WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema{scope}
+        ORDER BY embedding <=> CAST(:q_vec AS vector)
+        LIMIT :k
+    """)
+
+    heading: list[str] = []
+    lexical: list[str] = []
+    if settings.retrieval_hybrid_enabled:
+        # A NULL heading_embedding means the row predates migration 026; those
+        # are excluded rather than sorted to one end, where they would pollute
+        # the ranking with rows that never competed.
+        heading = await _channel("heading", f"""
+            SELECT table_name
+            FROM m3_table_embeddings
+            WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema{scope}
+              AND heading_embedding IS NOT NULL
+            ORDER BY heading_embedding <=> CAST(:q_vec AS vector)
+            LIMIT :k
+        """)
+        # THE QUESTION'S TERMS ARE OR-ED, NOT AND-ED, AND THAT IS THE CHANNEL.
+        #
+        # The AND form (plainto_tsquery, still used when the flag is off)
+        # required a table's document to contain EVERY term of the question.
+        # Measured over the 20 ORBHRM golden questions it returned NOTHING for
+        # 11 of them and 0.6 rows on average — the channel was inert on every
+        # question longer than a few words, so "three channels fused" was
+        # really two channels plus an occasional thumb on the scale. It matters
+        # more than it looks: by RRF's arithmetic, merely APPEARING in a third
+        # channel at its worst rank (1/90) is worth more than twice the best
+        # possible rank improvement inside a channel (1/61 - 1/90), so the few
+        # tables that did match got a decisive boost whether or not they were
+        # relevant.
+        #
+        # websearch_to_tsquery was measured as the obvious fix and is NOT one:
+        # identical, 11/20, because it ANDs unquoted terms too.
+        #
+        # MEASURED, recall@12 over the 34 required-table observations:
+        #     AND (previous)      32/34    94.1%
+        #     OR, depth 30        33/34    97.1%
+        #     OR, depth 8/10/12   34/34   100.0%
+        # Every OR depth beats AND, which is the robust finding; the 100% rests
+        # on the contiguous 8-12 plateau documented at _LEXICAL_DEPTH.
+        #
+        # Neither form parses the user's text as query syntax — see _TSQUERY_OR
+        # for why quote_literal is load-bearing rather than tidy.
+        lex_query = (
+            _TSQUERY_OR if settings.retrieval_lexical_or_enabled else _TSQUERY_AND
+        )
+        lexical = await _channel("lexical", f"""
+            SELECT table_name
+            FROM m3_table_embeddings
+            WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema{scope}
+              AND to_tsvector('english', coalesce(embedded_text, ''))
+                  @@ {lex_query}
+            ORDER BY ts_rank_cd(
+                to_tsvector('english', coalesce(embedded_text, '')),
+                {lex_query}
+            ) DESC
+            LIMIT :lex_k
+        """, {"q_text": question, "lex_k": _LEXICAL_DEPTH})
+
+    selected = rank_fusion(
+        {"document": document, "heading": heading, "lexical": lexical}, top_k=top_k,
     )
-    return selected
+    logger.info(
+        "Table selection: %d tables via fusion (document=%d, heading=%d, lexical=%d) "
+        "for: %.80s", len(selected), len(document), len(heading), len(lexical), question,
+    )
+    # Fusion can only be empty if every channel was, in which case the dense
+    # list is empty too — the `or` is belt and braces, not a real path.
+    return selected or document[:top_k]
 
 
 async def get_known_columns(
@@ -1362,6 +1687,7 @@ async def get_known_columns(
     table_names:   list[str],
     db:            AsyncSession,
     clearance:     Optional[Clearance] = None,
+    question:      Optional[str] = None,
 ) -> dict[str, set[str]]:
     """
     Returns {table_name: {column_name, ...}} for exactly the columns that get
@@ -1406,16 +1732,37 @@ async def get_known_columns(
               -- legitimate reference to a restricted column is reported as a
               -- hallucination and the turn fails for a reason nobody can see.
               AND (NOT :hide_restricted OR sensitivity_tag IS DISTINCT FROM 'restricted')
+              -- Binary columns: hidden from the DDL, so hidden here too (see
+              -- BINARY_COLUMN_TYPE_PATTERN). Same matched-pair rule.
+              AND NOT (lower(coalesce(data_type, '')) ~ :binary_type_re)
         """),
         {
             "ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name,
             "tables": table_names,
             "hide_restricted": hide_restricted_columns(clearance),
+            "binary_type_re": BINARY_COLUMN_TYPE_PATTERN,
         },
     )
     known: dict[str, set[str]] = {}
     for r in result.mappings().all():
         known.setdefault(r["table_name"], set()).add(r["column_name"])
+
+    # PARITY, and it is load-bearing. This set defines what
+    # find_hallucinated_columns treats as legitimate; build_schema_context
+    # defines what the model was SHOWN. If pruning applied to one and not the
+    # other, a perfectly valid column reference would be reported as a
+    # hallucination. Both call the SAME selector with the SAME arguments, so
+    # they cannot drift.
+    keep = await column_pruner.select_ddl_columns(
+        datasource_id=datasource_id, schema_name=schema_name,
+        tenant_id=tenant_id, table_names=table_names,
+        question=question, db=db,
+    )
+    if keep is not None:
+        known = {
+            t: {c for c in cs if c.upper() in keep.get(t.upper(), set())}
+            for t, cs in known.items()
+        }
     return known
 
 
@@ -1517,6 +1864,7 @@ async def build_schema_context(
     db:            AsyncSession,
     engine:        str = "postgresql",   # NEW — controls Oracle identifier quoting
     clearance:     Optional[Clearance] = None,
+    question:      Optional[str] = None,
 ) -> tuple[str, list[dict]]:
     """
     Build the schema context string passed to the LLM.
@@ -1576,17 +1924,37 @@ async def build_schema_context(
               -- output goes to one caller, so a cleared one may see it.
               -- get_known_columns must be called with the same clearance.
               AND (NOT :hide_restricted OR sensitivity_tag IS DISTINCT FROM 'restricted')
+              -- Photos / documents / files are never offered to the model —
+              -- see BINARY_COLUMN_TYPE_PATTERN. get_known_columns filters the
+              -- same way.
+              AND NOT (lower(coalesce(data_type, '')) ~ :binary_type_re)
             ORDER BY table_name, column_name
         """),
         {
             "ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name,
             "tables": table_names,
             "hide_restricted": hide_restricted_columns(clearance),
+            "binary_type_re": BINARY_COLUMN_TYPE_PATTERN,
         },
     )
     col_annots: dict[str, list[dict]] = {}
     for r in ca_result.mappings().all():
         col_annots.setdefault(r["table_name"], []).append(dict(r))
+
+    # Phase 3. The same selector get_known_columns calls — see the parity note
+    # there. None means "show everything", which is the pre-Phase-3 DDL byte
+    # for byte.
+    keep = await column_pruner.select_ddl_columns(
+        datasource_id=datasource_id, schema_name=schema_name,
+        tenant_id=tenant_id, table_names=table_names,
+        question=question, db=db,
+    )
+    if keep is not None:
+        col_annots = {
+            t: [c for c in cs if str(c.get("column_name", "")).upper()
+                in keep.get(t.upper(), set())]
+            for t, cs in col_annots.items()
+        }
 
     # Fetch relationships.
     #
@@ -1602,7 +1970,10 @@ async def build_schema_context(
     # schema_graph.py::find_join_paths_sync for the AGE side of the same bug.
     rel_result = await db.execute(
         text("""
-            SELECT from_table, from_column, to_table, to_column, relationship_type
+            -- join_condition carries composite/derived joins verbatim
+            -- (migration 025); NULL means the column pair joins with '='.
+            SELECT from_table, from_column, to_table, to_column, relationship_type,
+                   join_condition
             FROM table_relationships
             WHERE datasource_id = :ds_id AND tenant_id = :tid
               AND schema_name = :schema
@@ -1833,6 +2204,22 @@ async def _get_join_paths(
     # direction-agnostic (table, column) key, which is what keeps this from
     # reintroducing the duplicate spam that made pre-dedup logs report 54
     # edges for what was really a handful.
+    # An AGE edge knows only its (table, column) pair — the graph carries no
+    # join_condition (migration 025) — so a composite join arriving from AGE
+    # would render as the equality it explicitly is NOT. Overlay the condition
+    # from the relationship rows, which are the source of truth for it, before
+    # dedup picks whichever copy it sees first.
+    conditions = {
+        edge_key(r): r["join_condition"]
+        for r in fallback_edges
+        if r.get("join_condition")
+    }
+    if conditions:
+        age_edges = [
+            {**e, "join_condition": e.get("join_condition") or conditions.get(edge_key(e))}
+            for e in age_edges
+        ]
+
     edges = dedup_edges(age_edges + fallback_edges)
     logger.warning(
         "Join paths for tables %s: %d edge(s) — %d from Apache AGE (multi-hop), "
@@ -1885,7 +2272,13 @@ def build_sql_prompt(
         to_col   = path.get("to_column",   "")
         from_tbl = path.get("from_table",  "")
         to_tbl   = path.get("to_table",    "")
-        if from_col and to_col:
+        # An explicit condition WINS over the column pair. A relationship that
+        # carries one is precisely a relationship whose columns do NOT join
+        # with '=' (a composite or derived key — migration 025), so rendering
+        # the pair instead would hand the model a join that matches nothing.
+        if path.get("join_condition"):
+            join_lines.append(f"    {path['join_condition']}")
+        elif from_col and to_col:
             if is_oracle:
                 # Both table and column names must be double-quoted for Oracle.
                 ft = _oracle_quote(from_tbl)
@@ -1899,8 +2292,6 @@ def build_sql_prompt(
                 join_lines.append(
                     f"    {schema_name}.{from_tbl}.{from_col} = {schema_name}.{to_tbl}.{to_col}"
                 )
-        elif path.get("join_condition"):
-            join_lines.append(f"    {path['join_condition']}")
 
     join_block = (
         "\n".join(join_lines)
@@ -1974,6 +2365,56 @@ def build_sql_prompt(
         f"for ALL string comparisons in WHERE clauses (=, !=, <>, IN, NOT IN). This "
         f"ensures case-insensitive matching so 'conventional', 'Conventional', and "
         f"'CONVENTIONAL' all match. Example: WHERE UPPER(productType) = UPPER('conventional')\n"
+        # Measured: "details of <name>" sometimes produced an exact `=` match
+        # and found 0 rows for an employee who exists — the stored name carried
+        # an extra part (a prefix/title) the user never typed. Word-by-word
+        # LIKE matching found them. Scoped to NAMES / free text only: codes,
+        # statuses and other fixed values keep exact matching above.
+        f"   EXCEPTION — searching by a PERSON'S or ENTITY'S NAME, or any other "
+        f"free text the user typed: names are often stored with prefixes, titles, "
+        f"middle names or extra parts (e.g. 'MD. KARIM HOSSAIN'), so an exact '=' "
+        f"silently finds nothing. Match EACH word of the name separately with LIKE, "
+        f"joined by AND: WHERE UPPER(name_col) LIKE '%KARIM%' AND UPPER(name_col) "
+        f"LIKE '%HOSSAIN%'. Keep exact '=' for codes, statuses and other fixed values.\n"
+        # Measured: "Who had the most absences in 2023?" produced a ranking over
+        # EVERY year in the table — the year filter was simply left out — and
+        # returned a lifetime total (1,153) as if it were the 2023 figure.
+        # A wrong number that looks plausible is worse than an error.
+        f"   EVERY FILTER THE QUESTION STATES MUST APPEAR IN THE SQL — especially "
+        f"the time period. If the question names a year, month, quarter or date "
+        f"range, the WHERE clause must restrict to it, even for a \"top N\" or "
+        f"\"who had the most\" ranking.\n"
+        # Measured: two employees are named "Mahamudul Hasan" (000352 and
+        # 000445). A name filter with a bare aggregate silently adds different
+        # people together and reports the sum as one person's figure.
+        f"   When an aggregate filters a PERSON by name, GROUP BY that person's "
+        f"identifier and name as well, so two people with similar names appear as "
+        f"separate rows instead of being added together.\n"
+        # Measured twice in one run: "how many days was X present in April" and
+        # "how many employees were present on 15 May" both dropped the present
+        # flag and counted every row for that person/day (30 instead of 18,
+        # 160 instead of 154). The status word IS the question.
+        f"   A STATE OR STATUS WORD IN THE QUESTION IS A FILTER — present, absent, "
+        f"late, on leave, approved, active, cancelled. Find the column that records "
+        f"that state (usually a 0/1 flag or a status code, described in the schema "
+        f"above) and put it in the WHERE clause. Counting every row for the person "
+        f"or day instead answers a different question.\n"
+        # Measured: "who had the most absences in 2023" chose an
+        # approval-application table over the daily attendance table whose own
+        # description says it is authoritative for counting absent days.
+        f"   If a table's description says it is AUTHORITATIVE for this kind of "
+        f"question, or says to PREFER it (or to avoid another table), follow that "
+        f"instruction — it was written by someone who knows the data.\n"
+        # Measured repeatedly: "late arrivals BY DIVISION NAME" grouped by the
+        # raw code and answered "DV0310 — 52". The counts were right and the
+        # answer was unusable; nobody knows which division DV0310 is. The join
+        # it needs is listed under 'Join Relationships' every time.
+        f"   NAMES, NOT CODES — if the question asks for a NAME, TITLE or "
+        f"DESCRIPTION of something the table stores as a CODE (division, "
+        f"designation, grade, branch, status), JOIN the lookup table from "
+        f"'Join Relationships' and select the description column. Select the code "
+        f"as well if it helps, but never return the code alone when a name was "
+        f"asked for.\n"
         f"5. If a column description mentions a default/required filter, apply it "
         f"UNLESS the user's CURRENT question explicitly asks to remove, ignore, or "
         f"include all values for that filter (e.g. \"all statuses\", \"regardless of "
@@ -1990,6 +2431,16 @@ def build_sql_prompt(
         f"(e.g. AS total_deposits, not AS \"SUM(amount)\"). ORDER BY the date column "
         f"(chronological order) or the metric (for rankings) so points/bars plot in "
         f"a sensible sequence.\n"
+        # RECORD DETAILS — measured: "give me all details on him" against a
+        # 116-column employee table produced either SELECT * (which fetched
+        # photo BLOBs) or a hand-written list of every column that fell into a
+        # repetition loop and was cut off mid-identifier. Neither is a useful
+        # answer; a readable profile of the key fields is.
+        f"   RECORD DETAILS — for \"all details\", \"everything about\" or \"full "
+        f"profile\" of a specific record, select the 15-20 most informative columns: "
+        f"identifiers, names, key dates, status, amounts, and the readable "
+        f"description of coded columns via their lookup joins. Never SELECT *, never "
+        f"list every column of a wide table, never repeat a column.\n"
         f"8. ROW LIMIT — apply a small row limit (Oracle: FETCH FIRST 20 ROWS ONLY; "
         f"other engines: LIMIT 20) ONLY when the question explicitly asks for a "
         f"ranked subset (\"top N\", \"bottom N\", \"best/worst\", \"highest/lowest\"). "

@@ -80,6 +80,10 @@ _EXPECTED_SQL_FILES = [
     "022_create_api_keys.sql",              # M11 external API
     "023_add_datasource_updated_action.sql",
     "024_token_usage_cost_accuracy.sql",
+    "025_relationship_join_condition.sql",
+    "026_hybrid_retrieval.sql",
+    "027_retrieval_index_integrity.sql",
+    "028_display_label_column.sql",
 ]
 
 
@@ -280,7 +284,7 @@ _ALEMBIC_CREATED_TABLES = {
     # 0012_knowledge_graph_postgres — the Neo4j → Postgres discovery move.
     "kg_column_embeddings",
     "kg_relationship_candidates",
-    # 0014_auth_sessions — server-side BFF login sessions (oversized-cookie fix).
+    # 0020_auth_sessions — server-side BFF login sessions (oversized-cookie fix).
     "auth_sessions",
 }
 

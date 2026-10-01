@@ -119,6 +119,13 @@ def _initial_state(
         "db_config":        {},
         "intent":           "",
         "intent_reason":    "",
+        "route":                  "",
+        "relation":               "",
+        "intent_contract":        None,
+        "intent_source":          "",
+        "clarification_question": "",
+        "clarification_reason":   "",
+        "result_operation":       "",
         "selected_tables":  [],
         "schema_context":   "",
         "join_paths":       [],
@@ -141,6 +148,14 @@ def _initial_state(
         "exec_ms":          0,
         "execution_error":  "",
         "exec_retry_count": 0,
+        # These five are declared in NLQueryState but were never seeded, so
+        # they worked only because every reader happens to use .get(). Seeded
+        # now so the "every key present from the start" contract is true.
+        "viz_only":           False,
+        "critic_verdict":     "",
+        "critic_feedback":    "",
+        "critic_issues":      [],
+        "critic_retry_count": 0,
         "visualization":    None,
         "narrative":         "",
         "narrative_summary": "",

@@ -81,7 +81,7 @@ the frontend hint that greys out chat-only models when picking `sql`.
 from __future__ import annotations
 
 import logging
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, Union
 
 import httpx
 from langchain_core.embeddings import Embeddings
@@ -115,7 +115,41 @@ Purpose = Literal["sql", "narrative", "annotation"]
 # roughly 2x the observed worst case, and costs nothing when unused — max_tokens
 # is a ceiling, not an allocation, so a model that stops early is never billed
 # for the headroom.
-_REASONING_HEADROOM_TOKENS = 2048
+#
+# RAISED 2048 -> 8192, because 2048 was sized against ONE model and the TYPICAL
+# case, and the failure it misses is silent.
+#
+# What went wrong: an eval run on z-ai/glm-5.2 logged
+#   "Empty streamed completion (prompt 34764 chars, 1252 chunks, finish='length')"
+# three times inside a single case. finish='length' with empty content means the
+# model spent its entire budget on hidden reasoning and never reached the
+# answer. gpt-oss-120b, which this constant was calibrated on, produced ZERO
+# empties across all 30 cases.
+#
+# What it is NOT: a typical-case shortfall. Measured directly on a real
+# 57,581-char DDL prompt at effort="low" — bigger than the one that failed —
+# both models finished comfortably inside the old ceiling:
+#
+#   z-ai/glm-5.2         completion 826   reasoning 558   finish=stop
+#   openai/gpt-oss-120b  completion 414   reasoning 202   finish=stop
+#
+# So reasoning length is highly variable per call, and the old ceiling was
+# roughly 5x the median spend but still inside the tail. A ceiling sized on the
+# median of one model is not a ceiling.
+#
+# Why raising it is nearly free: max_tokens is a ceiling, not an allocation
+# (the paragraph above), so an unused 8192 is never billed. It is charged
+# against the model's context window, where there is ample room — glm-5.2
+# offers 1,048,576 tokens and gpt-oss-120b 131,072, against prompts measured
+# here at ~17k.
+#
+# Why the failure is worth this much care: an exhausted budget does not raise.
+# It returns empty content, which sql_generator retries (once non-streamed,
+# then through the graph's retry cycle), so the symptom is a slow, expensive
+# run with degraded answers — and, if it happens during an evaluation, a
+# MODEL that looks worse than it is. Any reasoning-heavy model swapped in via
+# the M9 Settings modal hits this the same way.
+_REASONING_HEADROOM_TOKENS = 8192
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -131,7 +165,10 @@ async def get_chat(
     temperature: float = 0.0,
     num_predict: Optional[int] = None,
     stop: Optional[list[str]] = None,
-    format: Optional[str] = None,
+    # "json" for JSON mode, or a JSON Schema dict for schema-constrained
+    # output (the intent classifier). Ollama receives either natively; the
+    # OpenRouter builder translates both to OpenAI's response_format.
+    format: Optional[Union[str, dict[str, Any]]] = None,
     # OpenRouter reasoning-model effort. "low" (default) keeps hidden
     # chain-of-thought from eating the content budget — correct for generation,
     # which is grounded by explicit context. REVIEW/judgement tasks (the V2
@@ -327,10 +364,47 @@ async def get_embeddings(*, tenant_id: str, db: AsyncSession) -> Embeddings:
     )
 
 
+async def get_embed_fingerprint(*, tenant_id: str, db: AsyncSession) -> str:
+    """
+    Identify WHICH embedder `get_embeddings()` would return, as "provider:model".
+
+    Stored alongside every vector in `m3_table_embeddings.embed_model` so
+    `context_builder.needs_reembed()` can tell that a vector is stale because
+    the MODEL changed, not the document. Without it, switching the embed model
+    in the M9 Settings modal leaves every stored vector in place — no document
+    changed — and the index silently ends up holding vectors from two models
+    whose distances are not comparable.
+
+    Resolved from the same `get_effective_config` call `get_embeddings` uses,
+    rather than read off the returned object, because index_schema needs the
+    fingerprint BEFORE it knows whether anything must be embedded at all (the
+    embedder is only constructed when there is pending work).
+
+    The provider is part of the string on purpose: the same model name served
+    by Ollama and by OpenRouter is not guaranteed to produce identical vectors.
+    """
+    from app.modules.model_config import service as model_cfg_service
+
+    cfg = await model_cfg_service.get_effective_config(tenant_id=tenant_id, db=db)
+
+    if cfg.provider_embed == "openrouter" and cfg.use_cloud:
+        return f"openrouter:{cfg.openrouter_embed_model}"
+    return f"ollama:{cfg.ollama_embed_model}"
+
+
 # ─────────────────────────────────────────────────────────────────────────
 # Builders — split out so the two branches read linearly rather than as
 # one deeply nested conditional in get_chat().
 # ─────────────────────────────────────────────────────────────────────────
+
+# Per-purpose KV-cache cap for LOCAL models, read through a lambda so tests
+# (and a live settings change) see the current value rather than one bound at
+# import time. A purpose absent from this map is uncapped.
+_PURPOSE_NUM_CTX = {
+    "narrative":  lambda: settings.ollama_narrative_num_ctx,
+    "sql":        lambda: settings.ollama_sql_num_ctx,
+    "annotation": lambda: settings.ollama_sql_num_ctx,
+}
 
 
 def _build_ollama_chat(
@@ -341,7 +415,7 @@ def _build_ollama_chat(
     temperature: float,
     num_predict: Optional[int],
     stop: Optional[list[str]],
-    format: Optional[str],
+    format: Optional[Union[str, dict[str, Any]]],
     extra_kwargs: dict[str, Any],
 ) -> ChatOllama:
     model_name = model_override or getattr(cfg, f"ollama_{purpose}_model")
@@ -367,6 +441,14 @@ def _build_ollama_chat(
         kwargs["stop"] = stop
     if format:
         kwargs["format"] = format
+    # Cap the KV cache per purpose — see settings.ollama_narrative_num_ctx /
+    # ollama_sql_num_ctx. Ollama otherwise allocates the model's full default
+    # window (up to 256k on the coder models), which does not fit on a shared
+    # host. A caller that passes its own num_ctx (the intent classifier does)
+    # keeps it, via the update() below.
+    num_ctx = _PURPOSE_NUM_CTX.get(purpose, lambda: 0)()
+    if num_ctx > 0:
+        kwargs["num_ctx"] = num_ctx
     kwargs.update(extra_kwargs)
     return ChatOllama(**kwargs)
 
@@ -380,7 +462,7 @@ def _build_openrouter_chat(  # noqa: PLR0913
     temperature: float,
     num_predict: Optional[int],
     stop: Optional[list[str]],
-    format: Optional[str],
+    format: Optional[Union[str, dict[str, Any]]],
     extra_kwargs: dict[str, Any],
 ) -> "ChatOpenAI":
     if ChatOpenAI is None:  # pragma: no cover
@@ -456,6 +538,25 @@ def _build_openrouter_chat(  # noqa: PLR0913
             "X-Title":      "InsightX",
         },
     }
+
+    # EVAL DETERMINISM - pin the upstream provider when asked.
+    #
+    # MERGE into extra_body, never replace it: the dict above already carries
+    # {'usage': {'include': True}}, which is what makes OpenRouter report its
+    # own authoritative cost. Dropping that silently reverts cost figures to
+    # estimates - a bug this file has already had once.
+    #
+    # `order` + allow_fallbacks=false is a DIRECT provider choice, not the
+    # provider.require_parameters capability filter warned about below, which
+    # matched no provider and 404'd every request.
+    if settings.openrouter_pinned_provider:
+        kwargs["extra_body"] = {
+            **kwargs.get("extra_body", {}),
+            "provider": {
+                "order": [settings.openrouter_pinned_provider],
+                "allow_fallbacks": False,
+            },
+        }
     if num_predict is not None:
         # ── Reasoning-model token accounting ────────────────────────────────
         # `num_predict` values across this codebase (50, 64, 256, 512, 1024)
@@ -540,6 +641,17 @@ def _build_openrouter_chat(  # noqa: PLR0913
         # intent-classifier node (the main JSON consumer) already has a
         # heuristic fallback that recovers from a non-JSON response.
         kwargs.setdefault("model_kwargs", {})["response_format"] = {"type": "json_object"}
+    elif isinstance(format, dict):
+        # A JSON Schema. Previously only the string "json" was translated, so a
+        # schema passed on this path was SILENTLY DROPPED and the model
+        # answered unconstrained. strict=False because OpenAI strict mode
+        # demands every property be required with no free-form defaults, and
+        # many OpenRouter upstreams implement only a subset of it; the caller
+        # validates the reply with Pydantic regardless.
+        kwargs.setdefault("model_kwargs", {})["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {"name": "structured_output", "schema": format, "strict": False},
+        }
     kwargs.update(extra_kwargs)
     return ChatOpenAI(**kwargs)
 

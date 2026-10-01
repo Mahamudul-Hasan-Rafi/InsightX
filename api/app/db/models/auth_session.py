@@ -41,7 +41,7 @@ SECURITY SHAPE
   credentials use). The tokens are bearer credentials and must never sit in
   the metadata DB in plaintext.
 
-See alembic/versions/0014_auth_sessions.py — the canonical DDL.
+See alembic/versions/0020_auth_sessions.py — the canonical DDL.
 """
 from datetime import datetime
 from typing import Optional

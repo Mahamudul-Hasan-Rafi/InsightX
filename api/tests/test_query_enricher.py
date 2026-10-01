@@ -148,8 +148,18 @@ def test_enrichment_never_reaches_the_sql_prompt():
 
     assert "enrich_question" in selector, "R1 must be wired into table_selector"
     assert "build_embedding_text" in selector
-    # The enriched text must be what is embedded...
-    assert "aembed_query(embed_text)" in selector
+    # The enriched text must be what RETRIEVAL ranks on.
+    #
+    # This used to assert `aembed_query(embed_text)`, back when the node ran its
+    # own dense query and embedded the text itself. Table selection now
+    # delegates to context_builder.select_relevant_tables(), which embeds
+    # whatever `question` it is handed, so the property is expressed by what the
+    # node PASSES rather than by where the embed call sits. The safety property
+    # below is unchanged and is the one that actually matters.
+    assert "retrieval_text = build_embedding_text(" in selector
+    assert "question=retrieval_text" in selector, (
+        "the enriched text must be what is handed to table selection"
+    )
     # ...and must not appear anywhere in the generation path.
     for name, src in (("sql_generator", generator), ("context_builder", ctx)):
         assert "enrich_question" not in src, f"enrichment leaked into {name}"

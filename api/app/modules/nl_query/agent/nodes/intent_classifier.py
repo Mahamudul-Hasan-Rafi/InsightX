@@ -21,6 +21,20 @@ Strategy
    the LLM is unavailable or returns unparseable output.
 
 The node returns only the fields it updates; LangGraph merges them into state.
+
+MODES (settings.intent_classifier_mode)
+───────────────────────────────────────
+Everything above describes the LEGACY classifier, kept verbatim in
+_legacy_classify() so that legacy mode is a true rollback.
+
+  legacy  — _legacy_classify routes the turn.
+  shadow  — _legacy_classify routes the turn; the structured classifier
+            (nl_query/intent/classifier.py) runs in the background and logs its
+            decision beside it for comparison.
+  active  — the structured classifier routes the turn.
+
+This node only runs for turns export_detector_node (now the first node) did not
+already decide deterministically.
 """
 
 from __future__ import annotations
@@ -34,9 +48,13 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.llm_factory import get_chat
 from app.modules.nl_query import context_builder
 from app.modules.nl_query.agent.state import NLQueryState
+from app.modules.nl_query.intent.classifier import classify_turn, schedule_shadow_classification
+from app.modules.nl_query.intent.history import glossary_term_names
+from app.modules.nl_query.previous_result import load_previous_result_meta
 
 logger = logging.getLogger(__name__)
 
@@ -160,15 +178,49 @@ async def intent_classifier_node(
     state: NLQueryState,
     config: RunnableConfig,
 ) -> dict[str, Any]:
-    """
-    LangGraph node — classifies the user question into one of 8 intent classes.
+    """LangGraph node — dispatches on settings.intent_classifier_mode (see module docstring)."""
+    db: AsyncSession = config["configurable"]["db"]
+    mode = settings.intent_classifier_mode
+    messages = state.get("messages") or []
+    glossary_terms = glossary_term_names(state.get("glossary_context", ""))
 
-    Uses ChatOllama with format="json" to constrain output to valid JSON.
-    Falls back to heuristic classification on any LLM failure.
+    if mode == "active":
+        decision = await classify_turn(
+            question=state["question"],
+            messages=messages,
+            previous_result=await load_previous_result_meta(state.get("conversation_id", ""), db),
+            tenant_id=state["tenant_id"],
+            db=db,
+            glossary_terms=glossary_terms,
+            export_format_hint=state.get("export_format", ""),
+        )
+        return decision.to_state()
+
+    legacy = await _legacy_classify(state, db)
+    if mode == "shadow" and state.get("conversation_id"):
+        # Chat turns only: the stateless REST endpoint and the eval harness have
+        # no conversation, so a shadow comparison there would measure nothing
+        # the new classifier is for.
+        schedule_shadow_classification(
+            question=state["question"],
+            messages=messages,
+            glossary_terms=glossary_terms,
+            export_format_hint=state.get("export_format", ""),
+            tenant_id=state["tenant_id"],
+            conversation_id=state["conversation_id"],
+            legacy_intent=legacy["intent"],
+        )
+    return legacy
+
+
+async def _legacy_classify(state: NLQueryState, db: AsyncSession) -> dict[str, Any]:
+    """
+    The original single-label classifier, unchanged. Classifies the question
+    into one of 8 intent classes with ChatOllama format="json", falling back to
+    heuristic classification on any LLM failure.
     """
     question  = state["question"]
     tenant_id = state["tenant_id"]
-    db: AsyncSession = config["configurable"]["db"]
 
     # Short, pronoun-heavy follow-ups ("what about last year", "break that
     # down by branch") can be misread as ambiguous/conversational if classified

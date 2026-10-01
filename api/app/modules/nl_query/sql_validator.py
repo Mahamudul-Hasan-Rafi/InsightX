@@ -111,6 +111,18 @@ class ValidationResult:
     error:    Optional[str] = None
 
 
+# Fed to the SQL model's retry prompt (sql_generator_node appends
+# state["syntax_error"]) when the generated SQL was cut off mid-token — see
+# the TokenError branch in validate_sql. Worded as an instruction, because the
+# fix is a shorter query, not a corrected token.
+TRUNCATED_SQL_ERROR = (
+    "SQL syntax error: the SQL was cut off before it finished (an unterminated "
+    "quote or identifier) — it was too long. Write a much shorter query: select "
+    "only the columns the question needs (at most 20), never list every column "
+    "of a table, and never repeat a column."
+)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # SQL extraction from LLM output
 # ─────────────────────────────────────────────────────────────────────────────
@@ -257,6 +269,51 @@ def _strip_stray_fence(sql: str) -> str:
 # Main validation entry point
 # ─────────────────────────────────────────────────────────────────────────────
 
+def repair_single_group_order_by(statement) -> bool:
+    """
+    Remove an ORDER BY from a query that returns exactly ONE row.
+
+    `SELECT COUNT(*) ... ORDER BY attendance_date` is invalid on Oracle
+    (ORA-00937: not a single-group group function) and meaningless everywhere
+    else: a one-row result has nothing to order. Measured with
+    qwen3-coder:30b, this one habit produced TEN of the ten Oracle errors in a
+    benchmark run, each burning the retry budget and ending as "I wasn't able
+    to get a working query" — for SQL whose WHERE clause was entirely correct.
+
+    Repaired rather than reported: there is exactly one correct fix, the intent
+    is unambiguous, and spending two model round trips to rediscover it serves
+    nobody.
+
+    Fires only when ALL hold, so a legitimate ORDER BY is never lost:
+      * every selected expression is an aggregate (no bare columns),
+      * there is no GROUP BY — with one, the result is many rows and the
+        ORDER BY is meaningful,
+      * the ORDER BY names a column that is not itself aggregated.
+
+    Returns True when it changed the statement.
+    """
+    select = statement.find(exp.Select)
+    if select is None or select.args.get("group"):
+        return False
+    order = select.args.get("order")
+    if order is None:
+        return False
+
+    projections = select.expressions or []
+    if not projections:
+        return False
+    if not all(p.find(exp.AggFunc) for p in projections):
+        return False
+
+    # ORDER BY over aggregates only (ORDER BY COUNT(*)) is legal; one naming a
+    # plain column is the broken case.
+    if not any(e.find(exp.Column) and not e.find(exp.AggFunc) for e in order.expressions):
+        return False
+
+    select.set("order", None)
+    return True
+
+
 def validate_sql(raw_sql: str, engine: str = "postgresql") -> ValidationResult:
     """
     Validate SQL produced by the LLM.
@@ -300,7 +357,29 @@ def validate_sql(raw_sql: str, engine: str = "postgresql") -> ValidationResult:
     dialect = _DIALECT_MAP.get(engine, "postgres")
     try:
         statements = sqlglot.parse(sql, dialect=dialect, error_level=sqlglot.ErrorLevel.RAISE)
-    except sqlglot.errors.ParseError as e:
+    except sqlglot.errors.TokenError:
+        # The TOKENIZER failed, before any parsing — almost always because the
+        # SQL was CUT OFF mid-token (an unterminated quote or identifier).
+        # Measured: asked for "all details" on a 116-column employee table,
+        # the model listed every column, fell into a repetition loop
+        # ("PYMARTST", "PYMARTST", …) and hit its output-token limit.
+        #
+        # TokenError is a SIBLING of ParseError (both subclass SqlglotError),
+        # so the handler below never caught it: the exception escaped
+        # syntax_validator_node, aborted the pipeline without using its
+        # bounded retry loop, and showed the raw sqlglot text to the user.
+        #
+        # Returned as an ordinary syntax error so the retry loop runs. The
+        # message deliberately does NOT echo the SQL back (sqlglot's own
+        # message repeats the whole runaway column list) and tells the model
+        # what to change.
+        return ValidationResult(
+            is_valid=False,
+            sql=sql,
+            error=TRUNCATED_SQL_ERROR,
+        )
+    except sqlglot.errors.SqlglotError as e:
+        # ParseError and any other sqlglot failure: a normal syntax error.
         # sqlglot error messages contain ANSI codes AND quote back the
         # surrounding SQL text verbatim — including any stray fence marker
         # that caused the parse failure in the first place. This error
@@ -335,6 +414,10 @@ def validate_sql(raw_sql: str, engine: str = "postgresql") -> ValidationResult:
     # At this point statements[0] is guaranteed not-None because of the
     # filtering above. Still guard attribute access when re-rendering.
     statement = statements[0]
+    # Repaired BEFORE re-rendering, so the executor never sees the form Oracle
+    # rejects — see repair_single_group_order_by().
+    if repair_single_group_order_by(statement):
+        logger.info("Dropped a meaningless ORDER BY from a single-group aggregate.")
     try:
         sql = statement.sql(dialect=dialect)
     except Exception:
@@ -721,3 +804,162 @@ def map_output_columns(
                 bindings.setdefault(out_name, set()).update(t for t in targets if t)
 
     return bindings, source_tables, has_star
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Filter carry-over on a refinement turn
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# MEASURED, on a real two-turn conversation:
+#
+#   T1  "How many holidays were there in March 2023?"
+#       SELECT COUNT(*) ... WHERE EXTRACT(YEAR FROM "PYHOLDTE") = 2023
+#                             AND EXTRACT(MONTH FROM "PYHOLDTE") = 3     -> 3
+#   T2  "and in April?"
+#       SELECT COUNT(*) ... WHERE EXTRACT(MONTH FROM "PYHOLDTE") = 4     -> 37
+#
+# 37 holidays in one April, when March had 3. The month moved and the YEAR
+# predicate silently vanished, so it counted every April in the table. The
+# narrative stated it as fact: "the exact count for the month of April".
+#
+# This is NOT a context problem. format_conversation_history() renders the
+# previous SQL into the prompt verbatim, and sql_history_for() scoped it
+# correctly for a refinement. The model had the right SQL in front of it and
+# dropped a conjunct while editing.
+#
+# WHY A STRUCTURAL CHECK RATHER THAN A BETTER PROMPT OR A CRITIC
+# ──────────────────────────────────────────────────────────────
+# The LLM semantic critic's single most frequent complaint was literally
+# "MISSING FILTERS" - and it was measured NET HARMFUL (+25 points from turning
+# it off) because it cried wolf on queries that were correct. It was guessing
+# at missing filters from the question text alone.
+#
+# Here both SQL statements exist. "Did this predicate survive?" is arithmetic
+# over two parse trees, not a judgement, so it belongs in code - the same
+# lesson the intent guards learned.
+#
+# THE KEY DISTINCTION: a refinement is SUPPOSED to change predicate VALUES.
+# "do the same for 2022" changes YEAR from 2023 to 2022 and that is the whole
+# point. So this keys on the COLUMN, never the value: a column that had a
+# predicate and now has none is the defect; a column whose value changed is the
+# feature.
+
+# EXTRACT(YEAR FROM col) and EXTRACT(MONTH FROM col) are different filters on
+# the same column, so the part is part of the key. Without this, changing the
+# month would look like the year surviving.
+_DATE_PART_WORDS = {
+    "YEAR": ("year", "annual", "yearly"),
+    "MONTH": ("month", "monthly"),
+    "DAY": ("day", "daily", "date"),
+    "QUARTER": ("quarter", "quarterly"),
+    "WEEK": ("week", "weekly"),
+}
+
+
+def _predicate_key(node) -> Optional[str]:
+    """
+    A stable name for what a comparison filters on.
+
+    "PYHOLDTE"                      -> PYHOLDTE
+    EXTRACT(YEAR FROM "PYHOLDTE")   -> PYHOLDTE:YEAR
+    TRUNC(e."PYJOINDT")             -> PYJOINDT
+    """
+    cols = list(node.find_all(exp.Column))
+    if not cols:
+        return None
+    name = str(cols[0].this).strip('"').upper()
+    for extract in node.find_all(exp.Extract):
+        part = str(extract.this).strip('"').upper()
+        if part:
+            return f"{name}:{part}"
+    return name
+
+
+def where_bindings(sql: str, dialect: str = "oracle") -> Optional[dict[str, set[str]]]:
+    """
+    {predicate key -> the literal values compared against it} across WHERE and
+    HAVING. None when the SQL will not parse — callers must fail OPEN, because a
+    parse failure says nothing about whether a filter was dropped.
+    """
+    try:
+        tree = sqlglot.parse_one(sql, read=dialect)
+    except Exception:
+        return None
+    if tree is None:
+        return None
+
+    bindings: dict[str, set[str]] = {}
+    clauses = list(tree.find_all(exp.Where)) + list(tree.find_all(exp.Having))
+    for clause in clauses:
+        for cmp_type in (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE,
+                         exp.Like, exp.ILike, exp.In, exp.Between):
+            for node in clause.find_all(cmp_type):
+                key = _predicate_key(node.this) if node.this is not None else None
+                if not key:
+                    key = _predicate_key(node)
+                if not key:
+                    continue
+                values = {str(lit.this).strip().upper()
+                          for lit in node.find_all(exp.Literal)}
+                bindings.setdefault(key, set()).update(values)
+    return bindings
+
+
+def _source_table_names(sql: str, dialect: str = "oracle") -> set[str]:
+    try:
+        tree = sqlglot.parse_one(sql, read=dialect)
+    except Exception:
+        return set()
+    return {str(t.name).strip('"').upper() for t in tree.find_all(exp.Table) if t.name}
+
+
+def dropped_filters(
+    previous_sql: str, new_sql: str, follow_up: str, dialect: str = "oracle",
+) -> list[str]:
+    """
+    Predicates present in `previous_sql` and absent from `new_sql` that the user
+    never asked to remove. Empty list means nothing was silently lost.
+
+    FAILS OPEN on every uncertainty — an unparseable statement, no previous SQL,
+    or a query whose tables changed. A false alarm costs one regeneration; a
+    false silence is a wrong number presented as fact, so the check only speaks
+    when it is sure.
+
+    A dropped predicate is EXCUSED when the follow-up mentions:
+      * the column name           "ignore PYHOLDTE"
+      * one of its values         "not just 2023"
+      * the date part             "across all years"
+      * an explicit widening      "all", "every", "overall", "any", "total"
+    """
+    if not previous_sql or not new_sql:
+        return []
+    before, after = where_bindings(previous_sql, dialect), where_bindings(new_sql, dialect)
+    if before is None or after is None:
+        return []
+
+    # A refinement that changes the tables is a different question, and comparing
+    # its predicates to the previous one's is meaningless.
+    if _source_table_names(previous_sql, dialect) != _source_table_names(new_sql, dialect):
+        return []
+
+    text_ = (follow_up or "").upper()
+    widened = any(w in text_ for w in
+                  (" ALL ", "ALL ", " EVERY", "OVERALL", " ANY ", "TOTAL",
+                   "REGARDLESS", "IGNORE", "WITHOUT"))
+
+    lost: list[str] = []
+    for key, values in before.items():
+        if key in after:
+            continue                       # value may have changed - that is the point
+        column, _, part = key.partition(":")
+        if column in text_:
+            continue
+        if any(v and v in text_ for v in values):
+            continue
+        if part and any(w.upper() in text_ for w in _DATE_PART_WORDS.get(part, ())):
+            continue
+        if widened:
+            continue
+        shown = ", ".join(sorted(v for v in values if v)) or "a value"
+        lost.append(f"{key} = {shown}")
+    return sorted(lost)

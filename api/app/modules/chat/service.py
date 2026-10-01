@@ -24,10 +24,78 @@ from app.modules.nl_query.result_cache import (
     make_key as make_cache_key, should_cache,
 )
 from app.modules.nl_query.agent.graph import get_graph
+from app.modules.nl_query.intent.contract import legacy_intent_to_route
 from app.modules.nl_query.service import _initial_state
 from app.core.clearance import Clearance
 
 logger = logging.getLogger(__name__)
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# Failed turns are still recorded
+# ─────────────────────────────────────────────────────────────────────────
+
+def _json_safe(value: Any) -> Any:
+    """A JSON round trip with `default=str`: every non-JSON value becomes text."""
+    if value is None:
+        return None
+    return json.loads(json.dumps(value, default=str))
+
+
+# chat_messages.error_message is TEXT, but a raw driver/ORM exception can
+# carry a whole SQL statement and parameter dump; the UI shows one line.
+_MAX_PERSISTED_ERROR_CHARS = 1000
+
+
+async def _persist_failed_turn(
+    db: AsyncSession,
+    *,
+    conv_uuid: uuid.UUID | None,
+    question: str,
+    error: str,
+) -> str | None:
+    """
+    Record a failed turn — the user's question plus an assistant error reply —
+    in a FRESH transaction, after run_message_pipeline's generic handler has
+    rolled back everything the turn wrote.
+
+    Deliberately minimal: only the two chat_messages rows. No NLQueryHistory
+    row (the failure may BE that row's foreign key — a deleted datasource),
+    no rows/visualization (the failure may be those values), no activity log.
+
+    Best effort, and it must never raise: the caller is already reporting an
+    error, and a second failure here (the metadata DB itself being down, or
+    the conversation having been deleted mid-turn) must not replace that
+    report with a less useful one. Returns the assistant row's id, or None.
+    """
+    if conv_uuid is None:
+        return None
+    try:
+        db.add(ChatMessage(conversation_id=conv_uuid, role="user", content=question))
+        failed = ChatMessage(
+            conversation_id=conv_uuid,
+            role="assistant",
+            content="",
+            error_message=(error or "The request failed.")[:_MAX_PERSISTED_ERROR_CHARS],
+        )
+        db.add(failed)
+
+        # Same auto-title rule as a successful turn, so a conversation whose
+        # FIRST question failed is not left named "New conversation".
+        conv = await db.get(Conversation, conv_uuid)
+        if conv and conv.title == "New conversation":
+            conv.title = question[:80]
+
+        await db.flush()
+        await db.commit()
+        return str(failed.id)
+    except Exception:
+        logger.exception("Could not record the failed turn for conversation %s", conv_uuid)
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+        return None
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -197,6 +265,19 @@ async def _load_recent_history(conv_uuid: uuid.UUID, db: AsyncSession) -> list[B
             kwargs: dict[str, Any] = {"sql": row.sql} if row.sql else {}
             if feedback_by_query_id.get(row.query_id) is False:
                 kwargs["is_correct"] = False
+            # Routing metadata for the intent classifier's compact history
+            # (intent/history.py) and the topic-boundary cut in
+            # intent/context_policy.py. `route` falls back to the legacy label
+            # so turns written before routes were persisted still show one.
+            route = row.route or legacy_intent_to_route(row.intent)
+            if route:
+                kwargs["route"] = route
+            if row.relation:
+                kwargs["relation"] = row.relation
+            kwargs["failed"] = bool(row.error_message)
+            kwargs["has_result"] = bool(
+                row.sql and not row.error_message and row.rows not in (None, "", "[]")
+            )
             history.append(AIMessage(
                 content=row.narrative_summary or row.content,
                 additional_kwargs=kwargs,
@@ -638,14 +719,21 @@ async def run_message_pipeline(
                     if step:
                         yield ("step", step)
 
-                    # Emit a typed event for each meaningful node output
-                    if node_name == "intent_classifier":
+                    # Emit a typed event for each meaningful node output.
+                    # The intent can now also be decided by the deterministic
+                    # turn detector (export_detector) or revised by
+                    # previous_result (e.g. to sql_query) — emit whenever a node
+                    # actually sets one, so the client's stage label stays true.
+                    if (
+                        node_name in ("intent_classifier", "export_detector", "previous_result")
+                        and node_out.get("intent")
+                    ):
                         yield ("intent", {
                             "intent": node_out.get("intent", ""),
                             "reason": node_out.get("intent_reason", ""),
                         })
 
-                    elif node_name == "table_selector":
+                    if node_name == "table_selector":
                         tables = node_out.get("selected_tables") or []
                         yield ("tables", {"tables": tables})
 
@@ -667,7 +755,7 @@ async def run_message_pipeline(
                         if viz:
                             yield ("visualization", viz)
 
-                    elif node_name in ("result_analyzer", "chat_node", "export_detector"):
+                    elif node_name in ("result_analyzer", "chat_node", "export_detector", "previous_result"):
                         narrative = node_out.get("narrative", "")
                         if narrative:
                             # Chunks (if any) already streamed live via the
@@ -711,8 +799,19 @@ async def run_message_pipeline(
                 role="assistant",
                 content=final.get("narrative", ""),
                 narrative_summary=final.get("narrative_summary") or None,
-                visualization=final.get("visualization"),
+                # JSONB goes through a plain json.dumps with no `default=`, so
+                # ONE non-JSON value anywhere in the chart data fails this
+                # flush and rolls back the whole turn (it is where the Oracle
+                # BLOB crash surfaced). The executor now hands out only JSON
+                # values; this round-trip is the backstop that turns anything
+                # unexpected into text instead of a lost turn — the same
+                # `default=str` the `rows` column above has always had.
+                visualization=_json_safe(final.get("visualization")),
                 intent=final.get("intent"),
+                # Persisted so later turns know each turn's route and where a
+                # topic started (intent/context_policy.segment_current_topic).
+                route=final.get("route") or legacy_intent_to_route(final.get("intent")),
+                relation=final.get("relation") or None,
                 sql=final.get("generated_sql"),
                 columns=final.get("columns") or [],
                 rows=rows_json,
@@ -853,6 +952,8 @@ async def run_message_pipeline(
                         role="assistant",
                         content=final.get("narrative") or "".join(streamed_narrative_parts),
                         intent=final.get("intent"),
+                        route=final.get("route") or legacy_intent_to_route(final.get("intent")),
+                        relation=final.get("relation") or None,
                         sql=final.get("generated_sql"),
                         columns=final.get("columns") or [],
                         rows=json.dumps(final.get("rows") or [], default=str),
@@ -888,6 +989,21 @@ async def run_message_pipeline(
             except Exception:
                 pass
 
+            # The rollback above discards EVERYTHING this turn wrote —
+            # including the user's own question, which was flushed at step 1
+            # in the same transaction. So a turn that failed late (measured: an
+            # Oracle BLOB reaching the JSONB `visualization` column at the
+            # final flush) simply vanished on reload: no question, no error,
+            # while the live UI had shown both. Re-record the question and an
+            # error reply in a fresh transaction, so the conversation reads the
+            # same after a reload as it did live. Best effort — see the helper.
+            failed_message_id = await _persist_failed_turn(
+                db,
+                conv_uuid=conv_uuid,
+                question=question,
+                error=str(exc),
+            )
+
             # M7 Story 116899 — a turn that ran long and then FAILED is exactly
             # the case the notification exists for: the user very likely
             # navigated away. Safe to call here even though `db` was just
@@ -896,11 +1012,12 @@ async def run_message_pipeline(
                 tenant_id=tenant_id,
                 user_id=user_id,
                 conversation_id=conversation_id,
-                message_id=None,
+                message_id=failed_message_id,
                 question=question,
                 elapsed=time.monotonic() - started_at,
                 error=str(exc),
             )
 
-            yield ("error", {"message": str(exc)})
+            # message_id is additive: existing clients read only `message`.
+            yield ("error", {"message": str(exc), "message_id": failed_message_id or ""})
 

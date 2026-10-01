@@ -218,6 +218,16 @@ class TableRelationship(Base):
     to_table:          Mapped[str]       = mapped_column(String(255), nullable=False)
     to_column:         Mapped[str]       = mapped_column(String(255), nullable=False)
     relationship_type: Mapped[str]       = mapped_column(String(20),  nullable=False)
+    # Optional verbatim JOIN condition, for relationships that are NOT a plain
+    # column equality (migration 025). Legacy schemas join on derived keys:
+    # ORBHRM's lookup table stores '310' while the fact table stores 'DV0310',
+    # so the real condition is
+    #     PYCODMAS.PYHDRCDE || PYCODMAS.PYSOFCDE = PYATNYER.PYDIVCDE
+    #     AND PYCODMAS.PYHDRCDE = 'DV'
+    # and rendering the column pair as an equality would hand the model a join
+    # that matches nothing. NULL (the normal case, every FK) keeps the
+    # from/to columns joined with '='. See context_builder's join block.
+    join_condition:    Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     is_discovered:     Mapped[bool]      = mapped_column(Boolean,     nullable=False, default=False)
     # Provenance: 'fk_constraint' | 'manual' | 'value_overlap_verified'
     # (migration 014_add_discovery_method.sql).

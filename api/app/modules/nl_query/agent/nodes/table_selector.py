@@ -3,12 +3,30 @@ agent/nodes/table_selector.py
 ──────────────────────────────
 Selects which tables are relevant to the user question.
 
-All actual selection logic (pgvector cosine similarity search, plus the
-alphabetical/annotated-table fallback chain) lives in
-context_builder.select_relevant_tables() — the same function the
-(currently unused) SQL-preview endpoint calls. This node is a thin
-LangGraph adapter around it so there is exactly one implementation of
-"how do we pick relevant tables," instead of two copies that can drift.
+A thin LangGraph adapter around context_builder.select_relevant_tables() —
+and, as of this change, genuinely one.
+
+HISTORY, because this docstring asserted the opposite for a long time while
+the code did something else. The node used to run a SECOND copy of table
+selection: a single dense channel (`ORDER BY embedding <=> :q_vec LIMIT 12`)
+plus its own no-embeddings and embed-failure fallbacks. The hybrid's three
+fused channels — document vector, heading vector, lexical ts_rank_cd — were
+reachable only from POST /{ds}/generate, so socket chat, REST /{ds}/query and
+the external API, every path a user actually reaches, ran the weaker ranking.
+Every retrieval number in CLAUDE.md had been measured by calling
+select_relevant_tables() directly: against code no user executed.
+
+What this node still owns, and why it is not zero code:
+  * translating NLQueryState into that function's arguments;
+  * turning an empty result into _no_tables_message(), which distinguishes
+    "nothing is annotated here" from "annotated, but none permitted" — two
+    states with completely different fixes;
+  * MAX_TABLES_IN_CONTEXT, whose history is below and is why it is 12.
+
+RBAC: allowed_tables is passed THROUGH, and select_relevant_tables applies it
+inside each channel's SQL. Scoping must stay inside the ranking — a
+post-filter can return fewer than k permitted tables whenever forbidden ones
+hold ranked slots above permitted-but-lower-ranked ones.
 """
 
 from __future__ import annotations
@@ -17,15 +35,19 @@ import logging
 import uuid
 from typing import Any
 
+from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.llm_factory import get_embeddings
+from app.modules.nl_query.intent.context_policy import segment_current_topic
+from app.modules.nl_query.intent.contract import DEPENDENT_RELATIONS
 from app.modules.nl_query.query_enricher import (
     build_embedding_text, enrich_question,
 )
+from app.core.config import settings
 from app.modules.nl_query import context_builder
+from app.modules.nl_query import table_reranker
 from app.modules.nl_query.agent.state import NLQueryState
 
 logger = logging.getLogger(__name__)
@@ -47,56 +69,50 @@ logger = logging.getLogger(__name__)
 # harness. Cutting k first optimised latency by breaking correctness.
 MAX_TABLES_IN_CONTEXT = 12
 
-# ── R2 — adaptive-k ──────────────────────────────────────────────────────────
-# Retrieval previously returned EXACTLY MAX_TABLES_IN_CONTEXT every time,
-# regardless of whether table 12 had any relevance at all. Two costs:
-#   * irrelevant tables are prompt tokens the model must read past, and it can
-#     wrongly join to them (P10's CROSS JOIN of division x profession);
-#   * with a hard ceiling, adding a table EVICTS one — which is exactly how R1's
-#     enrichment regressed accuracy.
+# ── Narrowing k has been attempted THREE times, and failed every time ────────
 #
-# So the cut is RELATIVE to the best match rather than an absolute similarity
-# threshold. An absolute number cannot be chosen safely: cosine scores shift with
-# the datasource, the embedding model and the phrasing (observed top similarity
-# ranges ~0.32-0.45 on this schema alone), so any constant would be wrong
-# somewhere. A ratio adapts automatically.
-#
-# MIN_TABLES is the safety net that makes this non-destructive: the cut only
-# operates on the TAIL, never below the floor. B3's measured lesson is that a
-# needed table can rank 9th, so the floor is deliberately generous — this trims
-# obvious noise, it does not aggressively minimise k.
-# ── DISABLED — measured regression ───────────────────────────────────────────
-# MIN_TABLES_IN_CONTEXT == MAX_TABLES_IN_CONTEXT makes _adaptive_cut() a no-op:
-# the floor protects the entire ranking, so nothing is ever trimmed.
-#
-# WHY. Trimming retrieval has now been attempted THREE independent ways, and all
-# three regressed accuracy on the full 30-case gate:
+# Recorded here because it is the single most likely "improvement" someone will
+# reach for next, and because column-level pruning (Phase 3) is a fourth
+# attempt at the same idea on a finer axis:
 #
 #   1. ceiling 12 -> 8            `applicant` fell out of the set; the model had
 #                                 no column to count and emitted a hardcoded 0,
 #                                 rendering a chart of zeros.
 #   2. R1 enrichment              72.41% -> 62.07%, 3 regressions. Added tables
 #                                 evicted needed ones under a fixed k.
-#   3. R2 adaptive cut (this)     72.41% -> 68.97%, 2 regressions (P16, P17)
+#   3. R2 adaptive cut            72.41% -> 68.97%, 2 regressions (P16, P17)
 #                                 against 1 fix (P25). Latency p95 also worsened
-#                                 72.5s -> 82.6s.
+#                                 72.5s -> 82.6s. Its _adaptive_cut() helper and
+#                                 SIMILARITY_RATIO lived here as a deliberate
+#                                 no-op until this file stopped ranking at all.
 #
 # THE FINDING: on this schema the similarity ranking is not discriminative
 # enough to trim safely. Observed top similarity is only ~0.32-0.45 and the tail
 # is shallow, so rank 9-12 is not reliably less relevant than rank 5-8 — a
-# needed table genuinely lives down there (measured in B3). Any cut, by any
-# mechanism, eventually removes one.
+# needed table genuinely lives down there. Any cut, by any mechanism,
+# eventually removes one.
 #
-# WHAT WOULD CHANGE THIS (do not re-enable without one of them):
+# WHAT WOULD CHANGE THIS (do not narrow without one of them):
 #   * Better table documents / embeddings, so the ranking actually separates
-#     relevant from irrelevant and the tail becomes safe to drop.
+#     relevant from irrelevant and the tail becomes safe to drop. The hybrid
+#     fusion this node now delegates to is the first real move in that
+#     direction — re-measure before assuming the finding above still holds.
 #   * Column-level retrieval: prune COLUMNS within a table rather than dropping
 #     whole tables. That shrinks the prompt without ever removing a join target,
-#     which is the real goal (the ~25k-char prompt drives the latency).
+#     which is the real goal (the DDL, measured at 46.7k-57.4k chars for 12
+#     tables, drives both latency and attention dilution).
 #
-# Tuning MIN/RATIO until the 30 cases pass would be fitting the test set —
-# explicitly forbidden by the anti-overfitting protocol — so the values are left
-# at a safe no-op instead of quietly nudged.
+# Tuning any of it until the 30 cases pass would be fitting the test set —
+# explicitly forbidden by the anti-overfitting protocol.
+
+
+# RETAINED, though this node no longer calls it. test_adaptive_k.py states the
+# reason explicitly — the cases are "skipped rather than deleted so that
+# re-enabling the cut immediately restores full coverage instead of shipping
+# with untested behaviour" — and that decision is not this change's to reverse.
+# Note where it would go NOW: ranking and limiting moved into
+# context_builder.select_relevant_tables(), so re-enabling adaptive-k belongs
+# there, applied to the FUSED ranking, not to one channel's raw cosine scores.
 MIN_TABLES_IN_CONTEXT = MAX_TABLES_IN_CONTEXT
 SIMILARITY_RATIO = 0.75
 
@@ -139,6 +155,60 @@ def _adaptive_cut(rows: list) -> list[str]:
     return kept
 
 
+def _topic_aware_question(state: NLQueryState) -> str:
+    """
+    The text retrieval should RANK on — the current question, prefixed by the
+    question that opened the current topic whenever this turn cannot stand
+    alone.
+
+    WHY. This node embedded state["question"] by itself: the current message,
+    with no history, even though the intent classifier has already labelled
+    the turn's `relation`. On a refinement like "and in April?" the retrieval
+    text IS that fragment, so the topic's own table can fall out of the top-12.
+    Measured on ORBHRM: recall@12 was 7/11 for follow-ups as typed versus 11/11
+    with the topic question prepended (PYHOLTAB rank 22 -> 2, PYATNYER 26 -> 2).
+
+    WHY IT WAS INVISIBLE. The turn usually still ANSWERS correctly, because the
+    previous turn's SQL sits in the generation prompt and the model copies the
+    table name out of it. But it is then writing SQL against a table whose DDL
+    is NOT in context — and find_hallucinated_columns() skips any table it has
+    no column list for, so column validation is silently off for precisely the
+    table the query depends on. A wrong column there is unvalidated and
+    unreported.
+
+    "Which messages are the current topic" is deliberately NOT re-derived here.
+    context_policy.segment_current_topic() already owns that definition, the
+    intent module's tests cover it, and a second rule in a second file would
+    drift from it exactly the way the two table-selection copies did.
+
+    Falls back to the bare question — today's exact behaviour — whenever:
+      * `relation` is absent or independent (new_topic / topic_switch). Note
+        INTENT_CLASSIFIER_MODE=shadow leaves it empty, so shadow deployments
+        are unaffected;
+      * there is no history at all, which is the REST /{ds}/query and external
+        API case;
+      * the topic opener IS the current question, i.e. this turn opened it.
+    """
+    question = (state.get("question") or "").strip()
+    relation = (state.get("relation") or "").strip()
+    if relation not in DEPENDENT_RELATIONS:
+        return question
+
+    messages = state.get("messages") or []
+    if not messages:
+        return question
+
+    opener = ""
+    for m in segment_current_topic(messages):
+        if isinstance(m, HumanMessage) and str(m.content).strip():
+            opener = str(m.content).strip()
+            break
+
+    if not opener or opener == question:
+        return question
+    return opener + chr(10) + question
+
+
 async def table_selector_node(
     state: NLQueryState,
     config: RunnableConfig,
@@ -165,125 +235,94 @@ async def table_selector_node(
     raw_allowed = state.get("allowed_tables")
     allowed: set[str] | None = set(raw_allowed) if raw_allowed is not None else None
 
-    # ── Check how many embeddings exist ──────────────────────────────────────
-    count_res = await db.execute(
-        text("""
-            SELECT COUNT(*) FROM m3_table_embeddings
-            WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
-        """),
-        {"ds_id": ds_uuid, "tid": tenant_id, "schema": schema_name},
+    # ── One implementation, at last ──────────────────────────────────────────
+    #
+    # Everything that stood here was a second, drifted copy of
+    # context_builder.select_relevant_tables(): a single dense channel plus its
+    # own no-embeddings and embed-failure fallbacks. The hybrid's three fused
+    # channels were reachable ONLY from POST /{ds}/generate, so socket chat,
+    # REST /{ds}/query and the external API — every path a user actually
+    # reaches — ran the weaker ranking, and every retrieval number recorded in
+    # CLAUDE.md was measured against code no user executed.
+    #
+    # select_relevant_tables() carries both fallbacks (no embeddings -> the
+    # annotated table list; embedding failure -> alphabetical) and applies
+    # allowed_tables IN the SQL of all three channels, so RBAC scoping still
+    # happens INSIDE the ranking rather than as a post-filter — a post-filter
+    # could silently return fewer than k permitted tables when forbidden ones
+    # occupy ranked slots ahead of permitted-but-lower-ranked ones.
+    #
+    # The embedded text is unchanged in the default configuration: this node
+    # embedded build_embedding_text(question, enrichment), and
+    # ENRICHMENT_ENABLED is False, so enrich_question() returns "" and
+    # build_embedding_text() hands back the raw question — byte-identical to
+    # what select_relevant_tables() embeds. Re-enabling R1 enrichment now has
+    # to be done in ONE place, which is the point.
+    # R1 stays HERE, not in context_builder, and that placement is a safety
+    # property test_query_enricher.py asserts: the expansion is a guess about
+    # vocabulary, so if it reached the generation path a hallucinated table
+    # name would be handed to the SQL model as fact. Retrieval may be wrong and
+    # recover; generation may not. Enrichment therefore only ever shapes the
+    # text used for RANKING, which is what gets passed below.
+    #
+    # ENRICHMENT_ENABLED is False today, so enrich_question() returns "" and
+    # build_embedding_text() hands back the question unchanged — the ranking
+    # text is byte-identical to the raw question. Keeping the call wired means
+    # flipping that flag still reaches live chat; dropping it would have
+    # silently disconnected R1 from every path a user can reach.
+    # R3 — a dependent turn ranks against its TOPIC, not its fragment.
+    retrieval_question = _topic_aware_question(state)
+    if retrieval_question != question:
+        logger.info("Retrieval uses the topic question for a %s turn.",
+                    state.get("relation"))
+
+    enrichment    = await enrich_question(retrieval_question, tenant_id, db)
+    retrieval_text = build_embedding_text(retrieval_question, enrichment)
+
+    # When the re-ranker is on, retrieve WIDER than the prompt can hold: its
+    # whole purpose is to rescue a table ranked below the cut (H17's PYEMPMAS
+    # and P07's applicant both sat outside the top 12 but inside the top 30
+    # rank_fusion had already scored). With it off this is exactly
+    # MAX_TABLES_IN_CONTEXT, so the call is unchanged.
+    wide_k = (table_reranker._CANDIDATE_DEPTH
+              if settings.retrieval_llm_rerank_enabled
+              else MAX_TABLES_IN_CONTEXT)
+
+    ranked = await context_builder.select_relevant_tables(
+        datasource_id=datasource_id,
+        schema_name=schema_name,
+        tenant_id=tenant_id,
+        question=retrieval_text,
+        db=db,
+        top_k=wide_k,
+        allowed_tables=allowed,
     )
-    emb_count = count_res.scalar() or 0
 
-    if emb_count == 0:
-        # No embeddings — use every annotated table (alphabetical)
-        logger.info(
-            "No embeddings for %s/%s — falling back to annotated table list.",
-            datasource_id, schema_name,
-        )
-        params: dict[str, Any] = {"ds_id": ds_uuid, "tid": tenant_id, "schema": schema_name, "k": MAX_TABLES_IN_CONTEXT}
-        query = """
-            SELECT DISTINCT table_name FROM (
-                SELECT table_name FROM table_annotations
-                WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
-                UNION
-                SELECT DISTINCT table_name FROM column_annotations
-                WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
-            ) t
-        """
-        if allowed is not None:
-            query += " WHERE table_name = ANY(:allowed)"
-            params["allowed"] = list(allowed)
-        query += " ORDER BY table_name LIMIT :k"
+    # Reorders `ranked`; never selects. Disabled, failing, or naming nothing in
+    # the candidate list it returns ranked[:MAX_TABLES_IN_CONTEXT] byte for
+    # byte, so the flag off IS the pre-re-ranker pipeline.
+    selected, _rr = await table_reranker.rerank_tables(
+        datasource_id=datasource_id,
+        schema_name=schema_name,
+        tenant_id=tenant_id,
+        question=retrieval_text,
+        fused=ranked,
+        top_k=MAX_TABLES_IN_CONTEXT,
+        db=db,
+    )
 
-        result = await db.execute(text(query), params)
-        tables = [row[0] for row in result.all()]
-        if not tables:
-            return {
-                "selected_tables": [],
-                "error_message": await _no_tables_message(db, ds_uuid, tenant_id, schema_name),
-            }
-        return {"selected_tables": tables}
-
-    # ── Embed the question via the tenant's chosen embedding model ────────────
-    # M9 — always Ollama (embedding is dim-locked to vector(1024); see
-    # app/core/llm_factory.py's get_embeddings docstring).
-    try:
-        # ── R1 — query enrichment ────────────────────────────────────────────
-        # The raw question and a table DOCUMENT (name + description +
-        # relationships + every column) live in different regions of embedding
-        # space, so similarity is driven by incidental vocabulary overlap. A
-        # question about "professions per division" never says "applicant", so
-        # the table actually holding professions did not rank — and the model,
-        # with nothing to count, emitted a hardcoded 0.
-        #
-        # The expansion is appended to the question, never substituted for it,
-        # so this can only ADD retrieval signal. Enrichment failures return ""
-        # and the embedded text is byte-identical to pre-R1 behaviour.
-        enrichment = await enrich_question(question, tenant_id, db)
-        embed_text = build_embedding_text(question, enrichment)
-
-        embedder = await get_embeddings(tenant_id=tenant_id, db=db)
-        q_vector: list[float] = await embedder.aembed_query(embed_text)
-        q_vec_str = "[" + ",".join(str(v) for v in q_vector) + "]"
-    except Exception as exc:
-        logger.warning(
-            "Question embedding failed (%s) — alphabetical fallback.", exc
-        )
-        params = {"ds_id": ds_uuid, "tid": tenant_id, "schema": schema_name, "k": MAX_TABLES_IN_CONTEXT}
-        query = "SELECT table_name FROM m3_table_embeddings WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema"
-        if allowed is not None:
-            query += " AND table_name = ANY(:allowed)"
-            params["allowed"] = list(allowed)
-        query += " ORDER BY table_name LIMIT :k"
-
-        result = await db.execute(text(query), params)
-        tables = [row[0] for row in result.all()]
-        if not tables and allowed is not None:
-            return {
-                "selected_tables": [],
-                "error_message": await _no_tables_message(db, ds_uuid, tenant_id, schema_name),
-            }
-        return {"selected_tables": tables}
-
-    # ── pgvector cosine similarity search ─────────────────────────────────────
-    params = {
-        "q_vec":  q_vec_str,
-        "ds_id":  ds_uuid,
-        "tid":    tenant_id,
-        "schema": schema_name,
-        "k":      MAX_TABLES_IN_CONTEXT,
-    }
-    query = """
-        SELECT table_name,
-               1 - (embedding <=> CAST(:q_vec AS vector)) AS similarity
-        FROM m3_table_embeddings
-        WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
-    """
-    if allowed is not None:
-        query += " AND table_name = ANY(:allowed)"
-        params["allowed"] = list(allowed)
-    query += " ORDER BY embedding <=> CAST(:q_vec AS vector) LIMIT :k"
-
-    result = await db.execute(text(query), params)
-    rows = result.mappings().all()
-    selected = _adaptive_cut(rows)
-
-    if rows:
-        logger.info(
-            "Table selection: %d of %d tables kept via pgvector "
-            "(top sim=%.3f, cut below %.3f) for: %.80s",
-            len(selected), len(rows),
-            rows[0]["similarity"],
-            rows[0]["similarity"] * SIMILARITY_RATIO,
-            question,
-        )
-    elif allowed is not None:
+    if not selected:
         return {
             "selected_tables": [],
-            "error_message": await _no_tables_message(db, ds_uuid, tenant_id, schema_name),
+            "error_message": await _no_tables_message(
+                db, ds_uuid, tenant_id, schema_name
+            ),
         }
 
+    logger.info(
+        "Table selection: %d table(s) via hybrid retrieval for: %.80s",
+        len(selected), question,
+    )
     return {"selected_tables": selected}
 
 

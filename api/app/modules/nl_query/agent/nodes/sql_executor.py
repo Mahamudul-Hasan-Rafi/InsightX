@@ -17,12 +17,17 @@ that belongs at the pipeline level, not inside the engine-specific adapter.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from langchain_core.runnables import RunnableConfig
 
 from app.core.observability import get_tracer, record_exception, safe_set_attributes
-from app.modules.nl_query.agent.state import MAX_EXECUTION_RETRIES, NLQueryState
+from app.modules.nl_query.agent.state import (
+    MAX_EMPTY_JOIN_RETRIES,
+    MAX_EXECUTION_RETRIES,
+    NLQueryState,
+)
 from app.modules.nl_query.executors import get_executor
 from app.modules.nl_query.result_shape import check_result_shape
 from app.modules.nl_query.sql_validator import qualify_oracle_tables
@@ -38,6 +43,40 @@ from app.modules.nl_query.sql_validator import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+# ── An empty JOIN result is a symptom, not an answer ──────────────────────────
+#
+# Measured: "which division had the most late arrivals in May 2023?" produced
+# the correct composite-code join AND an invented extra condition —
+# `cm."PYCOMCDE" = a."PYCOMCDE"` — between two columns that merely share a
+# name. PYCODMAS carries company codes '999'/'0' while PYATNYER carries '200',
+# so the join matched nothing and the user was told "No division with the most
+# late arrivals in May 2023 was found": indistinguishable from an empty
+# database, for a month with 563 late arrivals in it.
+#
+# Zero rows from a joined query is therefore worth ONE retry with the cause
+# named. Bounded at one: a genuinely empty result must still be reachable, and
+# a second identical answer is the signal that the data really is empty.
+_JOIN_RE = re.compile(r"\bJOIN\b", re.IGNORECASE)
+
+_EMPTY_JOIN_HINT = (
+    "The previous query executed successfully but matched ZERO rows, and it "
+    "contains a JOIN — the join is the most likely cause. Re-check every ON "
+    "condition: keep only the columns that genuinely relate the two tables "
+    "(the documented relationship, or the code/key pair described in the "
+    "schema). REMOVE any extra equality between columns that merely share a "
+    "name — a company, branch or tenant code that exists in both tables is "
+    "often populated differently in each and silently matches nothing. If the "
+    "join is not needed to answer the question, drop it."
+)
+
+
+def empty_join_hint(sql: str, row_count: int, retries_used: int) -> str:
+    """The retry hint for an empty joined result, or "" to accept the result."""
+    if row_count or retries_used >= MAX_EMPTY_JOIN_RETRIES:
+        return ""
+    return _EMPTY_JOIN_HINT if _JOIN_RE.search(sql or "") else ""
 
 # Target-datasource execution had NO span of its own — the single most
 # important segment of an NL-to-SQL trace was an unexplained gap in the
@@ -231,6 +270,16 @@ async def sql_executor_node(
                 column_sources=col_sources, query_tables=query_tables,
             )
 
+        # A JOINED query that matched nothing is usually a broken join, not an
+        # empty database — see empty_join_hint().
+        empty_join_retries = state.get("empty_join_retry_count", 0)
+        hint = empty_join_hint(sql, result.row_count, empty_join_retries)
+        if hint:
+            logger.info(
+                "Joined query returned 0 rows — retrying once with a join hint "
+                "(attempt %d/%d).", empty_join_retries + 1, MAX_EMPTY_JOIN_RETRIES,
+            )
+
         return {
             "generated_sql":    sql,
             "columns":          result.columns,
@@ -238,6 +287,10 @@ async def sql_executor_node(
             "row_count":        result.row_count,
             "exec_ms":          result.exec_ms,
             "execution_error":  "",   # clear any stale error from a prior retry
+            # Always written, so the hint from a previous attempt cannot
+            # survive into this one and loop the retry forever.
+            "empty_result_hint":      hint,
+            "empty_join_retry_count": empty_join_retries + (1 if hint else 0),
         }
     except NotImplementedError as exc:
         # Not a model mistake (e.g. unsupported engine) — retrying can't fix

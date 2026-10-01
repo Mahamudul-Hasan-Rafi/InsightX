@@ -66,6 +66,21 @@ MAX_EXECUTION_RETRIES: int = 2
 # recover from a genuinely broken query.
 MAX_CRITIC_RETRIES: int = 1
 
+# How many times a JOINED query that matched ZERO rows may be regenerated with
+# a join hint (sql_executor.empty_join_hint). ONE: an empty result must stay
+# reachable — plenty of questions genuinely have no matching rows — and a
+# second empty answer is itself the evidence that the data, not the join, is
+# what is empty. Its own counter, so this can never eat the budget the real
+# error cycles rely on.
+MAX_EMPTY_JOIN_RETRIES: int = 1
+
+# How many times a query may be regenerated because it FILTERS or GROUPS on a
+# column that is almost always NULL (column_quality). ONE: the alternative is
+# named in the message, so a model that ignores it twice will ignore it three
+# times, and some questions genuinely have no other column — those must still
+# be answerable. Its own counter, so it cannot eat the syntax budget.
+MAX_SPARSE_RETRIES: int = 1
+
 
 # ── Agent state ───────────────────────────────────────────────────────────────
 
@@ -99,8 +114,22 @@ class NLQueryState(TypedDict):
     db_config: dict[str, Any]
 
     # ── Intent classification ─────────────────────────────────────────────────
-    intent:        str   # one of SQL_INTENTS | CONVERSATIONAL_INTENTS
+    # Legacy single label — still what the frontend, narrative focus, reasoning
+    # trace and chat_messages.intent consume. Includes "previous_result_action"
+    # for turns that reuse the previous result.
+    intent:        str   # one of SQL_INTENTS | CONVERSATIONAL_INTENTS | previous_result_action
     intent_reason: str   # one-sentence explanation from the classifier
+
+    # Structured decision (nl_query/intent/contract.py). Empty in legacy/shadow
+    # mode unless a deterministic detector decided the turn; routing prefers
+    # `route` when it is set and falls back to `intent` otherwise.
+    route:                  str               # sql_query | schema_exploration | previous_result_action | conversational | clarification_required
+    relation:               str               # new_topic | continuation | refinement | correction | topic_switch
+    intent_contract:        dict[str, Any] | None
+    intent_source:          str               # deterministic | lightweight | verifier | fallback | legacy
+    clarification_question: str               # model-written question, used when it passes a sanity check
+    clarification_reason:   str               # template key when no usable question exists
+    result_operation:       str               # rerender | export | answer (previous_result_action only)
 
     # ── RAG context ───────────────────────────────────────────────────────────
     selected_tables:   list[str]
@@ -145,6 +174,13 @@ class NLQueryState(TypedDict):
     exec_ms:   int
     execution_error:  str   # last real-DB execution error; cleared ("") on success
     exec_retry_count: int   # incremented by sql_executor on failure
+    # A query that RAN FINE but matched zero rows while containing a JOIN:
+    # the hint fed back to sql_generator, and its own small budget. Both are
+    # rewritten on every execution, so a hint can never outlive its attempt.
+    empty_result_hint:      str
+    empty_join_retry_count: int
+    # Regenerations spent because the SQL filtered a sparsely-populated column.
+    sparse_retry_count: int
 
     # ── V2 — semantic critic (agent/nodes/semantic_critic.py) ────────────────
     # Reviews the generated SQL against the QUESTION (grain, unrequested

@@ -61,8 +61,11 @@ from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
+from app.modules.nl_query.sql_validator import dropped_filters
 from app.core.llm_factory import get_chat
 from app.modules.nl_query.agent.state import MAX_CRITIC_RETRIES, NLQueryState
+from app.modules.nl_query.intent.contract import DEPENDENT_RELATIONS
 from app.modules.nl_query.result_shape import check_cartesian_join
 
 logger = logging.getLogger(__name__)
@@ -118,8 +121,19 @@ SQL:
 SCHEMA CONTEXT (the only tables/columns that exist):
 {schema_context}
 {glossary}
-Check ONLY these six things. Do not comment on style, formatting, aliases, or
+Check ONLY these seven things. Do not comment on style, formatting, aliases, or
 column naming — those never make an answer wrong.
+
+0. MISSING FILTERS — is every restriction the question states present in the
+   WHERE clause? Three kinds go missing in practice:
+     * a STATE or STATUS word — "present", "absent", "late", "on leave",
+       "approved", "active" — which must become a condition on the column
+       that records it, not be ignored;
+     * a TIME PERIOD — a year, month, quarter or date range, including on a
+       "top N" or "who had the most" ranking;
+     * a NAMED entity — a person, branch or product the question names.
+   A restriction in the question with no matching condition is a defect: the
+   query silently answers a broader question and the number looks plausible.
 
 1. GRAIN — does GROUP BY match exactly what the question asked to group by?
    Adding an extra column to GROUP BY (e.g. grouping by both a code and its
@@ -155,6 +169,11 @@ STEP B. Read the SQL's GROUP BY. If it contains any column beyond what STEP A
 STEP C. Read every condition in WHERE. For each one, point to the words in the
         question that requested it. Any condition you cannot trace back to the
         question is an UNREQUESTED FILTER defect — report it.
+STEP C2. Now go the other way: list every restriction the question states — a
+        state/status word, a period, a named entity — and find the condition
+        that implements each. Any restriction with no condition is a MISSING
+        FILTER defect — report it. A follow-up question ("what about April?")
+        inherits the previous turn's restrictions: those must still be there.
 STEP D. Check numeric literals against the units in the question and the
         column's description in the schema context.
 STEP E. Check that any row limit the question stated is present in the SQL.
@@ -175,6 +194,19 @@ Worked examples of the defects you are hunting:
   WHY:  unrequested filter — nothing in the question asked to exclude
         inactive stores; this silently drops rows the user wanted.
 
+  Q: "how many days was X present in April 2023"  (a present flag column exists)
+  BAD:  SELECT COUNT(DISTINCT attendance_date) ... WHERE name LIKE '%X%'
+          AND EXTRACT(MONTH FROM attendance_date) = 4
+  WHY:  missing filter — "present" was dropped, so this counts every day the
+        person has a row, including absences and holidays. Measured: 30
+        instead of 18.
+
+  Q: "who had the most absences in 2023"
+  BAD:  SELECT employee_code, COUNT(*) ... GROUP BY employee_code
+          ORDER BY 2 DESC FETCH FIRST 1 ROWS ONLY
+  WHY:  missing filter — no year restriction, so this ranks by lifetime totals
+        and reports one as the 2023 figure.
+
   Q: "how many jobs took longer than 1 minute"  (column documented in minutes)
   BAD:  WHERE duration > 60
   WHY:  units — the column is already in minutes, so the literal must be 1.
@@ -192,11 +224,11 @@ Worked examples of the defects you are hunting:
 Reply with ONLY a JSON object, no other text:
 {{"verdict": "pass" | "fail", "issues": ["short specific problem", ...]}}
 
-Report EVERY defect you find from the six categories. Do not withhold a
+Report EVERY defect you find from the seven categories. Do not withhold a
 finding because the query "looks reasonable" or because the numbers seem
 plausible — a wrong grain or an extra filter produces plausible-looking
 numbers that are simply not what was asked for. Only answer "pass" when you
-have completed steps A-F and found nothing."""
+have completed steps A-F (C2 included) and found nothing."""
 
 
 def _parse_verdict(raw: str) -> tuple[str, list[str]]:
@@ -256,6 +288,34 @@ def _parse_verdict(raw: str) -> tuple[str, list[str]]:
     return "fail", issues
 
 
+def _sql_dialect(state: NLQueryState) -> str:
+    """sqlglot dialect for this datasource; Oracle quoting differs enough to matter."""
+    engine = (state.get("db_config") or {}).get("engine", "postgresql")
+    return "oracle" if engine == "oracle" else "postgres"
+
+
+def _previous_turn_sql(state: NLQueryState) -> str:
+    """
+    The SQL the assistant ran on the most recent PRIOR turn, or "".
+
+    Read from additional_kwargs rather than message content: chat/service.py's
+    _load_recent_history deliberately keeps SQL out of content so chat_node
+    never echoes it back to the user. Only turns of the CURRENT topic reach
+    here, because sql_history_for() already scoped state["messages"].
+
+    Returns "" for an independent turn, which disables the check - a new topic
+    has no filters to carry over, and comparing against an unrelated question's
+    query would invent a defect.
+    """
+    if (state.get("relation") or "") not in DEPENDENT_RELATIONS:
+        return ""
+    for msg in reversed(list(state.get("messages") or [])):
+        sql = (getattr(msg, "additional_kwargs", None) or {}).get("sql")
+        if sql:
+            return str(sql)
+    return ""
+
+
 async def semantic_critic_node(
     state: NLQueryState,
     config: RunnableConfig,
@@ -294,6 +354,71 @@ async def semantic_critic_node(
             "critic_issues":      ["Cartesian join: " + cartesian[:120]],
             "critic_retry_count": retries + 1,
         }
+
+    # ── V2 - deterministic FILTER CARRY-OVER check, also before the LLM ─────
+    #
+    # MEASURED on a real two-turn conversation:
+    #
+    #   T1  "How many late arrivals were recorded in May 2023?"
+    #       WHERE PYLATEFL = 1 AND EXTRACT(YEAR FROM PYATNDTE) = 2023
+    #                          AND EXTRACT(MONTH FROM PYATNDTE) = 5
+    #   T2  "and in June?"
+    #       WHERE PYLATEFL = 1 AND EXTRACT(MONTH FROM PYATNDTE) = 6   -> 3,916
+    #
+    # The month moved and the YEAR predicate silently vanished, so it counted
+    # every June in the table and the narrative reported it as June's figure.
+    # Measured rate: 1 of 6 judgeable refinements, and NON-DETERMINISTIC - the
+    # same question kept the year on one run and dropped it on another.
+    #
+    # Not a context defect: format_conversation_history() renders the previous
+    # SQL into the prompt verbatim and sql_history_for() scoped it correctly.
+    # The model had the right statement in front of it and dropped a conjunct
+    # while editing.
+    #
+    # Deterministic, and placed beside the Cartesian check rather than inside
+    # the LLM critic, for a measured reason: the LLM critic's single most common
+    # complaint was literally "MISSING FILTERS", and it was NET HARMFUL (+25
+    # points from disabling it) because it guessed from the question text alone.
+    # Here both statements exist, so "did this predicate survive?" is arithmetic
+    # over two parse trees. It therefore runs even when the LLM critic is off.
+    #
+    # Keys on the COLUMN, never the value: a refinement is SUPPOSED to change
+    # "2023" to "2022". A column that had a predicate and now has none is the
+    # defect; a column whose value changed is the feature.
+    previous_sql = _previous_turn_sql(state)
+    if previous_sql and retries < MAX_CRITIC_RETRIES:
+        lost = dropped_filters(previous_sql, sql, question,
+                               dialect=_sql_dialect(state))
+        if lost:
+            logger.info("Filter carry-over: %s dropped on a follow-up - "
+                        "requesting a rewrite.", lost)
+            return {
+                "critic_verdict":  "fail",
+                "critic_feedback": (
+                    "-- A CHECK FOUND A PROBLEM WITH YOUR SQL:\n"
+                    "--   * The previous query filtered on "
+                    + "; ".join(lost)
+                    + ", and your new query does not.\n"
+                    "--     The user did not ask for that filter to be removed, so it\n"
+                    "--     must be kept. Change only what the user asked to change.\n"
+                    "-- Regenerate the query with that filter restored.\n"
+                ),
+                "critic_issues":      ["Dropped filter: " + ", ".join(lost)[:120]],
+                "critic_retry_count": retries + 1,
+            }
+
+    # A/B SWITCH: the LLM critic only.
+    #
+    # Placed AFTER the deterministic Cartesian check on purpose. That check is
+    # free, has never produced a spurious complaint, and catches a failure mode
+    # (a cross product returning plausible numbers from unrelated tables) that
+    # nothing else detects. Disabling 'the critic' should not disable it.
+    #
+    # What this DOES skip is the LLM review measured firing on 18 of 20 golden
+    # questions with frequently wrong complaints, each 'fail' costing a full
+    # regeneration of SQL that may already have been correct.
+    if not settings.semantic_critic_enabled:
+        return {"critic_verdict": "skipped_disabled"}
 
     if not is_hard_query(sql):
         # Fast path: the ~simple majority never pays for a second LLM call.

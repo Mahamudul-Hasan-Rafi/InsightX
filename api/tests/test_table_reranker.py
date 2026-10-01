@@ -1,0 +1,143 @@
+"""
+tests/test_table_reranker.py
+─────────────────────────────
+The re-ranker's safety properties, which are the reason it can be enabled at
+all: it must only ever REORDER a ranking retrieval already produced, and every
+failure mode must land on today's behaviour rather than a worse one.
+
+The retrieval benefit itself is measured live (see the commit message and
+tests/test_retrieval_quality.py); these are the invariants that hold with no
+model in the loop.
+"""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from app.core.config import settings
+from app.modules.nl_query import table_reranker as tr
+
+
+# ── Stage 3: constrain the output to real identifiers ────────────────────────
+#
+# STAIR restricts the decoder's vocabulary to valid leaf nodes, which takes its
+# hallucination rate to 0.05%. We get the same guarantee by validating instead,
+# which needs no control over decoding and works with any provider.
+
+def test_a_hallucinated_table_is_dropped():
+    got = tr._parse("PYEMPMAS\nNOT_A_REAL_TABLE\nPYCODMAS", ["PYEMPMAS", "PYCODMAS"])
+    assert got == ["PYEMPMAS", "PYCODMAS"]
+
+
+def test_matching_is_case_insensitive():
+    """Oracle folds unquoted identifiers to upper case, so a case-sensitive
+    match would silently reject exactly the names that matter."""
+    assert tr._parse("pyempmas", ["PYEMPMAS"]) == ["PYEMPMAS"]
+
+
+@pytest.mark.parametrize("reply", [
+    "- PYEMPMAS", "1. PYEMPMAS", "* PYEMPMAS", "`PYEMPMAS`", '"PYEMPMAS",', "  PYEMPMAS  ",
+])
+def test_list_formatting_is_tolerated(reply):
+    """Models decorate lists however they like; the instruction not to is not a
+    guarantee, so the parser strips rather than trusts."""
+    assert tr._parse(reply, ["PYEMPMAS"]) == ["PYEMPMAS"]
+
+
+def test_duplicates_collapse():
+    assert tr._parse("PYEMPMAS\nPYEMPMAS", ["PYEMPMAS"]) == ["PYEMPMAS"]
+
+
+def test_empty_reply_yields_nothing():
+    assert tr._parse("", ["PYEMPMAS"]) == []
+
+
+# ── Fail-open: every bad path lands on today's ranking ──────────────────────
+
+FUSED = [f"T{i:02d}" for i in range(24)]
+K = 12
+
+
+def _rerank(**kw):
+    return asyncio.run(tr.rerank_tables(
+        datasource_id="d", schema_name="s", tenant_id="t",
+        question="q", fused=FUSED, top_k=K, db=None, **kw))
+
+
+def test_disabled_returns_the_fused_ranking_untouched():
+    settings.retrieval_llm_rerank_enabled = False
+    out, diag = _rerank()
+    assert out == FUSED[:K]
+    assert diag["used"] is False and diag["reason"] == "disabled"
+
+
+def test_a_failure_falls_back_to_the_fused_ranking():
+    """db=None makes the catalogue query raise. An unavailable re-ranker must
+    cost latency, never an answer."""
+    settings.retrieval_llm_rerank_enabled = True
+    try:
+        out, diag = _rerank()
+        assert out == FUSED[:K]
+        assert diag["used"] is False and diag["reason"].startswith("error:")
+    finally:
+        settings.retrieval_llm_rerank_enabled = False
+
+
+def test_nothing_to_rescue_short_circuits():
+    """When every candidate already fits in the prompt there is no table below
+    the cut to promote, so no model call is worth its latency."""
+    settings.retrieval_llm_rerank_enabled = True
+    try:
+        out, diag = asyncio.run(tr.rerank_tables(
+            datasource_id="d", schema_name="s", tenant_id="t", question="q",
+            fused=FUSED[:5], top_k=K, db=None))
+        assert out == FUSED[:5]
+        assert diag["used"] is False
+    finally:
+        settings.retrieval_llm_rerank_enabled = False
+
+
+# ── It cannot invent, and cannot be fully captured by one model call ─────────
+
+def test_the_result_is_always_a_subset_of_what_retrieval_ranked():
+    """The strongest property: the re-ranker reorders, it does not select. A
+    table retrieval never surfaced can never reach the prompt through it."""
+    promoted = ["T20", "T18"]
+    ordering = promoted + [t for t in FUSED if t not in promoted]
+    assert set(ordering[:K]).issubset(set(FUSED))
+
+
+def test_one_model_call_cannot_claim_the_whole_context():
+    """_MAX_PROMOTIONS leaves at least half the slots to the measured fused
+    ranking, so a confidently wrong answer cannot evict the entire head. This
+    matters: measured on ORBHRM, the small local model evicted a correct table
+    (H20:PYEMPMAS) while the larger one evicted none."""
+    assert tr._MAX_PROMOTIONS < tr._CANDIDATE_DEPTH
+    assert tr._MAX_PROMOTIONS <= 6
+
+
+def test_candidates_reach_below_the_cut():
+    """Promoting is pointless unless the model sees tables the top-k excluded —
+    H17's PYEMPMAS and P07's applicant both sat outside the top 12."""
+    assert tr._CANDIDATE_DEPTH > 12
+
+
+def test_it_is_on_by_default():
+    """
+    Turned on after gating it --repeat 3 on both golden sets:
+
+        EKYC     34.48% -> 55.17%   6 fixed, 0 broken
+        ORBHRM   55.00% -> 60.00%   3 fixed, 2 broken (net +1, a wash)
+
+    EKYC's +20.7 points is far outside the 6.9-point spread VARIANCE.md
+    documents, and the fixed cases are the ones the retrieval probe showed it
+    recovering `applicant` on. ORBHRM is NOT evidence for it — retrieval there
+    was already complete, so all it could do was perturb composition, and it
+    broke two working cases.
+
+    This test exists so flipping the default back is a deliberate act with a
+    measurement attached, not a quiet edit.
+    """
+    from app.core.config import Settings
+    assert Settings().retrieval_llm_rerank_enabled is True

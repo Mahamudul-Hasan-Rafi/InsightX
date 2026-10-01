@@ -21,8 +21,8 @@ field that SQL results use), keeping the API response shape uniform.
 
 from __future__ import annotations
 
-import logging
 import re
+import logging
 import uuid
 from typing import Any
 
@@ -34,6 +34,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.llm_factory import get_chat
 from app.modules.nl_query.agent.state import NLQueryState
+from app.modules.nl_query.intent.clarification import clarification_text
+# Matches a bare greeting only ("hello", "hi", "good morning") — deliberately
+# narrower than "conversational" in general (which also covers "thanks" and
+# "what can you do"), since those deserve a different reply than a
+# first-contact welcome message. Shared with the deterministic turn detector.
+from app.modules.nl_query.intent.deterministic import GREETING_RE as _GREETING_RE
 
 logger = logging.getLogger(__name__)
 
@@ -43,26 +49,51 @@ _PLATFORM_SYSTEM_PROMPT = (
     "You can answer questions about your capabilities but cannot answer general "
     "knowledge questions unrelated to the platform. "
     "Keep answers concise (3-5 sentences max). "
-    "You may use markdown formatting for emphasis (**bold**)."
+    "You may use markdown formatting for emphasis (**bold**).\n"
+    # Measured: asked "show me attendance", this path replied "I'm querying the
+    # database for attendance data. Here are the results:" followed by a
+    # markdown table of invented employees — 101 John Smith, 102 Jane Doe,
+    # dates and statuses. No query had run. Fabricated data presented as a
+    # result is the worst thing this product can do, so it is forbidden here
+    # in the prompt AND stripped deterministically afterwards (see
+    # looks_fabricated).
+    "YOU HAVE RUN NO QUERY AND HAVE NO DATA IN FRONT OF YOU. Never write a "
+    "table of results, never invent employees, customers, IDs, dates, amounts "
+    "or counts, and never say you are querying or have queried anything. If "
+    "the user is asking for data, say what you need in order to run it — which "
+    "period, which person, which grouping — and nothing else."
 )
 
-_AMBIGUOUS_RESPONSE = (
-    "Your question is a bit unclear for me to generate a database query. "
-    "Could you rephrase it as a specific data question? For example:\n"
-    "  • \"Show total loan disbursements by branch for this quarter\"\n"
-    "  • \"List all accounts opened in the last 30 days\"\n"
-    "  • \"Compare this month's deposits vs last month\"\n"
-    "The more specific your question, the better I can query your data."
-)
-
-# Matches a bare greeting only ("hello", "hi", "good morning") — deliberately
-# narrower than intent_classifier's own "conversational" heuristic (which also
-# matches "thanks" and "what can you do"), since those deserve a different
-# reply than a first-contact welcome message.
-_GREETING_RE = re.compile(
-    r'^\s*(hello|hi|hey|good\s*(morning|afternoon|evening))[!.]?\s*$',
+# A conversational reply that contains a result TABLE, or announces results it
+# cannot have, is fabricated by construction: this path never runs a query.
+_MARKDOWN_TABLE_RE = re.compile(r"^\s*\|.*\|\s*$", re.MULTILINE)
+_TABLE_SEPARATOR_RE = re.compile(r"^\s*\|?[\s:-]*-{3,}[\s:|-]*\|", re.MULTILINE)
+_CLAIMS_RESULTS_RE = re.compile(
+    r"\b(here (?:are|is) the results?|querying the database|i (?:have |just )?(?:ran|run|executed) "
+    r"(?:the |a )?quer(?:y|ies|ied)|the (?:query )?results? (?:are|show)|"
+    r"based on the data (?:above|below))\b",
     re.IGNORECASE,
 )
+
+_NO_DATA_REPLY = (
+    "I can't show you data in this reply — I haven't run a query yet. Tell me "
+    "what to fetch and I'll run it: which measure, for which period, and how "
+    "you want it broken down."
+)
+
+
+def looks_fabricated(reply: str) -> bool:
+    """
+    True when a conversational reply presents data it cannot have.
+
+    Two signals, either alone sufficient: a markdown TABLE (a result grid is
+    never appropriate from a path that queried nothing), or a claim to have
+    queried/returned results.
+    """
+    text = reply or ""
+    if len(_MARKDOWN_TABLE_RE.findall(text)) >= 2 or _TABLE_SEPARATOR_RE.search(text):
+        return True
+    return bool(_CLAIMS_RESULTS_RE.search(text))
 
 # Hardcoded rather than LLM-generated — a first impression should look the
 # same every time, not vary with whatever the local model feels like
@@ -92,8 +123,19 @@ async def chat_node(
     history   = state.get("messages") or []
     tenant_id = state["tenant_id"]
 
+    if state.get("route") == "clarification_required":
+        # A specific question the classifier wrote when it passes a sanity
+        # check, otherwise the fixed template for WHY clarification is needed.
+        return {
+            "narrative": clarification_text(
+                state.get("clarification_question"), state.get("clarification_reason"),
+            ),
+            "narrative_summary": "Asked the user to clarify the request.",
+        }
+
     if intent == "ambiguous":
-        return {"narrative": _AMBIGUOUS_RESPONSE}
+        # Legacy classifier path — unchanged text.
+        return {"narrative": clarification_text(None, "ambiguous")}
 
     if intent == "schema_exploration":
         db: AsyncSession = config["configurable"]["db"]
@@ -123,27 +165,60 @@ async def _handle_schema_exploration(
     """
     Query the metadata DB for real schema information.
     Returns a formatted summary — no LLM hallucination.
+
+    SECURITY — this answer is filtered exactly the way the SQL pipeline is.
+    It used to list EVERY annotated table with its description, ignoring the
+    caller's table:{name}:read grants: a user restricted to five tables could
+    type "what tables do we have?" and read the names and descriptions of all of
+    them, even though table_selector and syntax_validator would refuse to query
+    any. Classification must never widen access (intent plan §15), and this was
+    the one route where it did. Stale (soft-deleted) tables are excluded too,
+    matching what retrieval indexes.
     """
     datasource_id = state["datasource_id"]
     schema_name   = state["schema_name"]
     tenant_id     = state["tenant_id"]
     ds_uuid       = str(uuid.UUID(datasource_id))
+    allowed       = state.get("allowed_tables")    # None = unrestricted (admin)
 
-    # Fetch annotated tables
-    result = await db.execute(
-        text("""
-            SELECT table_name, description
-            FROM table_annotations
-            WHERE datasource_id = :ds_id
-              AND tenant_id     = :tid
-              AND schema_name   = :schema
-            ORDER BY table_name
-        """),
-        {"ds_id": ds_uuid, "tid": tenant_id, "schema": schema_name},
-    )
+    base_params: dict[str, Any] = {"ds_id": ds_uuid, "tid": tenant_id, "schema": schema_name}
+    query = """
+        SELECT table_name, description
+        FROM table_annotations
+        WHERE datasource_id = :ds_id
+          AND tenant_id     = :tid
+          AND schema_name   = :schema
+          AND (is_stale = false OR is_stale IS NULL)
+    """
+    params = dict(base_params)
+    if allowed is not None:
+        # Same exact-name comparison table_selector_node uses.
+        query += " AND table_name = ANY(:allowed)"
+        params["allowed"] = list(allowed)
+    query += " ORDER BY table_name"
+
+    result = await db.execute(text(query), params)
     tables = result.mappings().all()
 
     if not tables:
+        if allowed is not None:
+            # Distinguish "nothing annotated" from "nothing you may see" — they
+            # have different fixes. Same wording table_selector already uses,
+            # and it confirms nothing a restricted user could not already learn.
+            any_annotated = await db.execute(
+                text("""
+                    SELECT 1 FROM table_annotations
+                    WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
+                      AND (is_stale = false OR is_stale IS NULL)
+                    LIMIT 1
+                """),
+                base_params,
+            )
+            if any_annotated.first() is not None:
+                return (
+                    "You don't have permission to view any tables in this schema. "
+                    "Contact your administrator to request access."
+                )
         return (
             f"No annotated tables found for schema '{schema_name}'. "
             "Please use the Data Dictionary to add table and column descriptions first."
@@ -223,13 +298,25 @@ async def _handle_conversational(
         messages.extend(history)
         messages.append(HumanMessage(content=question))
 
+        # BUFFERED, not streamed token-by-token like the narrative: the reply
+        # has to be checked for fabricated data BEFORE the user sees any of
+        # it, and a streamed table cannot be taken back. These replies are
+        # capped at 256 tokens, so the cost is a short wait, not a long one.
         parts: list[str] = []
         async for chunk in llm.astream(messages):
             text = chunk.content if hasattr(chunk, "content") else ""
             if text:
                 parts.append(text)
-                writer({"chunk": text})
-        return "".join(parts).strip()
+
+        reply = "".join(parts).strip()
+        if looks_fabricated(reply):
+            logger.warning(
+                "Conversational reply presented data it cannot have — replaced. "
+                "question=%.80s", question,
+            )
+            reply = _NO_DATA_REPLY
+        writer({"chunk": reply})
+        return reply
     except Exception as exc:
         logger.warning("Conversational LLM failed: %s", exc)
         return (

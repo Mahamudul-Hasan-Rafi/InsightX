@@ -15,8 +15,22 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
+from sqlalchemy.dialects.postgresql import JSONB
 
 from app.db.base import Base
+
+
+# ── Data-quality vocabulary (Phase C1, migration 0015) ─────────────────────
+# Shared by TableAnnotation and ColumnAnnotation, and mirrored by the CHECK
+# constraints in alembic/versions/0015_orbhrm_value_grounding.py — keep the
+# two in sync. Each value means "an answer computed over this object would be
+# misleading", and each drives an inline DDL warning plus a narrative caveat:
+#   masked_constant — values were masked to one constant for every row
+#                     (e.g. ORBHRM PYEMPMAS.PYBASPAY = 1); aggregates are fake.
+#   stale           — the object stopped receiving data (see coverage_note).
+#   deprecated      — superseded by another object (coverage_note names it).
+DATA_QUALITY_FLAGS: tuple[str, ...] = ("masked_constant", "stale", "deprecated")
+_DQ_CHECK_SQL = "data_quality_flag IN ('masked_constant', 'stale', 'deprecated')"
 
 
 class TableAnnotation(Base):
@@ -32,6 +46,8 @@ class TableAnnotation(Base):
         # Lets the deviation-detection review UI cheaply fetch "every stale
         # table for this datasource" without a full scan (US 116892).
         Index("idx_tannot_stale", "datasource_id", "is_stale"),
+        # Phase C1 — nullable, but constrained to the shared vocabulary.
+        CheckConstraint(_DQ_CHECK_SQL, name="chk_table_data_quality_flag"),
     )
 
     id:            Mapped[uuid.UUID]      = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -45,6 +61,14 @@ class TableAnnotation(Base):
     table_name:    Mapped[str]            = mapped_column(String(255), nullable=False)
     description:   Mapped[Optional[str]]  = mapped_column(Text, nullable=True)
 
+    # D1: optional human-curated identity/deep metadata, never auto-split.
+    business_description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    synonyms: Mapped[Optional[list[str]]] = mapped_column(JSONB, nullable=True)
+    grain: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    semantic_role: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    business_domains: Mapped[Optional[list[str]]] = mapped_column(JSONB, nullable=True)
+    extended_annotation: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
     # ── Schema deviation tracking (US 116892) ─────────────────────────────
     # needs_review: true after reconciliation created/revived this table (or
     # flagged a live change) and an admin hasn't saved over it yet.
@@ -57,6 +81,21 @@ class TableAnnotation(Base):
     is_stale: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false",
         comment="True if this table no longer exists in the live schema. Soft-deleted by reconciliation.",
+    )
+
+    # ── Data-quality guard rails (Phase C1, migration 0014) ────────────────
+    # Human-authored (set in the annotation editor or by
+    # scripts/seed_orbhrm_quality_flags.py). NULL = no known problem, which is
+    # the state every existing row is in, so unflagged objects render exactly
+    # as before. `coverage_note` is free text shown next to the warning, e.g.
+    # "no data after 2023-11 — use PYATNYER" or "superseded by PYLEVBAL".
+    data_quality_flag: Mapped[Optional[str]] = mapped_column(
+        String(30), nullable=True,
+        comment="One of: masked_constant, stale, deprecated. NULL = no known data-quality problem.",
+    )
+    coverage_note: Mapped[Optional[str]] = mapped_column(
+        Text, nullable=True,
+        comment="Human note explaining the data-quality flag (coverage gap, masking, replacement object).",
     )
 
     created_at:    Mapped[datetime]       = mapped_column(nullable=False, server_default=func.now())
@@ -90,6 +129,8 @@ class ColumnAnnotation(Base):
         Index("idx_cannot_stale",  "datasource_id", "is_stale"),
         Index("idx_cannot_review", "datasource_id", "needs_review"),
         Index("idx_cannot_table_annotation", "table_annotation_id"),
+        # Phase C1 — nullable, but constrained to the shared vocabulary.
+        CheckConstraint(_DQ_CHECK_SQL, name="chk_column_data_quality_flag"),
     )
 
     id:            Mapped[uuid.UUID]      = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -103,6 +144,14 @@ class ColumnAnnotation(Base):
     table_name:    Mapped[str]            = mapped_column(String(255), nullable=False)
     column_name:   Mapped[str]            = mapped_column(String(255), nullable=False)
     annotation:    Mapped[Optional[str]]  = mapped_column(Text, nullable=True)
+
+    business_description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    synonyms: Mapped[Optional[list[str]]] = mapped_column(JSONB, nullable=True)
+    semantic_role: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    unit: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    temporal_role: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    value_semantics: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    extended_annotation: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     # Soft link to the parent TableAnnotation, populated opportunistically
     # (put_table_annotations, reconcile_deviations) whenever one exists at
@@ -186,6 +235,21 @@ class ColumnAnnotation(Base):
         comment="True if this column no longer exists on the live table. Soft-deleted by reconciliation.",
     )
 
+    # ── Data-quality guard rails (Phase C1, migration 0014) ────────────────
+    # Human-authored (set in the annotation editor or by
+    # scripts/seed_orbhrm_quality_flags.py). NULL = no known problem, which is
+    # the state every existing row is in, so unflagged objects render exactly
+    # as before. `coverage_note` is free text shown next to the warning, e.g.
+    # "no data after 2023-11 — use PYATNYER" or "superseded by PYLEVBAL".
+    data_quality_flag: Mapped[Optional[str]] = mapped_column(
+        String(30), nullable=True,
+        comment="One of: masked_constant, stale, deprecated. NULL = no known data-quality problem.",
+    )
+    coverage_note: Mapped[Optional[str]] = mapped_column(
+        Text, nullable=True,
+        comment="Human note explaining the data-quality flag (coverage gap, masking, replacement object).",
+    )
+
     created_at:    Mapped[datetime]       = mapped_column(nullable=False, server_default=func.now())
     updated_at:    Mapped[datetime]       = mapped_column(nullable=False, server_default=func.now(), onupdate=func.now())
 
@@ -219,14 +283,21 @@ class TableRelationship(Base):
     to_column:         Mapped[str]       = mapped_column(String(255), nullable=False)
     relationship_type: Mapped[str]       = mapped_column(String(20),  nullable=False)
     # Optional verbatim JOIN condition, for relationships that are NOT a plain
-    # column equality (migration 025). Legacy schemas join on derived keys:
-    # ORBHRM's lookup table stores '310' while the fact table stores 'DV0310',
-    # so the real condition is
+    # column equality (migration 025, later renamed from a parallel column
+    # `join_rule` built independently on another branch for the identical
+    # need — see that migration's docstring). Legacy schemas join on derived
+    # or composite keys: ORBHRM's lookup table stores '310' while the fact
+    # table stores 'DV0310', so the real condition is
     #     PYCODMAS.PYHDRCDE || PYCODMAS.PYSOFCDE = PYATNYER.PYDIVCDE
     #     AND PYCODMAS.PYHDRCDE = 'DV'
-    # and rendering the column pair as an equality would hand the model a join
-    # that matches nothing. NULL (the normal case, every FK) keeps the
-    # from/to columns joined with '='. See context_builder's join block.
+    # or the "PYCODMAS uses PYCOMCDE '999', PYEMPMAS uses '200' — never equate
+    # them" trap. When set, context_builder renders this text IN PLACE OF the
+    # naive `from.col = to.col` line in the prompt — METADATA ONLY, shown to
+    # the model, never executed. NULL (the normal case, every FK) keeps the
+    # from/to columns joined with '='. Note that sync_discovered_relationships
+    # DELETE-and-reinserts `fk_constraint` rows, so a condition written on an
+    # FK-synced row does not survive the next Sync — put it on a manual
+    # relationship instead. See context_builder's join block.
     join_condition:    Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     is_discovered:     Mapped[bool]      = mapped_column(Boolean,     nullable=False, default=False)
     # Provenance: 'fk_constraint' | 'manual' | 'value_overlap_verified'

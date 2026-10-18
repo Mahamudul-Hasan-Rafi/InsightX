@@ -152,8 +152,11 @@ def test_build_schema_context_selects_the_metadata_columns():
     """
     src = _CB.read_text(encoding="utf8")
     idx = src.index("async def build_schema_context")
-    body = src[idx: idx + 4000]
-    assert "data_type, is_nullable, is_primary_key, is_foreign_key" in body, (
+    query_idx = src.index("SELECT c.table_name, c.column_name, c.annotation", idx)
+    body = src[query_idx: query_idx + 1200]
+    # The query joins the M3 column index in hierarchical mode, so the
+    # annotation fields are deliberately qualified with the `c` alias.
+    assert "c.data_type, c.is_nullable, c.is_primary_key, c.is_foreign_key" in body, (
         "build_schema_context's column query does not fetch the B3 metadata"
     )
 

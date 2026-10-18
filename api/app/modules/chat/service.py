@@ -14,7 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db.models.chat import ChatMessage, Conversation
-from app.db.models.nl_query import NLQueryHistory
+from app.db.models.nl_query import (
+    CANCELLED_BY_USER_MESSAGE, ERROR_KIND_CANCELLED, NLQueryHistory,
+)
 from app.db.session import AsyncSessionLocal
 from app.modules.artifacts.service import save_report_artifact
 from app.modules.glossary.service import fetch_terms_for_prompt, format_glossary_context, mark_applied
@@ -26,6 +28,7 @@ from app.modules.nl_query.result_cache import (
 from app.modules.nl_query.agent.graph import get_graph
 from app.modules.nl_query.intent.contract import legacy_intent_to_route
 from app.modules.nl_query.service import _initial_state
+from app.modules.nl_query.execution_errors import turn_error_kind
 from app.core.clearance import Clearance
 
 logger = logging.getLogger(__name__)
@@ -645,6 +648,16 @@ async def run_message_pipeline(
             # stored under the OLD key — which no later reader computes — rather
             # than resurrecting stale context past the invalidation.
             ctx_version = await get_context_version(str(datasource_id), db)
+            from app.modules.nl_query.hierarchical_retrieval import (
+                RetrievalOptions, effective_configuration_fingerprint,
+            )
+            retrieval_options = RetrievalOptions.current()
+            try:
+                retrieval_fingerprint = await effective_configuration_fingerprint(
+                    tenant_id, db, retrieval_options)
+            except Exception:
+                # Unknown provenance must not reuse an answer from an old model.
+                retrieval_fingerprint = None
             cache_key = make_cache_key(
                 # Clearance is part of the key for the same reason
                 # allowed_tables is: without it, an uncleared user could be
@@ -657,8 +670,9 @@ async def run_message_pipeline(
                 allowed_tables=allowed_tables,
                 clearance=clearance,
                 context_version=ctx_version,
+                retrieval_fingerprint=retrieval_fingerprint,
             )
-            cached = cache.get(cache_key)
+            cached = cache.get(cache_key) if retrieval_fingerprint else None
             if cached is not None:
                 # Replay the same event sequence a live turn emits, so the
                 # frontend needs no special case — plus `cached`/`cache_age_s`
@@ -683,7 +697,11 @@ async def run_message_pipeline(
                 clearance=clearance,
                 glossary_context=glossary_context,
                 conversation_id=str(conv_uuid),
+                # Value grounding: lets table_selector_node apply the
+                # structured `resolves_to` binding of any attached term.
+                glossary_term_ids=list(glossary_term_ids or []),
             )
+            state["retrieval_options"] = retrieval_options.state()
             run_config  = RunnableConfig(configurable={"db": db})
             # streamed_narrative_parts (declared above, outside the try
             # block) mirrors what the frontend accumulates from
@@ -725,7 +743,7 @@ async def run_message_pipeline(
                     # previous_result (e.g. to sql_query) — emit whenever a node
                     # actually sets one, so the client's stage label stays true.
                     if (
-                        node_name in ("intent_classifier", "export_detector", "previous_result")
+                        node_name in ("intent_classifier", "export_detector", "previous_result", "retrieval_sufficiency")
                         and node_out.get("intent")
                     ):
                         yield ("intent", {
@@ -782,6 +800,10 @@ async def run_message_pipeline(
             history.row_count        = final.get("row_count")
             history.exec_ms          = final.get("exec_ms")
             history.error_message    = final.get("error_message")
+            # WHY the turn failed (migration 0023), so known_mistakes.py can
+            # tell a timeout or a critic block apart from a real logic mistake.
+            # None on success. See execution_errors.turn_error_kind().
+            history.error_kind       = turn_error_kind(final)
             # The SQL-generation model, for BOTH providers. This row was
             # created without it back at the start of the turn, and nothing
             # filled it in afterwards — so every chat-originated history row
@@ -946,7 +968,10 @@ async def run_message_pipeline(
                 # user's own message was even flushed — nothing to persist.
                 if user_msg is not None:
                     if history is not None:
-                        history.error_message = "Cancelled by user"
+                        history.error_message = CANCELLED_BY_USER_MESSAGE
+                        # A cancellation says nothing about the SQL's logic, so
+                        # it is tagged and kept out of known mistakes.
+                        history.error_kind    = ERROR_KIND_CANCELLED
                     cancelled_msg = ChatMessage(
                         conversation_id=conv_uuid,
                         role="assistant",
@@ -984,6 +1009,9 @@ async def run_message_pipeline(
 
         except Exception as exc:
             logger.error("Chat pipeline error for conversation %s: %s", conversation_id, exc)
+            # No error_kind ("provider_error") is written on this path: the
+            # rollback below discards this turn's nl_query_history row, and by
+            # decision no new failure-path rows are added to record it.
             try:
                 await db.rollback()
             except Exception:

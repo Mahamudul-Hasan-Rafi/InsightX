@@ -95,13 +95,18 @@ async def get_effective_config(*, tenant_id: str, db: AsyncSession) -> TenantMod
         provider_annotation         = "ollama",
         provider_embed              = "ollama",
     )
-    db.add(row)
     try:
-        await db.flush()
+        # Enter before adding the seed: begin_nested() flushes earlier request
+        # writes before opening its savepoint. A concurrent bootstrap collision
+        # then rolls back only this insert, preserving chat/history writes and
+        # any caller-owned enclosing retrieval savepoint.
+        async with db.begin_nested():
+            db.add(row)
+            await db.flush()
     except IntegrityError:
         # A concurrent request beat us to the insert — re-fetch and return
-        # whichever row landed first.
-        await db.rollback()
+        # whichever row landed first. The savepoint already rolled back the
+        # seed; session.rollback() here would erase unrelated request writes.
         row = (
             await db.execute(
                 select(TenantModelConfig).where(TenantModelConfig.tenant_id == tenant_id)

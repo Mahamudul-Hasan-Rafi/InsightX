@@ -171,10 +171,15 @@ def test_the_check_runs_even_when_the_llm_critic_is_disabled():
     """
     It sits beside the Cartesian check, ahead of the semantic_critic_enabled
     gate. The LLM critic is off by measurement; this check must not be.
+
+    Lives in _review() (shared by semantic_critic_node's first pass and the
+    B3 verification pass), not semantic_critic_node itself — that split
+    happened after this check was first written; see
+    test_it_shares_the_critic_retry_budget for the bug that caused.
     """
     from app.modules.nl_query.agent.nodes import semantic_critic
 
-    src = inspect.getsource(semantic_critic.semantic_critic_node)
+    src = inspect.getsource(semantic_critic._review)
     assert src.index("dropped_filters(") < src.index("settings.semantic_critic_enabled")
 
 
@@ -187,15 +192,55 @@ def test_it_only_runs_on_a_dependent_turn():
     assert "DEPENDENT_RELATIONS" in src
 
 
-def test_it_shares_the_critic_retry_budget():
-    """MAX_CRITIC_RETRIES=1, so a regeneration that drops the filter again is
-    accepted rather than looping."""
-    from app.modules.nl_query.agent.nodes import semantic_critic
+@pytest.mark.asyncio
+async def test_it_shares_the_critic_retry_budget(monkeypatch):
+    """
+    MAX_CRITIC_RETRIES=1, so a regeneration that still drops the filter is
+    accepted rather than looping a second time.
 
-    src = inspect.getsource(semantic_critic.semantic_critic_node)
-    block = src[src.index("dropped_filters("):]
-    assert "retries + 1" in block
-    assert "retries < MAX_CRITIC_RETRIES" in src[:src.index("dropped_filters(")]
+    Exercises this behaviourally rather than by introspecting source text:
+    _review() has no `retries` local of its own (it is shared by the first
+    pass AND the B3 verification pass, which checks its own separate budget)
+    — a dropped-filter check written to read a bare `retries` name, or to
+    return a raw dict instead of _review()'s (verdict, issues, feedback)
+    contract, both raised at runtime on every follow-up turn with a previous
+    SQL statement. This test would have caught either.
+    """
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from app.core.config import settings
+    from app.modules.nl_query.agent.nodes.semantic_critic import semantic_critic_node
+
+    monkeypatch.setattr(settings, "semantic_critic_enabled", False)
+    base_state = {
+        "generated_sql": LATE_JUNE_BROKEN,
+        "question": "and in June?",
+        "relation": "refinement",
+        "db_config": {"engine": "oracle"},
+        "messages": [
+            HumanMessage(content="How many late arrivals were recorded in May 2023?"),
+            AIMessage(content="There were 412.", additional_kwargs={"sql": LATE_MAY}),
+        ],
+    }
+
+    # First pass: budget not yet spent -> reviewed, fails, retry requested.
+    first = await semantic_critic_node(
+        {**base_state, "critic_retry_count": 0},
+        {"configurable": {"db": None}},
+    )
+    assert first["critic_verdict"] == "fail"
+    assert first["critic_retry_count"] == 1
+
+    # Second pass: budget spent (critic_retry_count == MAX_CRITIC_RETRIES) and
+    # the regenerated SQL STILL drops the filter. Must not request a third
+    # attempt — critic_reverify_enabled defaults on, so this is the bounded
+    # B3 re-check (fail_final, no feedback -> execute anyway), never a loop.
+    second = await semantic_critic_node(
+        {**base_state, "critic_retry_count": 1, "critic_verify_count": 0},
+        {"configurable": {"db": None}},
+    )
+    assert second["critic_verdict"] != "fail"
+    assert "critic_feedback" not in second
 
 
 # ── the node, end to end, with the LLM critic OFF ───────────────────────────

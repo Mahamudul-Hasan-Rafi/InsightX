@@ -20,13 +20,44 @@ export interface ColumnMetaListResult {
 /** Mirrors the CHECK constraint on column_annotations.sensitivity_tag (backend). */
 export type SensitivityTag = 'public' | 'internal' | 'confidential' | 'restricted';
 
-export interface ColumnAnnotationItem {
+/**
+ * Data-quality flag (ORBHRM accuracy plan, Phase C1). Mirrors the CHECK
+ * constraints added by migration 0014 on column_annotations/table_annotations.
+ *  - masked_constant: values were masked to one constant for every row
+ *  - stale:           the object stopped receiving data
+ *  - deprecated:      superseded by another object
+ * A flagged object gets an inline warning in the SQL prompt and a caveat on
+ * any answer computed from it.
+ */
+export type DataQualityFlag = 'masked_constant' | 'stale' | 'deprecated';
+
+/** Optional curated metadata; omitted properties preserve stored values. */
+export interface NormalizedAnnotationMetadata {
+  business_description?: string | null;
+  synonyms?: string[] | null;
+  semantic_role?: string | null;
+  extended_annotation?: string | null;
+}
+export interface NormalizedTableMetadata extends NormalizedAnnotationMetadata {
+  grain?: string | null;
+  business_domains?: string[] | null;
+}
+export interface NormalizedColumnMetadata extends NormalizedAnnotationMetadata {
+  unit?: string | null;
+  temporal_role?: string | null;
+  value_semantics?: Record<string, unknown> | null;
+}
+
+export interface ColumnAnnotationItem extends NormalizedColumnMetadata {
   column_name: string;
   annotation: string | null;
   /** True if this column contains personally identifiable information. */
   pii_flag: boolean;
   /** Data-classification level, or null if not yet classified. */
   sensitivity_tag: SensitivityTag | null;
+  /** Phase C1. Presence-aware on the backend: omitting it keeps the stored value. */
+  data_quality_flag?: DataQualityFlag | null;
+  coverage_note?: string | null;
   // Schema deviation tracking (US 116892) — response-only; the backend
   // silently ignores these if sent in a PUT payload.
   /** Last known live column type string, captured by the deviation detector. */
@@ -39,12 +70,15 @@ export interface ColumnAnnotationItem {
   is_stale?: boolean;
 }
 
-export interface TableAnnotationPutPayload {
+export interface TableAnnotationPutPayload extends NormalizedTableMetadata {
   description?: string | null;
-  annotations: ColumnAnnotationItem[];
+  annotations: (Pick<ColumnAnnotationItem, 'column_name'> & Partial<Omit<ColumnAnnotationItem, 'column_name'>>)[];
+  /** Table-level data-quality flag (Phase C1) — omit to keep the stored value. */
+  data_quality_flag?: DataQualityFlag | null;
+  coverage_note?: string | null;
 }
 
-export interface TableAnnotationResult {
+export interface TableAnnotationResult extends NormalizedTableMetadata {
   datasource_id: string;
   schema_name: string;
   table_name: string;
@@ -53,6 +87,9 @@ export interface TableAnnotationResult {
   // Schema deviation tracking (US 116892).
   needs_review: boolean;
   is_stale: boolean;
+  /** Table-level data-quality flag (Phase C1). */
+  data_quality_flag?: DataQualityFlag | null;
+  coverage_note?: string | null;
 }
 
 export type RelationshipType = 'many-to-one' | 'one-to-one' | 'many-to-many';
@@ -67,6 +104,15 @@ export interface Relationship {
   to_column: string;
   relationship_type: RelationshipType;
   is_discovered: boolean;
+  /**
+   * Phase C2 — human-authored join condition for a transformed join
+   * (composite code concatenation, padded codes, company-code traps).
+   * Rendered into the SQL prompt instead of the plain column equality.
+   * Backend column: table_relationships.join_condition (migration 0015 —
+   * consolidated from a parallel `join_rule` column built independently for
+   * the identical need; see that migration's docstring).
+   */
+  join_condition?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -77,6 +123,11 @@ export interface RelationshipCreatePayload {
   to_table: string;
   to_column: string;
   relationship_type: RelationshipType;
+  join_condition?: string | null;
+}
+
+export interface RelationshipJoinRulePatch {
+  join_condition: string | null;
 }
 
 export interface RelationshipListResult {
@@ -192,6 +243,18 @@ export interface AnnotationImportResult {
    *  here — the relationships editor accepts the same names unchecked, so
    *  import does too, but says so. */
   imported_unverified_relationships: string[];
+  /** Datasource query rules (export format v5). Upserted by title in merge;
+   *  replace clears the schema's rules first, but only when the file carries
+   *  rules at all (a pre-v5 file never wipes them). */
+  query_rules_created: number;
+  query_rules_updated: number;
+  query_rules_deleted: number;
+  /** "Title (reason)" for each rule not imported — e.g. a trigger table this
+   *  database does not have. */
+  skipped_query_rules: string[];
+  /** "Title: T1, T2" — rule-required tables this database does not have,
+   *  removed from that rule's list; the rule itself was kept (format v6). */
+  skipped_rule_required_tables: string[];
   /** True when a name list was capped; the counts above stay exact. */
   skipped_truncated: boolean;
 

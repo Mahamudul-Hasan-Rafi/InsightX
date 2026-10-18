@@ -51,6 +51,7 @@ from app.modules.annotations.schemas import (
     MarkReviewedResponse,
     ReconcileResponse,
     RelationshipCreatePayload,
+    RelationshipJoinRulePatch,
     RelationshipListResponse,
     RelationshipResponse,
     TableAnnotationPutPayload,
@@ -491,6 +492,49 @@ async def create_relationship(
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
                             detail=f"Failed to create relationship: {exc}")
+
+
+@router.patch(
+    "/{datasource_id}/{schema_name}/relationships/{relationship_id}",
+    response_model=RelationshipResponse,
+    summary="Set or clear a relationship's join rule",
+    description=(
+        "Phase C2 — a human-authored join condition for a transformed join "
+        "(composite code concatenation, padded codes, company-code traps). "
+        "Rendered into the SQL-generation prompt in place of the plain column "
+        "equality. Metadata only — never executed."
+    ),
+)
+async def patch_relationship_join_rule(
+    datasource_id:   str,
+    schema_name:     str,
+    relationship_id: str,
+    payload:         RelationshipJoinRulePatch,
+    current_user:    CurrentUser,
+    db:              DB,
+    _edit_perm:      EditPerm,
+) -> RelationshipResponse:
+    # Outside the try — a deliberate 403 must not become a 502.
+    await _require_datasource_access(current_user, datasource_id)
+    try:
+        result = await service.update_relationship_join_rule(
+            datasource_id=datasource_id,
+            schema_name=schema_name,
+            relationship_id=relationship_id,
+            tenant_id=current_user["tenant_id"],
+            join_condition=payload.join_condition,
+            db=db,
+        )
+        # The rule changes future SQL prompts, so cached answers are stale.
+        from app.modules.nl_query.result_cache import bump_context_version, get_cache
+        get_cache().invalidate_datasource(datasource_id)
+        await bump_context_version(datasource_id, db)
+        return RelationshipResponse(**result)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail=f"Failed to update join rule: {exc}")
 
 
 @router.delete(
@@ -1009,6 +1053,20 @@ async def put_table_annotations(
             payload=payload,
             db=db,
         )
+
+        # Phase C1 — data-quality flags change the DDL warnings and narrative
+        # caveats but NOT the embedded document, so the re-index below will
+        # not invalidate the result cache on its own. Invalidate explicitly
+        # whenever the payload carried any data-quality field, so a newly
+        # flagged "masked" column cannot keep being answered from a cached,
+        # un-caveated result.
+        if "data_quality_flag" in payload.model_fields_set or any(
+            "data_quality_flag" in a.model_fields_set or "coverage_note" in a.model_fields_set
+            for a in payload.annotations
+        ):
+            from app.modules.nl_query.result_cache import bump_context_version, get_cache
+            get_cache().invalidate_datasource(datasource_id)
+            await bump_context_version(datasource_id, db)
 
         # ── Auto-reindex hook ─────────────────────────────────────────────────
         # Fires AFTER the 200 OK response is sent to the client.

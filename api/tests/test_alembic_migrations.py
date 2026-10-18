@@ -286,6 +286,17 @@ _ALEMBIC_CREATED_TABLES = {
     "kg_relationship_candidates",
     # 0020_auth_sessions — server-side BFF login sessions (oversized-cookie fix).
     "auth_sessions",
+    # 0015_orbhrm_value_grounding — value grounding + confirmed critic findings.
+    # (Authored as 0014_ in parallel with auth_sessions off the same parent;
+    # renumbered on merge, since auth_sessions was already deployed and could
+    # not move. See that revision's docstring.)
+    "m3_code_lookup_sources",
+    "m3_code_domains",
+    "m3_known_mistakes",
+    # 0022_m3_column_identity_index — independent M3-owned column vectors.
+    "m3_column_embeddings",
+    # 0024_query_rules — curated per-datasource/schema query rules.
+    "m3_query_rules",
 }
 
 

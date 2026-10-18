@@ -52,6 +52,8 @@ from app.modules.insights.router import router as insights_router
 from app.modules.glossary.router import router as glossary_router
 from app.modules.model_config.router import router as model_config_router
 from app.modules.knowledge_graph.router import router as knowledge_graph_router
+from app.modules.code_domains.router import router as code_domains_router
+from app.modules.query_rules.router import router as query_rules_router
 from app.modules.public_share.router import router as public_share_router
 from app.modules.notifications.router import router as notifications_router
 from app.modules.notifications.router import activity_router as activity_log_router
@@ -262,6 +264,11 @@ def create_app() -> FastAPI:
     app.include_router(glossary_router, prefix="/api/v1/glossary", tags=["M8 — Tools Glossary"])
     app.include_router(model_config_router, prefix="/api/v1/model-config", tags=["M9 — Model Configuration"])
     app.include_router(knowledge_graph_router, prefix="/api/v1/knowledge-graph", tags=["Knowledge Graph — Schema Matching"])
+    # Value grounding (ORBHRM accuracy plan, Phase B1): declared code-lookup
+    # tables, the embedded code-domain catalog and its label review.
+    app.include_router(code_domains_router, prefix="/api/v1/code-domains", tags=["M3 — Value Grounding"])
+    # Datasource query rules — curated conventions rendered into the SQL prompt.
+    app.include_router(query_rules_router, prefix="/api/v1/query-rules", tags=["M3 — Query Rules"])
     # M11 — key management is internal/admin; the external surface it issues
     # credentials for is mounted separately below and authenticates on an
     # X-API-Key header instead of a Keycloak session.

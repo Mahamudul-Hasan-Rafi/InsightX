@@ -57,15 +57,21 @@ unpredictably (the hybrid, the re-ranker and the join rules each fixed 1-3
 cases and broke 1-2 on ORBHRM). Safety is a precondition for trying it, not an
 argument for it.
 """
-import asyncio, re, sys
+import argparse, asyncio, re, sys
+from dataclasses import replace
 sys.path.insert(0, '.')
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
 import sqlglot
 from sqlglot import exp
 from sqlalchemy import text
 from app.db.session import AsyncSessionLocal
 import app.modules.nl_query.context_builder as cb
 from app.modules.nl_query import table_reranker as tr
-from eval.datasets.orbhrm_golden import GOLDEN_CASES, ORBHRM_SCHEMA, ORBHRM_TENANT
+from eval.datasets import SUITE_NAMES, get_suite
 
 CAP_PER_TABLE = 15          # the budget a pruner would enforce
 STOP = {"the","a","an","of","in","for","and","or","by","with","how","many","show",
@@ -86,29 +92,32 @@ def golden_tables(sql):
     except Exception: return set()
     return {x.name.strip('"').upper() for x in t.find_all(exp.Table) if x.name}
 
-async def main():
+async def main(suite_name):
+    from eval.runner import _resolve_datasource_id
+    suite = get_suite(suite_name)
     async with AsyncSessionLocal() as db:
-        ds = (await db.execute(text("SELECT id::text FROM datasources WHERE name='HR Database' "
-              "AND is_active=true ORDER BY created_at DESC LIMIT 1"))).scalar()
+        suite = replace(suite, datasource_id=await _resolve_datasource_id(suite, db))
+        params = {"d": suite.datasource_id, "s": suite.schema, "t": suite.tenant}
         cols = (await db.execute(text("""
             SELECT table_name, column_name, coalesce(annotation,''), is_primary_key,
                    is_foreign_key, coalesce(data_type,'')
             FROM column_annotations
-            WHERE datasource_id=CAST(:d AS uuid) AND schema_name=:s AND is_stale=false
-        """), {"d": ds, "s": ORBHRM_SCHEMA})).all()
+            WHERE datasource_id=CAST(:d AS uuid) AND tenant_id=:t AND schema_name=:s AND is_stale=false
+        """), params)).all()
         joins = (await db.execute(text("""
             SELECT from_table, from_column, to_table, to_column
-            FROM table_relationships WHERE schema_name=:s
-        """), {"s": ORBHRM_SCHEMA})).all()
+            FROM table_relationships WHERE datasource_id=CAST(:d AS uuid) AND tenant_id=:t AND schema_name=:s
+        """), params)).all()
         lookup = (await db.execute(text("""
             SELECT table_name, code_column, label_column, discriminator_column
-            FROM m3_code_lookup_sources WHERE schema_name=:s
-        """), {"s": ORBHRM_SCHEMA})).all()
+            FROM m3_code_lookup_sources WHERE datasource_id=CAST(:d AS uuid) AND tenant_id=:t AND schema_name=:s
+        """), params)).all()
         labels = (await db.execute(text("""
             SELECT table_name, display_label_column
             FROM table_annotations
-            WHERE schema_name=:s AND display_label_column IS NOT NULL
-        """), {"s": ORBHRM_SCHEMA})).all()
+            WHERE datasource_id=CAST(:d AS uuid) AND tenant_id=:t AND schema_name=:s
+              AND display_label_column IS NOT NULL
+        """), params)).all()
 
     by_tbl = {}
     for t, c, a, pk, fk, dt in cols:
@@ -162,7 +171,7 @@ async def main():
     tot_cases = unsafe = 0
     tot_cols = tot_kept = 0
     details = []
-    for c in GOLDEN_CASES:
+    for c in suite.cases_for():
         need_cols = golden_columns(c["golden_sql"])
         need_tbls = golden_tables(c["golden_sql"])
         if not need_cols: continue
@@ -177,11 +186,14 @@ async def main():
             unsafe += 1
             details.append((c["id"], sorted(dropped_needed)))
 
-    print(f"\n  SHADOW MODE — Phase 3 column pruning, ORBHRM, cap {CAP_PER_TABLE}/table, must-keeps + declared labels + 15 matched\n")
+    print(f"\n  SHADOW MODE — Phase 3 column pruning, {suite.name}, schema {suite.schema}, cap {CAP_PER_TABLE}/table, must-keeps + declared labels + 15 matched\n")
     print(f"  columns in the DDL today          : {tot_cols}")
     print(f"  columns a pruner would send       : {tot_kept}  ({100*tot_kept/tot_cols:.0f}%)")
     print(f"  cases where it drops a NEEDED col : {unsafe}/{tot_cases}")
     for cid, dc in details:
         print(f"     {cid}: would have dropped {dc}")
 
-asyncio.run(main())
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--suite", choices=SUITE_NAMES, default="orbhrm")
+    asyncio.run(main(parser.parse_args().suite))

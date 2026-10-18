@@ -189,6 +189,17 @@ export const getSchemaRelationships = (id: string, schemaName: string) =>
 export const postSchemaRelationship = (id: string, schemaName: string) =>
   `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/relationships`;
 
+/**
+ * PATCH set or clear one relationship's join rule (ORBHRM accuracy plan C2).
+ * Same path as DELETE; body `{ join_condition: string | null }`.
+ */
+export const patchSchemaRelationshipJoinRule = (
+  id: string,
+  schemaName: string,
+  relId: string,
+) =>
+  `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/relationships/${relId}`;
+
 /** DELETE a specific relationship by id. */
 export const deleteSchemaRelationship = (
   id: string,
@@ -792,3 +803,69 @@ export const postKGRejectCandidate = (
 export const getModelConfigUsage = (
   period: "today" | "week" | "month" = "month",
 ) => `${baseURL}/api/v1/model-config/usage?period=${period}`;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Value grounding — code domains (ORBHRM accuracy plan, Phase B1)
+// ─────────────────────────────────────────────────────────────────────────────
+// Declared code-lookup tables (e.g. ORBHRM PYCODMAS), the embedded catalog of
+// their code domains, and the human review of each domain's label. See
+// api/app/modules/code_domains/ and the "Code Domains" tab.
+
+/** GET list / POST declare lookup sources for a datasource. */
+export const getCodeLookupSources = (datasourceId: string, schemaName: string) =>
+  `${baseURL}/api/v1/code-domains/${datasourceId}/sources?schema_name=${encodeURIComponent(schemaName)}`;
+export const postCodeLookupSource = (datasourceId: string) =>
+  `${baseURL}/api/v1/code-domains/${datasourceId}/sources`;
+
+/** DELETE a lookup source (its domains cascade). */
+export const deleteCodeLookupSource = (datasourceId: string, sourceId: string) =>
+  `${baseURL}/api/v1/code-domains/${datasourceId}/sources/${encodeURIComponent(sourceId)}`;
+
+/** POST read every declared source from the target DB and embed changed domains. */
+export const postIndexCodeDomains = (datasourceId: string, schemaName: string) =>
+  `${baseURL}/api/v1/code-domains/${datasourceId}/index?schema_name=${encodeURIComponent(schemaName)}`;
+
+/**
+ * GET paginated domain catalog. `fullValues` returns every value of each
+ * domain (used by the glossary binding picker); otherwise large domains are
+ * previewed.
+ */
+export const getCodeDomains = (
+  datasourceId: string,
+  schemaName: string,
+  limit: number,
+  offset: number,
+  search = "",
+  fullValues = false,
+) =>
+  `${baseURL}/api/v1/code-domains/${datasourceId}/domains` +
+  `?schema_name=${encodeURIComponent(schemaName)}&limit=${limit}&offset=${offset}` +
+  (search ? `&search=${encodeURIComponent(search)}` : "") +
+  (fullValues ? "&full_values=true" : "");
+
+/** POST label review actions for one domain. */
+export const postProposeDomainLabel = (datasourceId: string, domainId: string) =>
+  `${baseURL}/api/v1/code-domains/${datasourceId}/domains/${encodeURIComponent(domainId)}/propose-label`;
+export const postApproveDomainLabel = (datasourceId: string, domainId: string) =>
+  `${baseURL}/api/v1/code-domains/${datasourceId}/domains/${encodeURIComponent(domainId)}/approve-label`;
+export const postRejectDomainLabel = (datasourceId: string, domainId: string) =>
+  `${baseURL}/api/v1/code-domains/${datasourceId}/domains/${encodeURIComponent(domainId)}/reject-label`;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Datasource query rules
+// ─────────────────────────────────────────────────────────────────────────────
+// Short conventions the data team writes per datasource + schema, rendered
+// into every SQL prompt they apply to. See api/app/modules/query_rules/ and
+// the "Query Rules" tab.
+
+/** GET list (+ budget figures) / POST create — scoped by schema_name. */
+export const getQueryRules = (datasourceId: string, schemaName: string) =>
+  `${baseURL}/api/v1/query-rules/${datasourceId}?schema_name=${encodeURIComponent(schemaName)}`;
+
+/** PATCH (presence-aware update) / DELETE one rule. */
+export const queryRuleUrl = (datasourceId: string, ruleId: string, schemaName: string) =>
+  `${baseURL}/api/v1/query-rules/${datasourceId}/${encodeURIComponent(ruleId)}?schema_name=${encodeURIComponent(schemaName)}`;
+
+/** POST which rules would apply to given tables, and the exact rendered block. */
+export const postPreviewQueryRules = (datasourceId: string, schemaName: string) =>
+  `${baseURL}/api/v1/query-rules/${datasourceId}/preview?schema_name=${encodeURIComponent(schemaName)}`;

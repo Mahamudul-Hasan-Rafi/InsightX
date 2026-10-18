@@ -88,18 +88,22 @@ class _Row:
             setattr(self, k, v)
 
 
-def _table(name, description=None):
-    return _Row(table_name=name, description=description)
+def _table(name, description=None, data_quality_flag=None, coverage_note=None):
+    return _Row(table_name=name, description=description,
+                data_quality_flag=data_quality_flag, coverage_note=coverage_note)
 
 
-def _column(table, name, annotation=None, pii_flag=False, sensitivity_tag=None):
+def _column(table, name, annotation=None, pii_flag=False, sensitivity_tag=None,
+            data_quality_flag=None, coverage_note=None):
     return _Row(table_name=table, column_name=name, annotation=annotation,
-                pii_flag=pii_flag, sensitivity_tag=sensitivity_tag)
+                pii_flag=pii_flag, sensitivity_tag=sensitivity_tag,
+                data_quality_flag=data_quality_flag, coverage_note=coverage_note)
 
 
-def _rel(ft, fc, tt, tc, method="manual"):
+def _rel(ft, fc, tt, tc, method="manual", join_condition=None):
     return _Row(from_table=ft, from_column=fc, to_table=tt, to_column=tc,
-                relationship_type="many-to-one", discovery_method=method)
+                relationship_type="many-to-one", discovery_method=method,
+                join_condition=join_condition)
 
 
 # ── The blast radius: what an import must never write ────────────────────────
@@ -205,7 +209,8 @@ def test_export_counts_describe_what_was_actually_written():
         relationships=[_rel("a", "c1", "b", "id")],
         datasource_name="d", engine="e", schema_name="s",
     )
-    assert envelope["counts"] == {"tables": 1, "columns": 1, "relationships": 1}
+    # query_rules (format v5) is 0: no rules were passed to the envelope.
+    assert envelope["counts"] == {"tables": 1, "columns": 1, "relationships": 1, "query_rules": 0}
 
 
 def test_only_portable_provenances_are_exported():
@@ -442,13 +447,75 @@ def test_round_trip_preserves_every_carried_field():
     assert doc.relationships[0].discovery_method == "value_overlap_verified"
 
 
+def test_round_trip_preserves_format_v2_fields():
+    """
+    Format v2 (ORBHRM plan C1/C2): data-quality flags on tables and columns and
+    join rules on relationships are human-authored and must survive the round
+    trip — including on a column/table whose ONLY content is the flag.
+    """
+    envelope = ts.build_export_envelope(
+        tables=[_table("PYLATDTL", None, "stale", "no data after 2023-11")],
+        columns=[_column("PYEMPMAS", "PYBASPAY", None, False, None,
+                         "masked_constant", "constant 1 for every row")],
+        relationships=[_rel("PYEMPMAS", "PYCATCDE", "PYCODMAS", "PYSOFCDE", "manual",
+                            join_condition="cm.PYHDRCDE || cm.PYSOFCDE = e.PYCATCDE")],
+        datasource_name="ORBHRM", engine="oracle", schema_name="ORBHRM",
+    )
+    doc = AnnotationExport.model_validate(envelope)
+    by_name = {t.table_name: t for t in doc.tables}
+    assert (by_name["PYLATDTL"].data_quality_flag, by_name["PYLATDTL"].coverage_note) == (
+        "stale", "no data after 2023-11")
+    col = by_name["PYEMPMAS"].columns[0]
+    assert (col.data_quality_flag, col.coverage_note) == ("masked_constant", "constant 1 for every row")
+    assert doc.relationships[0].join_condition == "cm.PYHDRCDE || cm.PYSOFCDE = e.PYCATCDE"
+    # v4 (companion_tables, withdrawn 2026-10-17) is no longer written; v5 added
+    # query_rules. The v2 fields above must still round-trip under it.
+    assert doc.format_version == ANNOTATION_EXPORT_VERSION == 6
+
+
+def test_a_v4_file_with_withdrawn_companion_tables_still_imports(caplog):
+    """
+    Files exported while companion tables existed are stamped v4 and carry a
+    per-table `companion_tables` list. They must import cleanly: the key is
+    dropped with ONE info-level log line, never an error.
+    """
+    import logging
+    assert 4 in SUPPORTED_IMPORT_VERSIONS
+    with caplog.at_level(logging.INFO, logger="app.modules.annotations.schemas"):
+        doc = AnnotationExport.model_validate({
+            "format": ANNOTATION_EXPORT_FORMAT, "format_version": 4,
+            "tables": [
+                {"table_name": "t1", "description": "d", "companion_tables": ["t2"]},
+                {"table_name": "t2", "description": "d", "companion_tables": []},
+            ],
+        })
+    assert [t.table_name for t in doc.tables] == ["t1", "t2"]
+    assert all("companion_tables" not in t.model_dump() for t in doc.tables)
+    hits = [r for r in caplog.records if "companion_tables" in r.getMessage()]
+    assert len(hits) == 1 and hits[0].levelno == logging.INFO
+
+
+def test_a_v1_file_still_imports():
+    """v2 only ADDS optional fields, so a v1 export must remain readable."""
+    assert 1 in SUPPORTED_IMPORT_VERSIONS
+    doc = AnnotationExport.model_validate({
+        "format": ANNOTATION_EXPORT_FORMAT, "format_version": 1,
+        "tables": [{"table_name": "t", "columns": [{"column_name": "c", "annotation": "x"}]}],
+    })
+    assert doc.tables[0].columns[0].data_quality_flag is None
+
+
 def test_a_file_from_the_future_is_refused_not_half_parsed():
     """
-    A v2 that renamed `annotation` to `text` would otherwise import hundreds of
+    A v3 that renamed `annotation` to `text` would otherwise import hundreds of
     blank columns and report success — the one failure this feature must not
     have.
     """
-    assert SUPPORTED_IMPORT_VERSIONS == frozenset({ANNOTATION_EXPORT_VERSION})
+    # Nothing newer than the newest version this server has ever written is
+    # accepted. (v4 is readable but no longer written — see schemas.py — so
+    # the check is ">=", not "==".)
+    assert max(SUPPORTED_IMPORT_VERSIONS) >= ANNOTATION_EXPORT_VERSION
+    assert ANNOTATION_EXPORT_VERSION in SUPPORTED_IMPORT_VERSIONS
     src = _strip_comments(inspect.getsource(router_mod.import_annotations))
     assert "SUPPORTED_IMPORT_VERSIONS" in src and "ANNOTATION_EXPORT_FORMAT" in src
 

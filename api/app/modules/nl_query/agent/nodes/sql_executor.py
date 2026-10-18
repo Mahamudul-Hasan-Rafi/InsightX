@@ -36,9 +36,11 @@ from app.modules.nl_query.column_governance import (
     mask_rows,
 )
 from app.core.clearance import Clearance
+from app.modules.nl_query.execution_errors import classify_execution_error
 from app.modules.nl_query.sql_validator import (
     find_restricted_columns,
     map_output_columns,
+    map_output_origins,
     qualify_oracle_tables,
 )
 
@@ -240,6 +242,9 @@ async def sql_executor_node(
                 return {
                     "generated_sql":    sql,
                     "execution_error":  shape_issue,
+                    # Not a database rejection: the query ran. "" keeps the
+                    # generator's default retry block, as before.
+                    "execution_error_kind": "",
                     "exec_retry_count": retries + 1,
                     "columns": [], "rows": [], "row_count": 0, "exec_ms": 0,
                 }
@@ -268,6 +273,10 @@ async def sql_executor_node(
             rows, _masked = mask_rows(
                 result.columns, rows, governance,
                 column_sources=col_sources, query_tables=query_tables,
+                # Source-column origins (2026-10-18): a renamed value
+                # (`SELECT ssn AS x`, a column renamed inside a CTE) is
+                # masked by where it came from, not by its output name.
+                column_origins=map_output_origins(sql, engine=engine),
             )
 
         # A JOINED query that matched nothing is usually a broken join, not an
@@ -287,6 +296,7 @@ async def sql_executor_node(
             "row_count":        result.row_count,
             "exec_ms":          result.exec_ms,
             "execution_error":  "",   # clear any stale error from a prior retry
+            "execution_error_kind": "",
             # Always written, so the hint from a previous attempt cannot
             # survive into this one and loop the retry forever.
             "empty_result_hint":      hint,
@@ -300,9 +310,13 @@ async def sql_executor_node(
         # still needs a line here, or a terminal "unsupported engine" failure
         # leaves zero trace in the logs, unlike every other execution outcome.
         logger.warning("SQL execution hit an unsupported engine path: %s | sql=%.200s", exc, sql)
+        kind = classify_execution_error(exc)
         return {
             "execution_error": str(exc),
+            "execution_error_kind": kind,
             "error_message":   str(exc),
+            # Terminal right here, so the turn's kind is set by this node too.
+            "error_kind":      kind,
             "columns": [], "rows": [], "row_count": 0, "exec_ms": 0,
         }
     except Exception as exc:
@@ -310,6 +324,10 @@ async def sql_executor_node(
         retries     = state.get("exec_retry_count", 0)
         new_retries = retries + 1
         msg         = f"Execution error: {exc}"
+        # timeout / object_not_found / permission / db_error. sql_generator
+        # picks its retry advice from this, so a slow query is told to get
+        # faster instead of being told it invented a column.
+        kind        = classify_execution_error(exc)
 
         update: dict[str, Any] = {
             # Kept RAW (not user-facing) — this is what sql_generator.py
@@ -317,6 +335,7 @@ async def sql_executor_node(
             # can self-correct against the real DB error. error_message below
             # is the separate, user-facing field; only that one gets cleaned up.
             "execution_error":  msg,
+            "execution_error_kind": kind,
             "exec_retry_count": new_retries,
             "columns": [], "rows": [], "row_count": 0, "exec_ms": 0,
         }
@@ -338,4 +357,9 @@ async def sql_executor_node(
                 "table, or may be named differently than expected. Try "
                 "rephrasing your question, or ask about one part of it at a time."
             )
+            # The kind of THIS (last) attempt is the turn's kind. Set here,
+            # alongside error_message, rather than re-derived later from
+            # execution_error — that field is only rewritten when this node
+            # runs, so it can be stale when a later node ends the turn.
+            update["error_kind"] = kind
         return update

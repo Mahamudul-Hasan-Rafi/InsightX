@@ -202,6 +202,14 @@ async def get_chat(
     # a per-purpose sampling knob a specific node wants to pass through.
     # Merged into the OpenAI / Ollama constructor kwargs at build time.
     extra_kwargs: Optional[dict[str, Any]] = None,
+    # Client-side request deadline in seconds for the OpenRouter (ChatOpenAI)
+    # path — `ChatOpenAI(timeout=...)`, the alias of `request_timeout` in the
+    # pinned langchain-openai 1.1.0. Added 2026-10-18 for the semantic critic,
+    # whose OpenRouter reviews ran 18-233 s with no client timeout at all.
+    # None (the default) leaves every existing caller exactly as before. The
+    # Ollama path ignores it: its client already carries
+    # settings.ollama_timeout_seconds via client_kwargs.
+    timeout: Optional[float] = None,
 ) -> BaseChatModel:
     """
     Return the LangChain chat model this tenant has picked for `purpose`.
@@ -276,6 +284,7 @@ async def get_chat(
             stop=stop,
             format=format,
             extra_kwargs=kwargs,
+            timeout=timeout,
         )
 
     # Fallthrough — always safe. Includes:
@@ -464,6 +473,7 @@ def _build_openrouter_chat(  # noqa: PLR0913
     stop: Optional[list[str]],
     format: Optional[Union[str, dict[str, Any]]],
     extra_kwargs: dict[str, Any],
+    timeout: Optional[float] = None,
 ) -> "ChatOpenAI":
     if ChatOpenAI is None:  # pragma: no cover
         raise RuntimeError(
@@ -652,6 +662,10 @@ def _build_openrouter_chat(  # noqa: PLR0913
             "type": "json_schema",
             "json_schema": {"name": "structured_output", "schema": format, "strict": False},
         }
+    # See get_chat(timeout=...). Only set when asked for, so every other
+    # caller's ChatOpenAI is constructed exactly as before.
+    if timeout is not None:
+        kwargs["timeout"] = timeout
     kwargs.update(extra_kwargs)
     return ChatOpenAI(**kwargs)
 

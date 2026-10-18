@@ -76,6 +76,21 @@ def test_real_identifiers_are_still_quoted():
     assert '"ORBHRM"."PYEMPMAS"' in out
 
 
+def test_configured_lowercase_metadata_schema_resolves_to_oracle_owner_case():
+    out = _transpile_to_oracle(
+        'SELECT COUNT(*) FROM "orbhrm"."PYEMPMAS"', schema_name="orbhrm"
+    )
+    assert '"ORBHRM"."PYEMPMAS"' in out
+    assert '"orbhrm".' not in out
+
+
+def test_schema_normalization_does_not_rewrite_another_explicit_owner():
+    out = _transpile_to_oracle(
+        "SELECT COUNT(*) FROM OTHER.PYEMPMAS", schema_name="orbhrm"
+    )
+    assert '"OTHER"."PYEMPMAS"' in out
+
+
 def test_sysdate_is_still_handled():
     """The earlier fix of this same defect class must not regress."""
     out = _transpile_to_oracle("SELECT TRUNC(SYSDATE) FROM DUAL")
@@ -122,3 +137,76 @@ def test_transpilation_failure_still_falls_back_to_the_original():
     than failing the query — the database is a better judge of it than we are."""
     junk = "SELECT FROM WHERE ((("
     assert _transpile_to_oracle(junk) == junk
+
+
+# ── DUAL (any casing) and LEVEL inside CONNECT BY ──────────────────────────
+# Regression for verify_golden: 18 ORBHRM references died with a bogus
+# "lacks SELECT privilege" because lowercase `dual` was rendered as "dual".
+
+def test_lowercase_dual_is_not_quoted():
+    from app.modules.nl_query.executor import _transpile_to_oracle
+    out = _transpile_to_oracle("SELECT '200' AS c FROM dual")
+    assert 'FROM DUAL' in out and '"dual"' not in out and '"DUAL"' not in out
+
+
+def test_level_unquoted_only_inside_connect_by():
+    from app.modules.nl_query.executor import _transpile_to_oracle
+    out = _transpile_to_oracle("SELECT LEVEL AS n FROM DUAL CONNECT BY LEVEL <= 3")
+    assert '"LEVEL"' not in out and 'CONNECT BY LEVEL' in out
+    # A real column called level, no hierarchy: stays quoted.
+    assert '"level"' in _transpile_to_oracle("SELECT level FROM grade")
+
+
+def test_quoted_unqualified_dual_untouched():
+    # Renamed from test_quoted_or_qualified_dual_untouched (2026-10-14): a DUAL
+    # qualified by the CONFIGURED schema is now rewritten (tests below). A
+    # quoted, unqualified "dual" can only mean a real object of that exact
+    # spelling, so it is still left alone.
+    from app.modules.nl_query.executor import _transpile_to_oracle
+    assert '"dual"' in _transpile_to_oracle('SELECT 1 FROM "dual"')
+
+
+# ── Schema-qualified DUAL (2026-10-14) ───────────────────────────────────────
+# The DDL shows every table as SCHEMA."TABLE", so a model copies that style onto
+# DUAL. The owner canonicalisation then produced "ORBHRM"."DUAL" — an object that
+# does not exist (DUAL belongs to SYS) — and Oracle answered ORA-00942. That cost
+# a whole golden question. A DUAL owned by the configured schema becomes bare DUAL.
+
+@pytest.mark.parametrize("sql", [
+    "SELECT 1 FROM orbhrm.DUAL",          # model copies the DDL's lowercase scope
+    'SELECT 1 FROM "ORBHRM"."DUAL"',      # fully quoted, as the DDL renders tables
+    "SELECT 1 FROM orbhrm.dual",          # any casing of the table name
+    'SELECT 1 FROM "orbhrm"."dual"',      # quoted lowercase owner and name
+])
+def test_dual_qualified_by_the_configured_schema_becomes_bare(sql):
+    from app.modules.nl_query.executor import _transpile_to_oracle
+    out = _transpile_to_oracle(sql, schema_name="ORBHRM")
+    assert out == "SELECT 1 FROM DUAL", out
+
+
+def test_schema_qualified_dual_keeps_its_alias_and_works_in_connect_by():
+    from app.modules.nl_query.executor import _transpile_to_oracle
+    out = _transpile_to_oracle(
+        "SELECT DATE '2023-01-01' + LEVEL - 1 AS d FROM orbhrm.dual k CONNECT BY LEVEL <= 3",
+        schema_name="ORBHRM",
+    )
+    assert "FROM DUAL" in out and '"ORBHRM"' not in out and 'CONNECT BY LEVEL' in out
+
+
+def test_sys_dual_and_other_owners_are_left_alone():
+    from app.modules.nl_query.executor import _transpile_to_oracle
+    out = _transpile_to_oracle("SELECT 1 FROM sys.dual", schema_name="ORBHRM")
+    assert '"sys"' in out.lower() and out != "SELECT 1 FROM DUAL"
+    other = _transpile_to_oracle("SELECT 1 FROM hr.DUAL", schema_name="ORBHRM")
+    assert '"hr"' in other.lower()
+
+
+def test_without_a_configured_schema_qualified_dual_is_not_guessed_at():
+    from app.modules.nl_query.executor import _transpile_to_oracle
+    assert "orbhrm" in _transpile_to_oracle("SELECT 1 FROM orbhrm.DUAL").lower()
+
+
+def test_real_tables_of_the_configured_schema_are_still_canonicalised():
+    from app.modules.nl_query.executor import _transpile_to_oracle
+    assert _transpile_to_oracle("SELECT * FROM orbhrm.PYEMPMAS", schema_name="ORBHRM") == \
+        'SELECT * FROM "ORBHRM"."PYEMPMAS"'

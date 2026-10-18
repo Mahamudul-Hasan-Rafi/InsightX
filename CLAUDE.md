@@ -501,7 +501,8 @@ that is genuinely contention.
 Seven tables carry `ON DELETE CASCADE` on `datasource_id` since migration `0010`
 (`table_annotations`, `column_annotations`, `table_relationships`,
 `m3_table_embeddings`, `kg_column_embeddings`, `kg_relationship_candidates`,
-`glossary_terms`). Three are deliberately `SET NULL` (`insights`,
+`glossary_terms`), and later revisions added more on the same terms — among
+them `m3_query_rules` (`0024_query_rules`). Three are deliberately `SET NULL` (`insights`,
 `nl_query_history`, `nl_query_examples` — audit and user data that must outlive
 the source), and `chat_conversations` is deliberately unconstrained.
 
@@ -589,6 +590,22 @@ runtime to ~18s on the same instance/schema. `_build_result()` needed no change 
 groups rows into namespaces generically, so a schema-filtered query naturally yields a
 `namespaces` list with just the one entry, the exact shape both callers already expected.
 
+**Drift detection reads the schema with ONE query — `EngineDriver.schema_columns()` /
+`discover_schema_columns()` — not `inspect()` plus `columns()` per table.** The per-table loop
+cost a round trip per table, each carrying four correlated PK/FK subqueries drift never reads;
+on the 239-table ORBHRM schema it ran past the browser's 20s request ceiling, so the UI showed
+"signal is aborted without reason" while the backend finished unobserved. The snapshot is
+tables LEFT JOIN columns, returns name + type only, and measured 0.3s warm (4,729 columns; the
+first call also pays ~6s of Oracle connect). Three rules keep it correct: (1) the `type` CASE
+in each `schema_columns` query must stay byte-identical to that driver's `columns()` — stored
+`data_type` baselines were written by `columns()`, so any difference reports the whole schema as
+`type_changed` (`tests/test_schema_snapshot_drift.py` enforces this); (2) a table with no
+visible columns is kept as `[]` and its column diff is skipped, never treated as "all columns
+dropped"; (3) `_SCHEMA_SNAPSHOT_TIMEOUT` (15s) must stay below the browser's 20s
+`REQUEST_TIMEOUT_MS` so a slow database yields a readable 502 instead of a reasonless abort.
+Do not "fix" a slow drift scan by raising the client timeout — that ceiling exists to stop the
+Docker connection-pool freeze (see `auth-fetch.utils.ts`).
+
 ---
 
 ## Module 2 — Annotations (complete)
@@ -662,8 +679,11 @@ that into reading the header back.
 
 **The format carries human-authored content ONLY**, and the exclusions are the
 design. Table `description`; column `annotation`, `pii_flag`, `sensitivity_tag`;
-the relationship tuple plus `discovery_method`. Everything else on those three
-tables is machine-derived state describing the SOURCE database:
+the relationship tuple plus `discovery_method`; and (format v5, 2026-10-17) the
+schema's datasource query rules as a top-level `query_rules` array — see
+"Datasource query rules" under Module 3 for merge/replace semantics. Everything
+else on those three tables is machine-derived state describing the SOURCE
+database:
 
 - **`last_verified_at` — the drift baseline.** `deviation_detector` calls it
   "the ONLY field whose sole writer is reconcile_deviations". An import that
@@ -907,6 +927,35 @@ found" error path the rest of the app already uses for a missing datasource.
 
 **Visualization payload:** `visualization_node` calls `visualization_builder.build_visualization()`, which returns the exact `{vizType, title, data}` envelope `VISUALIZATION_SPEC.md` defines. **Only 9 of the spec's 12 `vizType` values are auto-detected today** — `kpi_card, pie_chart, bar_chart, stacked_bar_chart, line_chart, scatter_plot, pivot_table, map, data_table` (see `_detect_candidates` in `visualization_builder.py`). `waterfall_chart`, `sankey_diagram`, and `gauge_chart` are deliberately excluded from auto-detection (per that module's own docstring) — the frontend has full renderer components for all 12 (`web/app/component/visualization/`, demoed on `/viz-demo`), but nothing in the backend pipeline currently produces those 3 payload shapes from a live query. `app/core/chart_renderer.py` (used only to rasterize a static PNG into PDF exports) has the same 9/12 coverage and gracefully falls back to a plain table for the other 3.
 
+**Validator scope fixes (2026-10-18).** `find_hallucinated_columns` resolves each
+qualifier in its own sqlglot scope (`traverse_scope`): a CTE/derived-table
+qualifier is skipped (its outputs are not in the DDL), a base table is checked
+as before — it used to reject valid CTE queries ("e.emp_code, d.day").
+`find_unauthorized_tables` no longer treats CTE names as tables (every CTE query
+was blocked for non-admins) and, on Oracle only, exempts DUAL unqualified,
+`SYS.DUAL` or `<configured schema>.DUAL`. The governance walkers
+(`find_restricted_columns`, `find_referenced_columns`, `map_output_columns`) use
+the fail-safe `_alias_union` (an alias reused across scopes is checked against
+every table it names); `_source_tables` was removed. Masking now also consults
+`map_output_origins` (output column -> source (table, column), through aliases,
+CTEs and derived tables): a renamed confidential/PII value (`SELECT ssn AS x`,
+or renamed inside a CTE) used to escape masking because only the OUTPUT name
+was matched. `check_cartesian_join(sql, primary_keys, engine)` exempts a
+provably single-row side (all PK columns `= literal` under ANDs, an aggregate
+CTE/derived table without GROUP BY/window/set-op, bare DUAL without CONNECT BY);
+PKs come from the rendered DDL (`primary_keys_from_schema_context`); the regex is
+only the parse-failure fallback.
+
+**Prompt corrections (2026-10-18).** Rule 4 and every dialect note: UPPER() on
+both sides for free text and labels only; codes, statuses, flags, identifiers
+and code-domain values compared exactly (generated SQL had `UPPER('200')`).
+Oracle prompts carry a ≤6-line conditional pattern block (bounded calendar via
+CONNECT BY over DUAL, raw date ranges + pre-aggregation when equivalent,
+EXISTS/NOT EXISTS without functions on large-table columns, never drop a
+condition for speed). `sql_generator` logs and stores `prompt_composition`
+(per-block character counts; `context_builder.render_join_block` is shared so
+nothing re-parses the prompt).
+
 **Write protection is FOUR layers, and only the last one is a real guarantee.**
 `_DML_RE` regex (in `safety_validator` and again in `validate_sql`) → sqlglot AST
 write-node walk in `validate_sql` (fails CLOSED on a parse error) → a
@@ -1098,7 +1147,108 @@ generator actually sees.
 | `ddl_column_pruning_enabled` | `False` | Phase-3 column-level DDL pruning |
 | `code_domain_grounding_enabled` | `False` | Show code-column literal values in the prompt |
 | `semantic_critic_enabled` | `True` | LLM semantic critic (the two deterministic pre-checks below always run) |
+| `semantic_critic_llm_purpose` | `"sql"` | Which model purpose reviews the SQL (`sql` / `narrative`) |
+| `semantic_critic_reasoning_effort` | `"high"` | Reasoning effort requested from the critic model |
+| `critic_schema_context_chars` | `24000` | Cap on the critic's schema text (whole `-- Table:` sections) |
+| `critic_fail_final_action` | `"warn"` | `execute` / `warn` / `block` when concerns survive the one revision |
+| `critic_persist_mistakes_enabled` | `False` | Persist "confirmed" critic findings to `m3_known_mistakes` (was `True`) |
+| `query_rules_max_chars` | `8000` | Budget for the "### DATA SOURCE RULES" prompt block (whole rules only) |
+| `query_rules_max_required_tables` | `8` | Cap on rule-required tables appended per question (0 = off) |
+| `semantic_critic_timeout_seconds` | `180` | Deadline per critic LLM call (timeout -> `skipped_error`, fail open) |
+| `few_shot_enabled` / `known_mistakes_enabled` | `True` | A/B switches: off skips the block's DB/embedding work |
+| `nl_query_statement_timeout_seconds` | `150` | Per-statement timeout on all three engines (was 30, then 120) |
 | `intent_classifier_mode` | `"active"` | `legacy` / `shadow` / `active` (see Intent classification above) |
+
+**Companion tables — added 2026-10-14, withdrawn 2026-10-17.** A curated
+per-table list (`table_annotations.companion_tables`) that `table_selector`
+appended after the top-k. Withdrawn because (1) in later test runs the SQL
+models used the rule tables even when retrieval had NOT selected them — table
+presence was not the binding constraint, the business rules were; (2)
+auto-appended tables reach the context whether relevant or not, enlarging every
+prompt that touches the parent table. Query Rules (below) replace it: they add
+guidance text, never tables. Revision `0023_error_kind_companions` keeps its id
+but now adds only `nl_query_history.error_kind`; a database where the column
+was added by hand drops it manually AFTER the new code is deployed and restarted
+(`ALTER TABLE table_annotations DROP COLUMN IF EXISTS companion_tables;` —
+earlier breaks every `select(TableAnnotation)` of the old code). v4 annotation
+export files (which carried the field) still import; the key is ignored with
+one info log line.
+
+**Datasource query rules (2026-10-17, `m3_query_rules`, revision
+`0024_query_rules`, module `app/modules/query_rules/`, "Query Rules" tab).**
+Measured on two SQL models: for multi-clause business definitions the model
+builds almost the right query and drops one or two clauses — a different one
+each time — and each missing clause moves the answer by hundreds. Cross-table
+conventions ("a current employee is …", "attendance counts only employees inside
+their employment window") could previously live only inside one table's
+annotation: absent when that table was not selected, buried in long schema text,
+and cut from the critic's capped context. A rule is a short convention per
+(datasource, tenant, schema): `title` (≤120, unique per scope), `rule_text`
+(≤2,000), optional verified `example_sql` (≤4,000), `scope` `always` | `tables`
+(+ `trigger_tables`, required non-empty for `tables`, validated against
+`hierarchical_retrieval.current_tables()` with canonical casing — unknown names
+422), `enabled`, `priority` (lower first). The shared validator is
+`query_rules/rendering.py::validate_rule_fields` (API + import).
+- **Deterministic, never similarity**: `table_selector._with_query_rules` runs
+  after value grounding on the FINAL `selected_tables` — every enabled `always`
+  rule plus every `tables` rule whose triggers intersect (case-insensitive),
+  ordered priority-then-title, rendered by the pure `render_query_rules` keeping
+  WHOLE rules under `query_rules_max_chars` (dropped ones logged and kept in
+  `query_rules_dropped`). One savepointed read; any error (including a DB
+  without `0024`) fails open to no rules. State keys `query_rules_context` /
+  `_applied` / `_dropped` are declared in `NLQueryState` and seeded in
+  `_initial_state`.
+- **Rule-required tables (2026-10-18, revision `0025_rule_required_tables`).**
+  A rule may declare `required_tables` (both scopes, ≤ 8, resolved like
+  triggers). Measured on six attendance questions: a rule clause whose table
+  was listed in the prompt was applied every time; unlisted, 1 of 15 — the
+  manifest and rules 2/3 forbid unlisted tables. When a rule APPLIES its
+  required tables are appended after the selection (`rule_required_append`
+  trace, permission-filtered via `allowed_tables`, capped by
+  `query_rules_max_required_tables`; dropped-over-budget rules contribute
+  nothing), then the rules are recomputed ONCE on the extended selection (one
+  bounded pass, no fixed point) — `query_rules/service.compose_rules_for_selection`,
+  shared with the preview endpoint (which does not permission-filter). Not
+  the withdrawn companion tables: tied to a curated rule, applies only when the
+  rule applies, visible in the rule, capped, permission-aware. State keys
+  `rule_required_tables`; `query_rules_applied` entries carry
+  `required_tables`. With rules, rule 3 also allows "a condition a DATA SOURCE
+  RULE below gives (EXISTS / NOT EXISTS against a listed table)" and one
+  sentence after the block says every rule table is listed and all of a
+  bearing rule's conditions are required. Byte-identical without rules.
+- **Adds text (and its required tables) only** — never a SQL rewrite. `build_sql_prompt`
+  takes `query_rules_context` and renders it directly BEFORE the history block
+  in every template (after schema, joins and dialect notes; closest to the
+  question), heading `### DATA SOURCE RULES (written by this database's data
+  team — apply every rule that bears on the question)`, each rule as
+  `-- [title]`, text, and a fenced example under "Verified pattern — adapt,
+  don't copy blindly". It lives in `prompt_arguments`, so the first attempt,
+  every syntax/execution/critic retry and the non-streamed recovery all carry
+  it. Not in the prepended few-shot/known-mistakes/glossary area.
+- **Critic**: the same block as its own section outside
+  `critic_schema_context_chars` (like `resolved_terms`), with one sentence that
+  makes DATA SOURCE RULES count as documented rules (traceable; a missing
+  rule-required condition may be reported only by quoting the rule). That
+  sentence lives inside the section, not in the static prompt, so the critic
+  prompt stays byte-identical without rules.
+- **Neutral**: no rules → byte-identical SQL and critic prompts
+  (`tests/test_query_rules.py`).
+- API `/api/v1/query-rules/{ds}?schema_name=` — list (with `budget_chars`,
+  `always_chars`, `trigger_table_options`), create, PATCH (presence-aware,
+  re-validated on the merged row), delete, `POST …/preview`
+  (`{question?, selected_tables[]}` → applied/dropped + exact block; no table
+  selection of its own). Auth exactly as `code_domains`: read
+  `api:datasource:read` + datasource scope, write `feat:annotation:edit`. Every
+  write calls `invalidate_datasource` + `bump_context_version` before commit.
+- Portability: format **v6** (2026-10-18) adds per-rule `required_tables` (absent
+  key = keep stored on merge / none on create; unknown names removed and
+  reported in `skipped_rule_required_tables`, the rule kept). v1-v5 import.
+- Portability: annotation export format **v5** carries a top-level
+  `query_rules` array (v1-v4 import; v4 = withdrawn companions). Merge upserts by
+  title and never blanks a field; replace replaces the schema's rules — only when
+  the file has a `query_rules` key, so an older file never wipes them; a rule
+  whose trigger tables are not current in the target is skipped and named in
+  `skipped_query_rules`.
 
 **Ollama models required** (pull before using M3):
 
@@ -1144,17 +1294,70 @@ even when `semantic_critic_enabled=False`:**
 **The LLM critic itself** — gated on `semantic_critic_enabled` (default
 `True`) AND `is_hard_query()` (a cheap regex on the generated SQL for GROUP
 BY/HAVING/window/aggregate/subquery/2+ joins, so the ~simple majority never
-pays for a second model call) — reviews against seven categories via an
-explicit six-step procedure at `reasoning_effort="high"` on the `"narrative"`
-purpose: a reading-comprehension judgment, not code generation, so the
-SQL-specialized model is deliberately not used here. **`MAX_CRITIC_RETRIES =
+pays for a second model call) — reviews against eight categories (0-7) via an
+explicit step procedure. **`MAX_CRITIC_RETRIES =
 1`** — one revision only, feedback text injected into the next
 `sql_generator` call; the critic never rewrites SQL itself, so `sql_generator`
 stays the sole author of every statement the system executes. **Fails open
 universally**: timeout, error, or unparseable output all proceed to execution
 unchanged (`route_critic()` in `agent/edges.py` routes every non-"fail" state,
 including all three skip reasons, straight to `sql_executor`) — a broken
-reviewer must never become an availability regression. One A/B configuration
+reviewer must never become an availability regression.
+
+**Advisory, rule-aware reviewer (2026-10-14).** Measured on six ORBHRM
+attendance questions it was net harmful: 6 passes of wrong SQL, repeated false
+"UNREQUESTED FILTER" findings for a company filter the table rules require, a
+false GRAIN finding for grouping by a primary key plus its name, revisions made
+worse by obeying it, false findings persisted — while running on the weaker
+`narrative` model and seeing only `schema_context[:6000]`. Now:
+- **Context** — `critic_schema_context()` builds the schema text from WHOLE
+  `-- Table:` sections, tables the SQL references first (fail open to
+  `selected_tables`), never cut mid-section, capped at
+  `critic_schema_context_chars` (dropped sections are logged).
+- **Model** — `semantic_critic_llm_purpose` (default `"sql"`, so the reviewer is
+  never weaker than the author; the old `narrative` rationale dated from
+  `sqlcoder:7b`), `semantic_critic_reasoning_effort` (default `"high"`).
+- **Prompt** (generic, no schema names) — a condition is traceable if the
+  question OR a documented rule for a table the SQL uses requires it; a missing
+  documented rule may be reported only by quoting it; GRAIN exempts extra
+  columns from the same table as a grouped PRIMARY KEY; every issue must cite
+  question words or a quoted rule fragment, uncited issues are omitted.
+- **Feedback** — LLM findings reach the generator as "reviewer notes that MAY BE
+  WRONG — fix the valid ones, keep your SQL for the rest, never drop a
+  documented-rule condition". Deterministic-check feedback is unchanged.
+- **Unchanged revision** — if the regenerated SQL normalises to the flagged SQL,
+  no verification pass runs and nothing is persisted; the original issues go to
+  the fail-final policy.
+- **Fail-final policy** — `critic_fail_final_action`: `execute` (silent),
+  `warn` (default: run it; `review_caveats` + a "⚠ unresolved reviewer concerns
+  (may be wrong)" note folded into result_analyzer's caveat prefix on every exit
+  path, after any data-quality caveat; reset by every `sql_generator` run), or
+  `block` (opt-in: `error_message` lists the concerns, `error_kind =
+  "critic_blocked"`, `route_critic` → `"blocked"` → `END`; REST raises 422).
+  Note the tension: with `block`, SQL the generator deliberately kept against a
+  note it judged wrong is blocked.
+- **Persistence** — `critic_persist_mistakes_enabled` defaults to `False`: a
+  "confirmed fix" proves compliance, not correctness. Findings ALREADY stored in
+  `m3_known_mistakes` are still read until removed by hand.
+- **Correctness (2026-10-18).** An unreadable reply (empty, no verdict,
+  malformed, "fail" without issues) is `skipped_error`, never "pass" — so it
+  can never become `verified_fix` (logged with reply length + finish_reason).
+  Each review/re-check runs under `asyncio.wait_for(semantic_critic_timeout_seconds)`
+  and passes `get_chat(timeout=...)` -> `ChatOpenAI(timeout=...)` (OpenRouter
+  only; None leaves other callers unchanged); timeout -> `skipped_error`,
+  CancelledError still propagates. A re-check "pass" is downgraded to
+  `fail_final` when a prior MISSING FILTER finding names a rule-required table
+  the revision does not reference (`unresolved_rule_dependencies`, necessary
+  condition only, nothing persisted). `sql_generator` returns
+  `critic_feedback: ""` once it has used the notes, so later syntax/exec
+  retries never re-inject them. `critic_schema_context` treats SQL-referenced
+  and rule-required tables as mandatory: whole if they fit, else a trimmed
+  section (header/description/business/extended/data-quality lines, referenced,
+  rule-named and PK columns); overrun logged, never dropped.
+- Known gap (FIXED 2026-10-18 — see above): the critic call had no client timeout on the
+  OpenRouter path, which is why reviews took 3.5-4.5 minutes.
+
+One A/B configuration
 measured the LLM pass alone as *net harmful* (18/20 fires, many false
 complaints; +25 points from disabling it) and it stays on "until the A/B says
 otherwise" — the two deterministic pre-checks above are unconditional
@@ -1224,6 +1427,52 @@ same class) — so the old `except TimeoutError` (checked first) caught the QUER
 `asyncio.wait_for` and reported it as *"Could not get a MSSQL connection from the pool"*, sending
 an operator to investigate pool sizing for what was actually just a slow query; the
 `except asyncio.TimeoutError` beneath it was unreachable dead code for the same reason.
+(Still true, noted 2026-10-14: an MSSQL POOL-ACQUIRE timeout lands in the same
+handler and is reported — and classified — as a query timeout.)
+
+**Execution errors are classified and the retry advice follows the class
+(2026-10-14).** `nl_query/execution_errors.py` (deliberately outside the
+`executors/` package — its `__init__` imports adapters that import
+`executor.py`, so a top-level import there would cycle):
+- `classify_execution_error(exc)` → `timeout` / `permission` / `object_not_found`
+  / `db_error`, walking `__cause__`/`__context__` (driver class names, PostgreSQL
+  SQLSTATEs, ORA/MSSQL codes). `sql_executor` stores it as
+  `execution_error_kind` on every attempt and sets the turn's `error_kind` on the
+  terminal one (never re-derived later from a possibly stale `execution_error`).
+- `sql_generator.execution_retry_block()` picks the advice: a timeout gets "the
+  database accepted it but it was too slow — keep every table/join/condition,
+  restrict the largest table first, raw date ranges, pre-aggregate, no correlated
+  subqueries over large tables"; object-not-found gets the shared
+  `object_not_found_guidance()`; everything else keeps the old block verbatim.
+- Oracle: `DPY-4024` (call timeout) → "Query timed out after {n}s." (same as
+  PostgreSQL/MSSQL); **ORA-00942 is no longer a `PermissionError`** — it says the
+  object does not exist under that name, use only the listed tables, write DUAL
+  unqualified; the GRANT hint goes to the log only (REST `/execute` now 422 for
+  it). ORA-01031 is reported exactly as before (`PermissionError`, 403).
+- DUAL qualified by the CONFIGURED schema (`orbhrm.DUAL`, `"ORBHRM"."DUAL"`, any
+  casing) is rewritten to bare `DUAL` before the owner canonicalisation; other
+  owners (`SYS.DUAL`) are left alone. Measured: the model copies the DDL's
+  `schema."TABLE"` style onto DUAL, which cost a whole golden question.
+- `nl_query_statement_timeout_seconds` is 150 (was 30, then 120; a correct attendance
+  reference takes ~73 s) and applies to all three engines.
+- `sql_generator` retries a TRANSIENT provider error mid-stream (idle timeout,
+  HTTP 429/502/503/504, connection reset — `app/core/provider_errors.py`) once via
+  the existing non-streamed recovery; if that also raises, it is re-raised
+  (never a loop); other errors re-raise at once; logs carry class + category only.
+
+**`nl_query_history.error_kind`** (migration `0023`; vocabulary defined once in
+`app/db/models/nl_query.py`): `timeout`, `object_not_found`, `permission`,
+`db_error`, `cancelled`, `critic_blocked`, `provider_error`, `other`. Written by
+chat (main path via `execution_errors.turn_error_kind`; cancellation →
+`cancelled`) and by REST `run_query`'s surviving success-path row. Nothing is
+written on rolled-back paths (chat's generic exception handler, every REST
+exception via `get_db`), so `provider_error` stays in the vocabulary unused —
+by decision no new failure-path rows are added. `fetch_known_mistakes` now reads
+up to 30 candidates excluding `timeout/cancelled/critic_blocked/provider_error/
+permission` and legacy `'Cancelled by user'` rows (a thumbs-down always counts),
+then ranks by how many of the current tables the failed SQL references (whole
+word), then recency, keeping 3 — one hub table can no longer make every failure
+relevant. The read is fail-soft (savepoint).
 
 ### Chat Sessions (`/api/v1/chat` REST + Socket.IO)
 
@@ -1247,13 +1496,79 @@ Session/message CRUD is plain REST; actually _sending_ a message and streaming t
 
 **Retry** is frontend-only — `insight/page.tsx` re-sends the same question through the existing `send()`, appending a NEW turn rather than replacing the old one. It appears on successful, failed, and cancelled turns, gated behind a `ConfirmModal` (`variant="primary"`). No backend change was needed: `send_message` is stateless and `run_message_pipeline` always appends. Two consequences worth knowing: the retry re-runs with whatever glossary terms are attached to the composer *now* (the original turn's `glossary_term_ids` aren't stored client-side), and conversation history is fed back into the pipeline, so the model sees the previous answer as context — which is useful after a thumbs-down (`is_correct=False` surfaces to the model as "MARKED INCORRECT") but means a retry is not a clean-room re-run.
 
-**Realtime messaging:** `api/app/modules/chat/socket_handlers.py` registers Socket.IO event handlers on the `sio` server created in `main.py`. The client (`web/lib/utils/socket.utils.ts`) authenticates via the same `access_token` HttpOnly cookie (parsed out of the raw ASGI `environ` on `connect`), tries WebSocket first and falls back to HTTP long-polling. The client emits `send_message {conversation_id, question, glossary_term_ids?}` or `cancel_message {conversation_id}`; the server validates conversation ownership, applies `get_allowed_tables` scoping, runs the LangGraph pipeline as an independent `asyncio.Task` keyed by `conversation_id` (so `cancel_message` works across reconnects, and a client disconnect mid-run doesn't kill the in-flight query), and emits each event back to that socket as the pipeline progresses. The full event sequence a client should expect: `start, intent, tables, sql, result, visualization, narrative_chunk, narrative, error, done, cancelled`, plus `export_ready` (fires before `done` whenever the report-export tool loop above produced a file). `glossary_term_ids` lets the frontend inject selected M8 glossary terms as extra context for that message. On the frontend, the socket is treated as "a notification hint, not the source of truth" — `insight/page.tsx` has its own reconnect-reconciliation and stall-timeout logic that re-fetches conversation state via REST rather than trusting the socket alone.
+**Realtime messaging:** `api/app/modules/chat/socket_handlers.py` registers Socket.IO event handlers on the `sio` server created in `main.py`. The client (`web/lib/utils/socket.utils.ts`) authenticates via the same `access_token` HttpOnly cookie (parsed out of the raw ASGI `environ` on `connect`), tries WebSocket first and falls back to HTTP long-polling. The client emits `send_message {conversation_id, question, glossary_term_ids?}` or `cancel_message {conversation_id}`; the server validates conversation ownership, applies `get_allowed_tables` scoping, runs the LangGraph pipeline as an independent `asyncio.Task` keyed by `conversation_id` (single-flight since 2026-10-18: `_claim_run` atomically refuses a second `send_message` while that conversation's task is still running — the frontend re-enables the composer after its 180 s stall timer or a reconnect, and two overlapping runs interleaved their logs and history; one uvicorn worker, so per-process is enough) (so `cancel_message` works across reconnects, and a client disconnect mid-run doesn't kill the in-flight query), and emits each event back to that socket as the pipeline progresses. The full event sequence a client should expect: `start, intent, tables, sql, result, visualization, narrative_chunk, narrative, error, done, cancelled`, plus `export_ready` (fires before `done` whenever the report-export tool loop above produced a file). `glossary_term_ids` lets the frontend inject selected M8 glossary terms as extra context for that message. On the frontend, the socket is treated as "a notification hint, not the source of truth" — `insight/page.tsx` has its own reconnect-reconciliation and stall-timeout logic that re-fetches conversation state via REST rather than trusting the socket alone.
 
 **`loadConversation` (switching between chats in the sidebar) is guarded against out-of-order responses via a monotonic sequence ref (`loadSeqRef`), not just a null check.** Both `triggerLoadConversation` and `triggerLoadDatasources` are keyed on constant SWR mutation strings, so nothing dedupes or cancels per-conversation — clicking conversation A (slow) then B (fast) used to let A's response land last and overwrite B's messages/datasource/`conversationId`, so the URL and sidebar said B while the transcript was A and the next message posted into A. `loadConversation` now claims a sequence number on entry and drops any response whose sequence no longer matches the latest claim before applying it. The same class of bug existed in the socket handlers that build the FINAL message from `pendingTurn`/`streamingNarrative`: they read those from the closure captured at the last committed render, which goes stale when two socket events (e.g. `narrative` + `done`) arrive in the same batched task — routine on the HTTP long-polling fallback. `pendingTurnRef`/`streamingNarrativeRef` (kept in sync via a `useEffect`) are read instead, since a ref is always current regardless of render timing.
 
 **Socket.IO mounting (`main.py`):** `sio = socketio.AsyncServer(...)`; `app = socketio.ASGIApp(sio, other_asgi_app=fastapi_app)` — the module-level `app` that uvicorn points at is this wrapper, not the FastAPI instance. One ASGI callable serves both Socket.IO's own paths and every FastAPI route, so no separate process or port is needed.
 
 ---
+
+## NL-to-SQL value grounding, guard rails & measurement (ORBHRM accuracy plan, Phases A–C)
+
+ORBHRM is a legacy Oracle HR schema whose worst failures were missing
+INFORMATION, not weak ranking: code values nobody read (`PYCODMAS`, 76 domains),
+org conventions ("sick leave" = LV/003, not the literally-named 004/005),
+masked/stale data answered confidently, and transformed joins a column-equality
+relationship cannot express. Migration `0015_orbhrm_value_grounding`. Phase D
+(schema-linking redesign) is deliberately NOT built.
+
+**The load-bearing invariant: every feature below is a no-op without its
+metadata.** A datasource with no declared lookup source, no bound glossary term,
+no data-quality flag and no join rule (EKYC today) gets a byte-identical SQL
+prompt — pinned by `tests/test_value_grounding.py`. Nothing removes context.
+**Nothing here touches `intent_classifier.py`, its routing, or `glossary_context`
+(which the classifier reads);** all new context lives in new state fields
+populated in `table_selector_node`, after classification.
+
+- **B1 — code-value catalog (`app/modules/code_domains/`, "Code Domains" tab).**
+  An admin DECLARES a discriminated lookup table (`m3_code_lookup_sources`:
+  table / discriminator / code / label columns, optional structured row filter,
+  `reference_format` concatenated|code_only). `POST /api/v1/code-domains/{ds}/index`
+  reads it from the target DB and embeds one `m3_code_domains` row per domain
+  (incremental on `embedded_text`; review state preserved across re-index).
+  Retrieval reuses table_selector's question vector (never embeds twice),
+  filters `allowed_tables` INSIDE the query, top-5 above
+  `CODE_DOMAIN_MIN_SIMILARITY` (a starting value — re-derive from retrieval-only
+  traces, never tune on the gate). Size rule: ≤40 values injected in full,
+  larger domains only label-matched values (cap 25). A needed lookup table not
+  in the top 12 is APPENDED (never evicting). Domain labels: LLM proposes,
+  only an approved label is ever embedded or shown.
+- **B2 — `glossary_terms.resolves_to`.** A term bound to exact codes is matched
+  automatically (whole-phrase) against every question and rendered as
+  "### RESOLVED BUSINESS TERMS". `value_checks.check_resolved_codes` verifies it
+  deterministically in the critic (before the hard-query gate, fail-open on
+  unparseable SQL); the critic prompt has a 7th category. Bindings are human
+  curation — `scripts/seed_orbhrm_vocabulary.py` marks its seeds PENDING HR
+  CONFIRMATION.
+- **B3 — critic re-verification.** After flag → regenerate the critic reviews
+  the revision ONCE: `verified_fix` (original finding persisted to
+  `m3_known_mistakes`, surfaced as "Recurring reviewer finding") or `fail_final`
+  (executed anyway — no feedback written, so no second revise). Switches:
+  `CRITIC_REVERIFY_ENABLED` (default on) and `CRITIC_PERSIST_MISTAKES_ENABLED`
+  (default OFF since 2026-10-14 — persisted false findings; see the semantic
+  critic section). `fail_final` is now governed by `critic_fail_final_action`.
+- **C1 — `data_quality_flag` + `coverage_note`** on column AND table annotations
+  (masked_constant / stale / deprecated). Rendered inline in the DDL (folded
+  into the column comment so the pinned column f-string is unchanged) and, via
+  `nl_query/data_quality.py` + `sql_validator.find_referenced_columns`
+  (fail-open), prepended as a caveat to the narrative on ALL result_analyzer
+  exit paths, plus structured `data_quality_caveats`. Annotation PUT is
+  presence-aware for these fields and counts them in `has_content`. Export
+  format v2 carries them (v1 still importable).
+- **C2 — `table_relationships.join_rule`.** Metadata only, never executed.
+  `attach_join_rules` sets `join_condition` on matching edges (AGE and flat),
+  and `build_sql_prompt` renders it INSTEAD of the column equality. Put rules on
+  `manual` rows — FK Sync deletes `fk_constraint` rows. PATCH
+  `/annotations/{ds}/{schema}/relationships/{id}` edits a rule.
+  `scripts/report_relationship_coverage.py` found the ORBHRM dev DB had no
+  relationship row for ANY of the 7 table pairs the suite joins.
+- **A — measurement (`api/eval/`).** `--suite ekyc|orbhrm`, four grades
+  (EXEC_FAIL / EXEC_OK_VALUES_WRONG / PASS / CAVEAT_EXPECTED), repeat noise floor
+  with NOT MEASURABLE deltas, gold footprints + Recall@K/MRR/bridge recall from
+  `retrieval_trace`/`join_trace`, failure-layer taxonomy, `--retrieval-only`,
+  and `eval.verify_golden` reference fingerprints (never values — HR data). See
+  `api/eval/README.md` §3.1 and `VARIANCE.md`.
 
 ## Module 4 — Insights & Shared Artifacts (complete)
 
@@ -1696,6 +2011,10 @@ the `GRAFANA_PG_*` variables.
 
 1. Create `api/app/modules/<name>/` with `router.py`, `schemas.py`, `service.py`.
 2. Register the router in `api/app/main.py`.
-3. Add a migration under `api/database/migrations/` — pick the next unused numeric prefix and check the directory listing first (see the Module 4 note above about the `011` duplicate; don't repeat that mistake). **Next unused prefix as of migration `027` (retrieval index integrity): `028`.** (This line said `025` long after `025`, `026` and `027` existed — check the directory listing, don't trust it.)
+3. Add an **Alembic revision** under `api/alembic/versions/` (the `.sql` files in `api/database/migrations/` are frozen — `0001_baseline` replays them). Chain `down_revision` to the current head, add any new table to `_ALEMBIC_CREATED_TABLES` in `tests/test_alembic_migrations.py`, and any pgvector column to `alembic/env.py::_PGVECTOR_TEXT_COLUMNS`. **Current head in this tree: `0025_rule_required_tables` (2026-10-18; chain `0023_error_kind_companions` -> `0024_query_rules` -> `0025_rule_required_tables`).** Caution: the shared dev metadata DB was observed stamped `0024_datasource_profile` and later `0025_datasource_dialect`, and another branch adds `0021_chat_message_schema_exploration` — revisions not in this tree. Re-check against `origin/main` and the target DB before picking a prefix; the unapplied revision is the one that moves (see `0023_error_kind_companions.py`). Keep revision ids ≤ 32 characters (`alembic_version.version_num` is `VARCHAR(32)`).
+
+   **Two branches have now independently hit the exact same collision twice.** First: `0014_auth_sessions` and a since-renumbered `0014_orbhrm_value_grounding` both claimed `0014` off `0013`. Then, separately, this branch's `dev/intent-...` work ALSO started a `0014_chat_message_route_relation` → `0019` chain off the same `0013`, re-colliding with `0014_auth_sessions` a second time — resolved on `main` by moving `auth_sessions` to the END of that chain as `0020_auth_sessions` rather than renumbering the newer six-revision chain (see `0020_auth_sessions.py`'s own docstring for why). **Re-check your prefix against `origin/main` before merging, not just when you branch.** The rule either time: the revision that moves is the one NOT yet relied upon elsewhere — a revision ID is what a database records in `alembic_version`, so renumbering one that has already been applied somewhere leaves that database pointing at a revision Alembic cannot locate (recoverable with `alembic stamp --purge <parent>` + `upgrade head`, but only because every revision here is idempotent). Renumber the FILE and the ID together — every file's stem equals its revision ID, which is what `alembic.ini`'s `file_template` produces.
+
+   **A handful of recent revisions (`0015`–`0018`) also got a matching numbered `.sql` file under `api/database/migrations/` (`025`–`028`)**, alongside their real Alembic revision — `_EXPECTED_SQL_FILES` in `test_alembic_migrations.py` tracks whichever such files exist on disk, so check that listing (not this line) before assuming a prefix is free in either location. This does not change the rule above: `api/database/migrations/` is still the frozen, baseline-replay-only directory for anything that needs to actually run; a new companion `.sql` file there is reference material, not a second place schema changes take effect.
 4. Add frontend types in `web/lib/types/interface/features/<name>.interface.ts`, add all endpoint URLs to `web/config/url.config.ts`, and create the route under `web/app/<name>/`. Use `get`/`post`/`del` from `web/lib/utils/fetch.utils.ts` for all API calls, and `useSWR`/`useSWRMutation` for data fetching — not Redux, not a bespoke `useEffect` fetch (see Frontend patterns above).
 5. Update `docs/local/requirements.md` and `CLAUDE.local.md`'s status table (both gitignored) with the new module's progress — that's where progress tracking belongs, not here.

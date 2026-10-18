@@ -16,6 +16,7 @@
 #   MAX_UPLOAD_SIZE_MB        — 5
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -109,9 +110,9 @@ class Settings(BaseSettings):
     cookie_secure: bool = False
     cookie_samesite: str = "lax"
 
-    # pydantic-settings v2: reads from .env file automatically
+    # Keep backend settings separate from the Compose-only repository-root .env.
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=Path(__file__).resolve().parents[2] / ".env",
         env_file_encoding="utf-8",
     )
 
@@ -189,6 +190,18 @@ class Settings(BaseSettings):
     # 24th of 29 for a question naming it. Present so the change can be turned
     # off without a redeploy, not because it is expected to be.
     retrieval_hybrid_enabled: bool = True
+    # D2/D3 representation/index switches; ranking experiments below remain off.
+    retrieval_normalized_table_identity_enabled: bool = True
+    m3_column_index_enabled: bool = True
+
+    # Phase D ranking/context stages are independent opt-in experiments. Index
+    # ownership and freshness do not depend on enabling these request features.
+    retrieval_hierarchical_fusion_enabled: bool = True
+    retrieval_graph_first_enabled: bool = True
+    retrieval_selective_context_enabled: bool = True
+    retrieval_plan_mode: Literal["off", "shadow", "active"] = "off"
+    retrieval_plan_critic_enabled: bool = False
+    retrieval_sufficiency_enabled: bool = False
 
     # Lexical channel: OR the question's terms instead of ANDing them.
     #
@@ -240,6 +253,30 @@ class Settings(BaseSettings):
     # "STAIR without the training" — that configuration scores BELOW plain dense
     # retrieval in the paper's own Table 4.
     retrieval_llm_rerank_enabled: bool = True
+
+    # DATASOURCE QUERY RULES (m3_query_rules, migration 0024; module
+    # app/modules/query_rules/). Character budget for the "### DATA SOURCE
+    # RULES" block rendered into ONE SQL prompt (and the critic). Applicable
+    # rules are kept whole, lowest priority number first; a rule that would
+    # overflow is dropped and logged — never truncated mid-rule, because half a
+    # convention is worse than none. 8,000 holds roughly 8-15 well-written
+    # rules, a small fraction of a typical 60-120k-character schema context.
+    # No-op for a datasource without rules (the block is then empty).
+    query_rules_max_chars: int = 8000
+    # Upper bound on tables appended to the selection because an APPLIED query
+    # rule declares them in `required_tables` (migration 0025). Measured: when
+    # a rule's table was in the prompt the model applied the rule's clause
+    # every time; when it was not, in 1 of 15 cases — the manifest and rules
+    # 2/3 forbid unlisted tables. Appended after the semantic top-k, only for
+    # rules that apply, only tables the caller may read. 0 disables the
+    # feature (rules then add text only, as before). No-op without rules.
+    query_rules_max_required_tables: int = 8
+
+    # A/B SWITCHES for the two prepended guidance blocks. They exist to
+    # MEASURE whether these blocks help on a given datasource. False skips the
+    # block's database and embedding work entirely and renders nothing.
+    few_shot_enabled: bool = True
+    known_mistakes_enabled: bool = True
 
     # PHASE 3 — prune COLUMNS out of the DDL, not just tables.
     #
@@ -315,6 +352,40 @@ class Settings(BaseSettings):
     # Default True preserves today's behaviour until the A/B says otherwise.
     semantic_critic_enabled: bool = True
 
+    # Which configured model REVIEWS the SQL. "sql" (default) = the same
+    # purpose that wrote it, so the reviewer is never weaker than the author.
+    # It used to be hard-wired to "narrative", chosen when the SQL model was
+    # sqlcoder:7b (a poor reader of intent); on a tenant whose narrative model
+    # is gpt-oss-20b and SQL model gpt-oss-120b that meant a weaker model
+    # second-guessing a stronger one — measured: false findings that made
+    # revised SQL worse.
+    semantic_critic_llm_purpose: Literal["sql", "narrative"] = "sql"
+    # Reasoning effort requested from the critic model (unchanged default:
+    # the review prompt is a multi-step procedure that needs reasoning room).
+    semantic_critic_reasoning_effort: Literal["low", "medium", "high"] = "high"
+    # Deadline in seconds for EACH critic LLM call (first review and the
+    # re-check). Measured reviews took 18-233 s on OpenRouter with no client
+    # timeout at all; 180 cuts only the worst tail. Tunable per deployment. On
+    # timeout the review is "skipped_error" and the SQL proceeds unchanged
+    # (fail open, like every other critic error).
+    semantic_critic_timeout_seconds: float = 180
+    # Character budget for the schema text shown to the critic. Built from
+    # WHOLE "-- Table:" sections (tables the SQL references first, never cut
+    # mid-section) instead of the old schema_context[:6000], which on a
+    # 75-127k-character context almost never reached the table rules.
+    critic_schema_context_chars: int = 24000
+    # What happens when the critic still objects after the one revision
+    # ("fail_final"), or the generator kept its SQL unchanged:
+    #   execute — run it, say nothing (the pre-2026-10-14 behaviour);
+    #   warn    — run it and show the unresolved concerns as a short caveat
+    #             before the narrative (structured copy in review_caveats);
+    #   block   — do not run it; end the turn listing the concerns
+    #             (nl_query_history.error_kind = "critic_blocked").
+    # Default "warn": the critic is advisory and can be wrong, so it must not
+    # silently decide alone (execute) nor veto the generator (block) by default.
+    # Critic errors/timeouts stay fail-open under every setting.
+    critic_fail_final_action: Literal["execute", "warn", "block"] = "warn"
+
     # HTTP timeout for Ollama calls (seconds).
     # Local 7B models on consumer GPUs take ~10-30s.
     # 13B models may need 60-120s on CPU.
@@ -357,11 +428,23 @@ class Settings(BaseSettings):
     #
     # These protect production databases from runaway queries.
 
-    # Max rows returned to the frontend from any single NL query.
-    nl_query_max_result_rows: int = 2000
+    # Max rows returned to the frontend from any single NL query. Keep this
+    # above the 2,245-row H20 reference result so it is not cut off.
+    nl_query_max_result_rows: int = 2500
 
-    # PostgreSQL statement_timeout for NL query execution (seconds).
-    nl_query_statement_timeout_seconds: int = 30
+    # Per-statement execution timeout for NL queries (seconds), applied to ALL
+    # three engines: PostgreSQL `SET statement_timeout`, Oracle
+    # `connection.call_timeout`, MSSQL's asyncio.wait_for. (The old comment
+    # said "PostgreSQL" only, which was never true.)
+    #
+    # 150 (was 30, then 120). Real analytical questions need it: day-by-day attendance
+    # reconstructions over a raw punch log measured 73 s in Toad for a correct
+    # reference query, and the 30 s ceiling turned correct-but-slow SQL into a
+    # failed turn — whose "timeout" then became a "Known Mistake" in later
+    # prompts. A timeout is now classified (execution_errors.py), excluded from
+    # known mistakes, and gets a speed-focused retry prompt rather than the
+    # "invented column" one. Override with NL_QUERY_STATEMENT_TIMEOUT_SECONDS.
+    nl_query_statement_timeout_seconds: int = 150
 
     # asyncpg connection timeout (seconds).
     nl_query_connection_timeout_seconds: int = 10
@@ -379,6 +462,32 @@ class Settings(BaseSettings):
     # red. If a bad classification blocks production again, flip this, fix the
     # tag, flip it back — do not edit code.
     column_governance_enabled: bool = True
+
+    # ── Semantic critic re-verification (ORBHRM accuracy plan, Phase B3) ──────
+    # critic_reverify_enabled: after the critic flags SQL and sql_generator
+    # regenerates it, run the critic ONCE more over the revision instead of
+    # waving it through unreviewed. Costs one extra critic LLM call, only on
+    # queries the critic already rejected once. A second failure is recorded
+    # (verdict "fail_final") and the SQL still executes — never a second
+    # revision, so the loop stays bounded.
+    #
+    # critic_persist_mistakes_enabled: when that re-check CONFIRMS a fix, save
+    # the original finding to m3_known_mistakes so the same habit (e.g. an
+    # unrequested status = 'A' filter) is warned against in future prompts for
+    # the same tables.
+    #
+    # OFF BY DEFAULT since 2026-10-14. A "confirmed fix" only proves that the
+    # generator COMPLIED with the finding, not that the finding was right — and
+    # on ORBHRM it persisted false findings (e.g. "UNREQUESTED FILTER:
+    # COMPCODE = '200'" for a company filter the table rules REQUIRE, and a
+    # "GRAIN" complaint about grouping by a primary key plus its name). Once
+    # stored, a false finding is injected into every future prompt touching
+    # those tables. The code path is kept; set
+    # CRITIC_PERSIST_MISTAKES_ENABLED=true to re-enable per environment.
+    # NOTE: this stops NEW writes only; findings already stored are still read
+    # (see knowledge_base/known_mistakes.py) until removed by hand.
+    critic_reverify_enabled: bool = True
+    critic_persist_mistakes_enabled: bool = False
 
     # ── M3 multi-turn intent classification (nl_query/intent/) ───────────────
     #
@@ -612,4 +721,3 @@ def get_settings() -> Settings:
 
 # Module-level alias — other modules do: `from app.core.config import settings`
 settings = get_settings()
-

@@ -98,8 +98,11 @@ def include_object(obj, name, type_, reflected, compare_to):
 # vector and propose a destructive `ALTER ... TYPE TEXT`, silently discarding
 # every embedding. Add to this set whenever a new pgvector column appears.
 _PGVECTOR_TEXT_COLUMNS = {
+    ("m3_column_embeddings", "embedding"),
+    ("m3_table_embeddings", "heading_embedding"),
     ("m3_table_embeddings", "embedding"),
     ("kg_column_embeddings", "embedding"),
+    ("m3_code_domains", "embedding"),        # 0014 — code-value catalog
 }
 
 

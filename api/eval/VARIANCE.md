@@ -123,3 +123,31 @@ Roughly in order of cost:
 
 That is the number future gates compare against. It is one sample from a
 distribution whose spread is at least ±7 points — treat it as such.
+
+---
+
+## ORBHRM suite (added with the ORBHRM accuracy plan, Phase A)
+
+**There is no valid ORBHRM baseline yet.** 26 of the 31 original runs in
+`HR-DB_NL-SQL Test Queries.md` predate relationship population, and seven cases
+carried fabricated (copy-pasted) results. The repaired suite lives in
+`eval/datasets/orbhrm_golden.py`.
+
+The runner now measures the noise floor directly instead of assuming it: with
+`--repeat N` every scorecard reports per-trial accuracy mean / min / max, the
+spread between them (`noise_floor_pp`), and per-case flip counts, and
+`--compare` prints **NOT MEASURABLE** for any delta inside that spread. The EKYC
+"at least ±7 points" figure above is a lower bound for EKYC only — ORBHRM's
+spread must be measured on its own:
+
+```bash
+.venv/Scripts/python.exe -m eval.verify_golden --suite orbhrm
+.venv/Scripts/python.exe -m eval.runner --suite orbhrm --retrieval-only
+.venv/Scripts/python.exe -m eval.runner --suite orbhrm --repeat 3 --baseline
+```
+
+Record the measured `noise_floor_pp` here once the first baseline exists.
+
+`--retrieval-only` is the tool for changes smaller than the noise floor:
+retrieval recall is near-deterministic, so Recall@K / MRR / bridge recall move
+cleanly where end-to-end accuracy cannot.

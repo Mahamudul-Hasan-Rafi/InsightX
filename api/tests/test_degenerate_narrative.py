@@ -128,4 +128,7 @@ def test_the_degenerate_path_still_returns_a_narrative():
     """
     src = inspect.getsource(result_analyzer.result_analyzer_node)
     tail = src[src.index("except Exception as exc"):]
-    assert 'return {"narrative": fallback' in tail
+    # `fallback` feeds `narrative` prefixed with caveat_text (ORBHRM Phase C1
+    # — see test_data_quality_caveats.py), not a bare one-line return — the
+    # literal checked here is the combined shape, not main's original.
+    assert '"narrative": caveat_text + fallback' in tail

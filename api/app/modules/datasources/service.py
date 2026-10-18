@@ -24,7 +24,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import func, select, update as sql_update
+from sqlalchemy import func, select, update as sql_update, delete as sa_delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.datasource import Datasource
@@ -1294,6 +1294,14 @@ async def apply_connection_update(
             rekeyed = await _rekey_annotations_schema(
                 datasource_id, old_schema, new_schema, tenant_id, db
             )
+
+        # M3 question-to-column vectors describe the previous connection.
+        # Purge independently of KG discovery and rebuild on an explicit index.
+        from app.db.models.nl_query import M3ColumnEmbedding
+        await db.execute(sa_delete(M3ColumnEmbedding).where(
+            M3ColumnEmbedding.datasource_id == uuid.UUID(datasource_id),
+            M3ColumnEmbedding.tenant_id == tenant_id,
+        ))
 
         await db.flush()
     finally:

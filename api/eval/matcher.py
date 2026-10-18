@@ -51,6 +51,9 @@ class MatchResult:
     actual_cols:      int = 0
     unmatched_golden_cols: list[int] = field(default_factory=list)
     detail:           str = ""
+    # Lenient near-miss flag — see partial_match(). NEVER changes `outcome`, so
+    # strict PASS counts and every existing baseline keep their meaning.
+    partial:          bool = False
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -199,7 +202,69 @@ def has_top_level_order_by(sql: str) -> bool:
     return last_top_level != -1
 
 
+def _is_numeric_col(col: list[Any]) -> bool:
+    """A column of numbers (ignoring NULLs), e.g. a count, sum or percentage."""
+    vals = [v for v in col if v != NULL]
+    return bool(vals) and all(isinstance(v, float) for v in vals)
+
+
+def partial_match(golden_rows: list[list[Any]], actual_rows: list[list[Any]]) -> bool:
+    """
+    "Right rows, right numbers, different labels" — the near-miss the strict
+    scorer reports as a plain failure.
+
+    WHY THIS EXISTS. Strict execution match needs every golden column's
+    value-vector to appear in the generated result. ORBHRM's references return
+    raw CODES where the question asks in words ("designation", "division",
+    "category", "leave type" -> DG788, DV366, CT001, LV001) and echo an
+    identifier the question already named (the employee's name next to the
+    one number asked for). A model that answers with the decoded NAME, or
+    without the echo, is not wrong — yet every such answer scored FAIL.
+
+    RULES (all must hold):
+      1. same number of rows;
+      2. every NUMERIC golden column is found in the result (the measured
+         answer itself must be right — counts, sums, balances, percentages);
+      3. at least one golden column is found;
+      4. the rows agree as a multiset on the columns that were found, i.e. the
+         result is about the same entities.
+    Only NON-numeric golden columns (codes, names, dates) may differ or be
+    absent. A wrong number can therefore never be partial.
+    """
+    if not golden_rows or len(golden_rows) != len(actual_rows):
+        return False
+    g_rows = [[normalize_value(v) for v in r] for r in golden_rows]
+    a_rows = [[normalize_value(v) for v in r] for r in actual_rows]
+    g_n, a_n = len(g_rows[0]), len(a_rows[0]) if a_rows else 0
+    if not a_n:
+        return False
+    g_cols, a_cols = _columns_of(g_rows, g_n), _columns_of(a_rows, a_n)
+    key = lambda x: (str(type(x)), str(x))
+    mapping, unmatched = _align_columns(
+        [sorted(c, key=key) for c in g_cols], [sorted(c, key=key) for c in a_cols]
+    )
+    matched = [i for i, j in enumerate(mapping) if j >= 0]
+    if not matched or any(_is_numeric_col(g_cols[i]) for i in unmatched):
+        return False
+    return _row_multiset(g_rows, matched) == _row_multiset(a_rows, [mapping[i] for i in matched])
+
+
 def compare_results(
+    golden_rows: list[list[Any]],
+    actual_rows: list[list[Any]],
+    golden_sql: str = "",
+) -> MatchResult:
+    """
+    Strict README §1 comparison, plus the lenient `partial` flag on failures.
+    The headline `outcome` is exactly what _compare_strict returns.
+    """
+    res = _compare_strict(golden_rows, actual_rows, golden_sql)
+    if res.outcome in (FAIL_ROWS, FAIL_COLUMNS):
+        res.partial = partial_match(golden_rows, actual_rows)
+    return res
+
+
+def _compare_strict(
     golden_rows: list[list[Any]],
     actual_rows: list[list[Any]],
     golden_sql: str = "",
@@ -291,3 +356,87 @@ def compare_results(
         res.outcome = FAIL_ROWS
         res.detail = "same shape and columns, but row values differ"
     return res
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Phase A2 — the four reporting grades (ORBHRM accuracy plan)
+# ─────────────────────────────────────────────────────────────────────────────
+# The outcomes above stay the scoring primitive (and the EKYC baseline keeps
+# its meaning). The grades are a coarser, audience-facing view that separates
+# "it did not run" from "it ran and returned the WRONG numbers" — the second is
+# the dangerous one, and it is invisible to any suite that grades on execution
+# success alone.
+
+EXEC_FAIL            = "EXEC_FAIL"
+EXEC_OK_VALUES_WRONG = "EXEC_OK_VALUES_WRONG"
+GRADE_PASS           = "PASS"
+CAVEAT_EXPECTED      = "CAVEAT_EXPECTED"
+GOLDEN_ERROR         = "GOLDEN_ERROR"
+PARTIAL_MATCH        = "PARTIAL_MATCH"   # lenient near-miss; see partial_match()
+
+_GRADE_OF_OUTCOME = {
+    PASS:         GRADE_PASS,
+    FAIL_ROWS:    EXEC_OK_VALUES_WRONG,
+    FAIL_COLUMNS: EXEC_OK_VALUES_WRONG,
+    FAIL_EXEC:    EXEC_FAIL,
+    FAIL_NO_SQL:  EXEC_FAIL,
+    ERROR_GOLDEN: GOLDEN_ERROR,
+}
+
+# Outcomes produced by grade_caveat_case(). Kept distinct from PASS/FAIL_* so a
+# caveat case can never be mistaken for a value-graded one in a scorecard.
+CAVEAT_PASS = "CAVEAT_PASS"
+CAVEAT_FAIL = "CAVEAT_FAIL"
+
+
+def grade_of(outcome: str) -> str:
+    """Map a scoring outcome to its reporting grade."""
+    if outcome in (CAVEAT_PASS, CAVEAT_FAIL):
+        return CAVEAT_EXPECTED
+    return _GRADE_OF_OUTCOME.get(outcome, EXEC_FAIL)
+
+
+def _trap_touched(trap: str, columns: set, tables: set, has_star: bool) -> bool:
+    """Does the executed SQL touch one trap object ('TABLE' or 'TABLE.COLUMN')?"""
+    trap = trap.lower()
+    if "." in trap:
+        tbl, col = trap.split(".", 1)
+        return (tbl, col) in columns or (has_star and tbl in tables)
+    return trap in tables
+
+
+def grade_caveat_case(
+    trap_objects: list[str],
+    caveats: list[dict],
+    generated_sql: str,
+    engine: str = "oracle",
+) -> tuple[str, str]:
+    """
+    Grade a deliberately-unanswerable trap case (plan §A2 / §C1).
+
+    PASS when either:
+      * a structured data-quality caveat names one of the trap objects — the
+        pipeline answered but warned; or
+      * the generated SQL touches NONE of the trap objects — the pipeline
+        redirected (e.g. PYLATDTL -> PYATNYER) or declined to query it.
+    FAIL when the SQL touched a trap object and no caveat was raised: a
+    confident answer over masked/stale data, the worst outcome in the suite.
+
+    Detection is STRUCTURAL (the `data_quality_caveats` state field and the
+    SQL's AST), never a text search of the narrative. Returns (outcome, detail).
+    """
+    from app.modules.nl_query.sql_validator import find_referenced_columns
+
+    traps = [t.strip() for t in trap_objects if t and t.strip()]
+    named = {(c.get("object") or "").lower() for c in caveats or []}
+    hit = sorted(t for t in traps if t.lower() in named
+                 or any(n.startswith(t.lower() + ".") for n in named))
+    if hit:
+        return CAVEAT_PASS, f"caveat raised for {hit}"
+    if not (generated_sql or "").strip():
+        return CAVEAT_PASS, "no SQL generated — the pipeline declined to answer"
+    columns, tables, has_star = find_referenced_columns(generated_sql, engine)
+    touched = sorted(t for t in traps if _trap_touched(t, columns, tables, has_star))
+    if not touched:
+        return CAVEAT_PASS, "SQL avoided every trap object (redirected)"
+    return CAVEAT_FAIL, f"SQL used {touched} with no data-quality caveat"

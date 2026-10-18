@@ -16,6 +16,7 @@ from . import (  # noqa: F401
     artifact,         # chat_artifacts
     auth_session,     # auth_sessions (server-side BFF login sessions)
     chat,             # chat_conversations, chat_messages
+    code_domain,      # m3_code_lookup_sources, m3_code_domains, m3_known_mistakes
     datasource,       # datasources
     glossary,         # glossary_terms
     insight,          # insights
@@ -25,5 +26,6 @@ from . import (  # noqa: F401
     knowledge_graph,  # kg_column_embeddings, kg_relationship_candidates
     model_config,     # tenant_model_config
     nl_query,         # nl_query_history, nl_query_examples, m3_table_embeddings
+    query_rule,       # m3_query_rules (datasource query rules, migration 0024)
     token_usage,      # token_usage_log
 )

@@ -101,6 +101,11 @@ async def syntax_validator_node(
 
     if result.is_valid:
         db: AsyncSession = config["configurable"]["db"]
+        from app.modules.nl_query.hierarchical_retrieval import any_generation_retry, generation_context_mode
+        context_options = {}
+        mode = generation_context_mode(state)
+        if mode:
+            context_options["context_mode"] = mode
         known_columns = await context_builder.get_known_columns(
             datasource_id=state["datasource_id"],
             schema_name=state["schema_name"],
@@ -114,14 +119,18 @@ async def syntax_validator_node(
             # MUST match the decision sql_generator made, from the same
             # retry_count. If one prunes and the other does not, a column the
             # model was legitimately shown gets reported as a hallucination.
-            question=state["question"] if not state.get("retry_count") else None,
+            question=state["question"] if not any_generation_retry(state) else None,
+            **context_options,
         )
         bad_columns = find_hallucinated_columns(result.sql, known_columns, engine=engine)
 
         if not bad_columns:
             raw_allowed = state.get("allowed_tables")
             allowed = set(raw_allowed) if raw_allowed is not None else None
-            unauthorized = find_unauthorized_tables(result.sql, allowed, engine=engine)
+            # schema_name lets the check recognise <schema>.DUAL as Oracle's dummy
+            # table (2026-10-18; see find_unauthorized_tables).
+            unauthorized = find_unauthorized_tables(result.sql, allowed, engine=engine,
+                                                    schema_name=state.get("schema_name"))
 
             if not unauthorized:
                 # Last check before execution: is this query FILTERING on a

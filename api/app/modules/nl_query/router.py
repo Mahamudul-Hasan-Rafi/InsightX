@@ -26,7 +26,7 @@ from typing import Annotated, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 
-from app.core.guards import get_data_clearance, get_allowed_tables, require_role
+from app.core.guards import get_data_clearance, get_allowed_tables, get_allowed_datasources, require_role
 from app.modules.datasources.service import get_datasource_name
 from app.db.session import get_db
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -43,6 +43,7 @@ from app.modules.nl_query.schemas import (
     HistoryResponse,
     HistoryItem,
     IndexSchemaRequest,
+    ColumnRetrievalRequest,
     IndexSchemaResponse,
     NLQueryRequest,
     NLQueryResponse,
@@ -56,6 +57,30 @@ router  = APIRouter()
 
 # Type alias for the injected async DB session (mirrors all other routers)
 DB = Annotated[AsyncSession, Depends(get_db)]
+
+
+@router.post("/{datasource_id}/columns/retrieve", summary="Experimental M3 column retrieval")
+async def retrieve_columns_endpoint(
+    datasource_id: str, payload: ColumnRetrievalRequest, db: DB,
+    current_user: dict = Depends(require_role("api:datasource:read")),
+) -> dict:
+    from app.core.config import settings
+    from app.modules.nl_query.column_retrieval import retrieve_columns
+    ds_name = await get_datasource_name(datasource_id, current_user["tenant_id"], db)
+    allowed_datasources = get_allowed_datasources(current_user)
+    if allowed_datasources is not None and ds_name not in allowed_datasources:
+        raise HTTPException(status_code=403, detail="You don't have permission to access this datasource.")
+    if not ds_name:
+        raise HTTPException(status_code=404, detail="Datasource not found.")
+    if not settings.m3_column_index_enabled:
+        raise HTTPException(status_code=503, detail="M3 column index is disabled.")
+    from app.modules.nl_query.retrieval_errors import RetrievalIndexUnavailable
+    try:
+        return await retrieve_columns(datasource_id, payload.schema_name, current_user["tenant_id"],
+            payload.question, db, allowed_tables=get_allowed_tables(current_user, ds_name),
+            top_k=payload.top_k, include_details=payload.include_details)
+    except RetrievalIndexUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
 
 
 # ──────────────────────────────────────────────────────────────────────────────

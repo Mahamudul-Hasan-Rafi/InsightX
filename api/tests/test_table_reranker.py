@@ -141,3 +141,36 @@ def test_it_is_on_by_default():
     """
     from app.core.config import Settings
     assert Settings().retrieval_llm_rerank_enabled is True
+
+
+def test_protected_tables_survive_disabled_and_failed_reranker():
+    for enabled in (False,True):
+        out,diag=_rerank(protected_tables={"T20","T21"},candidate_depth=36,enabled=enabled)
+        assert set(("T20","T21")).issubset(out)
+        assert len(out)==K
+        assert diag["protected"]==["T20","T21"]
+
+
+def test_protected_overflow_is_explicit():
+    with pytest.raises(ValueError,match="protected tables exceed"):
+        _rerank(protected_tables=set(FUSED[:13]),enabled=False)
+
+
+def test_reranker_cannot_remove_exact_pins_or_bridges(monkeypatch):
+    async def catalogue(*a,**kw):return "TABLE: T00"
+    class LLM:
+        async def ainvoke(self,prompt):
+            class Reply: content="\n".join(FUSED[12:])
+            return Reply()
+    async def chat(**kw):return LLM()
+    monkeypatch.setattr(tr,"_catalogue",catalogue)
+    monkeypatch.setattr(tr,"get_chat",chat)
+    out,diag=_rerank(protected_tables={"T00","T01","T23"},enabled=True,candidate_depth=36)
+    assert {"T00","T01","T23"}.issubset(out)
+    assert len(diag["promoted"])<=tr._MAX_PROMOTIONS
+    assert len(out)==K and len(out)==len(set(out))
+
+
+def test_table_grants_are_retained_during_fallback():
+    out,_=_rerank(allowed_tables={"T00","T01"},protected_tables={"T23"},enabled=False)
+    assert out==["T00","T01"]

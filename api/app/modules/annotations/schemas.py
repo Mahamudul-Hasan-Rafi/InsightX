@@ -1,10 +1,14 @@
 # api/app/modules/annotations/schemas.py
 
+import logging
 import uuid
 from datetime import datetime
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
+from app.modules.annotations.normalized import TableMetadata, ColumnMetadata
+
+logger = logging.getLogger(__name__)
 
 RelationshipType = Literal["many-to-one", "one-to-one", "many-to-many"]
 
@@ -13,8 +17,13 @@ RelationshipType = Literal["many-to-one", "one-to-one", "many-to-many"]
 # two in sync if this list ever changes.
 SensitivityTag = Literal["public", "internal", "confidential", "restricted"]
 
+# Data-quality flags (ORBHRM accuracy plan, Phase C1). Mirrors
+# app/db/models/annotation.py::DATA_QUALITY_FLAGS and the CHECK constraints in
+# migration 0014 — keep all three in sync.
+DataQualityFlag = Literal["masked_constant", "stale", "deprecated"]
 
-class ColumnAnnotationItem(BaseModel):
+
+class ColumnAnnotationItem(ColumnMetadata):
     column_name: str
     annotation:  Optional[str] = None
     # PII / sensitivity governance fields (US 111857 extension). Optional on
@@ -24,6 +33,12 @@ class ColumnAnnotationItem(BaseModel):
     # always serialise a concrete bool + Optional[str] for every column.
     pii_flag:        Optional[bool]           = False
     sensitivity_tag: Optional[SensitivityTag] = None
+    # Data-quality guard rail (Phase C1). PRESENCE-AWARE on the way in: a
+    # payload that omits these keys leaves the stored values untouched (so an
+    # older client, or the AI-generate path, can never silently clear a
+    # masking flag); sending them — including null — sets them.
+    data_quality_flag: Optional[DataQualityFlag] = None
+    coverage_note:     Optional[str]             = Field(default=None, max_length=2000)
     # Schema deviation tracking (US 116892) — response-only, same "optional
     # in, always populated out" convention as the governance fields above.
     # put_table_annotations() never reads these from an incoming payload —
@@ -34,9 +49,14 @@ class ColumnAnnotationItem(BaseModel):
     is_stale:         Optional[bool]     = False
 
 
-class TableAnnotationPutPayload(BaseModel):
+class TableAnnotationPutPayload(TableMetadata):
     description: Optional[str] = None
-    annotations: list[ColumnAnnotationItem]
+    annotations: list[ColumnAnnotationItem] = Field(default_factory=list)
+    # Table-level data-quality flag (Phase C1) — e.g. a table that stopped
+    # receiving data (ORBHRM PYLATDTL) or was superseded (PYLEVPRO). Same
+    # presence-aware rule as the column fields.
+    data_quality_flag: Optional[DataQualityFlag] = None
+    coverage_note:     Optional[str]             = Field(default=None, max_length=2000)
 
 
 class GenerateAnnotationsRequest(BaseModel):
@@ -58,9 +78,20 @@ class RelationshipCreatePayload(BaseModel):
     to_table:          str = Field(min_length=1)
     to_column:         str = Field(min_length=1)
     relationship_type: RelationshipType
+    # Phase C2 — optional transformed-join condition, rendered into the SQL
+    # prompt in place of the plain column equality. Metadata only; never
+    # executed. Column name is `join_condition` (shared with migration 025,
+    # built independently on another branch for the identical need — the two
+    # were consolidated onto this one name rather than kept as duplicates).
+    join_condition:    Optional[str] = Field(default=None, max_length=4000)
 
 
-class TableAnnotationResponse(BaseModel):
+class RelationshipJoinRulePatch(BaseModel):
+    """PATCH body — set (or clear, with null/blank) one relationship's join condition."""
+    join_condition: Optional[str] = Field(default=None, max_length=4000)
+
+
+class TableAnnotationResponse(TableMetadata):
     datasource_id:      str
     schema_name:        str
     table_name:         str
@@ -69,6 +100,9 @@ class TableAnnotationResponse(BaseModel):
     # Schema deviation tracking (US 116892).
     needs_review: bool = False
     is_stale:     bool = False
+    # Phase C1 — table-level data-quality flag.
+    data_quality_flag: Optional[str] = None
+    coverage_note:     Optional[str] = None
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -191,13 +225,35 @@ class MarkReviewedResponse(BaseModel):
 # is on the natural keys the unique constraints already enforce.
 
 ANNOTATION_EXPORT_FORMAT = "insightx.annotations"
-ANNOTATION_EXPORT_VERSION = 1
+# v2 (ORBHRM accuracy plan, Phases C1/C2) ADDS three optional human-authored
+# fields — `data_quality_flag` + `coverage_note` on tables and columns, and
+# `join_condition` on relationships — and renames nothing, so a v1 file is a
+# valid v2 file with those fields absent and stays importable.
+# v3 added the normalized D1 metadata (business description, synonyms, …).
+# v4 (2026-10-14) added a per-table `companion_tables` list. That feature was
+# WITHDRAWN on 2026-10-17 (CLAUDE.md, "Companion tables — withdrawn"), and it
+# was the ONLY thing v4 changed. v4 stays in SUPPORTED_IMPORT_VERSIONS so a
+# file exported while the feature existed still imports; its
+# `companion_tables` keys are dropped, with one info log line, by
+# AnnotationExport._drop_withdrawn_keys.
+# v5 (2026-10-17) ADDS the top-level `query_rules` array (datasource query
+# rules, app/modules/query_rules/) and renames nothing. It is v5, not a reused
+# v4, because files stamped v4 already exist with a different meaning; a
+# distinct number keeps "which feature wrote this file" answerable. An older
+# server refuses a v5 file instead of silently importing it without its rules.
+# v6 (2026-10-18) ADDS the optional per-rule `required_tables` list and renames
+# nothing. Bumped under the same contract as v5: unknown keys are ignored by
+# pydantic, so an OLDER (v5) server would otherwise accept a v6 file and
+# silently drop every rule's required tables — the version check makes it
+# refuse instead. v1-v5 stay importable; a v5 file's rules simply carry no
+# required_tables key (merge keeps the stored list, create stores none).
+ANNOTATION_EXPORT_VERSION = 6
 
 # Versions this server can READ. A file from the future is refused outright
-# rather than best-effort parsed — a hypothetical v2 that renamed `annotation`
+# rather than best-effort parsed — a hypothetical v3 that renamed `annotation`
 # to `text` would otherwise import several hundred blank columns and report
 # success, which is the one failure mode this feature must not have.
-SUPPORTED_IMPORT_VERSIONS = frozenset({1})
+SUPPORTED_IMPORT_VERSIONS = frozenset({1, 2, 3, 4, 5, 6})
 
 # Structural caps — see AnnotationExport._within_structural_limits.
 MAX_EXPORT_TABLES = 5_000
@@ -213,7 +269,7 @@ MAX_EXPORT_RELATIONSHIPS = 20_000
 ImportableDiscoveryMethod = Literal["manual", "value_overlap_verified"]
 
 
-class ExportedColumn(BaseModel):
+class ExportedColumn(ColumnMetadata):
     column_name:     str = Field(min_length=1, max_length=255)
     annotation:      Optional[str] = None
     pii_flag:        bool = False
@@ -223,11 +279,17 @@ class ExportedColumn(BaseModel):
     # inside the handler's try, reported as a 502, after a `replace` DELETE has
     # already run in the same transaction.
     sensitivity_tag: Optional[SensitivityTag] = None
+    # Format v2 (Phase C1) — human-authored, so portable. Absent in v1 files.
+    data_quality_flag: Optional[DataQualityFlag] = None
+    coverage_note:     Optional[str] = None
 
 
-class ExportedTable(BaseModel):
+class ExportedTable(TableMetadata):
     table_name:  str = Field(min_length=1, max_length=255)
     description: Optional[str] = None
+    # Format v2 (Phase C1).
+    data_quality_flag: Optional[DataQualityFlag] = None
+    coverage_note:     Optional[str] = None
     columns:     list[ExportedColumn] = Field(default_factory=list)
 
     @field_validator("columns")
@@ -254,6 +316,8 @@ class ExportedRelationship(BaseModel):
     # imported row's own method is what stops the target's next FK Sync deleting
     # it, since that DELETE is scoped to discovery_method = 'fk_constraint'.
     discovery_method:  ImportableDiscoveryMethod = "manual"
+    # Format v2 (Phase C2) — human-authored join condition.
+    join_condition:    Optional[str] = None
 
 
 class ExportSource(BaseModel):
@@ -264,10 +328,32 @@ class ExportSource(BaseModel):
     schema_name:     Optional[str] = None
 
 
+class ExportedQueryRule(BaseModel):
+    """
+    One datasource query rule (format v5). Only the user-authored fields:
+    ids, tenant, scope and audit columns are identity, rebuilt on import, and
+    the target's own datasource/schema always come from the request path.
+    Full validation (lengths, scope/trigger consistency, trigger existence in
+    the TARGET) runs at import time with the API's own validator, so one bad
+    rule is skipped and reported instead of failing the whole file.
+    """
+    title:          str
+    rule_text:      str
+    example_sql:    Optional[str] = None
+    scope:          str = "always"
+    trigger_tables: Optional[list[str]] = None
+    # Format v6 (2026-10-18). Absent (v1-v5) = keep the target's stored list
+    # on merge / none on create; distinguished via model_fields_set.
+    required_tables: Optional[list[str]] = None
+    enabled:        bool = True
+    priority:       int = 100
+
+
 class ExportCounts(BaseModel):
     tables:        int = 0
     columns:       int = 0
     relationships: int = 0
+    query_rules:   int = 0
 
 
 class AnnotationExport(BaseModel):
@@ -288,6 +374,39 @@ class AnnotationExport(BaseModel):
     counts:         ExportCounts = Field(default_factory=ExportCounts)
     tables:         list[ExportedTable] = Field(default_factory=list)
     relationships:  list[ExportedRelationship] = Field(default_factory=list)
+    # Format v5. None (key absent — every v1-v4 file) is DIFFERENT from []:
+    # absent means "this file says nothing about rules", so even `replace`
+    # leaves the target's rules alone; [] means "the source had none", so
+    # `replace` clears the target's rules for the schema.
+    query_rules:    Optional[list[ExportedQueryRule]] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_withdrawn_keys(cls, data):
+        """
+        Silently drop `companion_tables` from v4 files exported while that
+        (now withdrawn) feature existed, logging ONE info line per file.
+
+        Pydantic would already ignore the unknown key; doing it explicitly
+        makes the drop visible in the log (an operator restoring an old backup
+        can see why their companion lists did not come back) and keeps the
+        rule in one place instead of relying on a model default nobody reads.
+        Never an error: refusing a valid backup over a withdrawn field would be
+        worse than losing that field.
+        """
+        if isinstance(data, dict) and isinstance(data.get("tables"), list):
+            dropped = sum(1 for t in data["tables"] if isinstance(t, dict) and "companion_tables" in t)
+            if dropped:
+                # Copy rather than mutate the caller's parsed JSON.
+                data = {**data, "tables": [
+                    {k: v for k, v in t.items() if k != "companion_tables"} if isinstance(t, dict) else t
+                    for t in data["tables"]
+                ]}
+                logger.info(
+                    "Annotation import: ignored the withdrawn companion_tables "
+                    "field on %d table(s).", dropped,
+                )
+        return data
 
     @field_validator("tables")
     @classmethod
@@ -369,6 +488,20 @@ class ImportAnnotationsResponse(BaseModel):
     # four names with no existence check, so refusing them on import would make
     # restoring your own backup stricter than typing it in by hand.
     imported_unverified_relationships: list[str] = Field(default_factory=list)
+
+    # Datasource query rules (format v5). Upserted by title in `merge`;
+    # `replace` clears the schema's rules first — only when the file carries a
+    # `query_rules` key, so an older file never wipes rules it knew nothing of.
+    query_rules_created: int = 0
+    query_rules_updated: int = 0
+    query_rules_deleted: int = 0
+    # "Title (reason)" for every rule NOT imported — most often a trigger
+    # table this database does not have, reported the same way skipped
+    # tables are, rather than writing a rule that could never fire.
+    skipped_query_rules: list[str] = Field(default_factory=list)
+    # "Title: T1, T2" for rule-required tables this database does not have —
+    # removed from that rule's list; the rule itself is kept (format v6).
+    skipped_rule_required_tables: list[str] = Field(default_factory=list)
     # True when a name list above was capped. The COUNTS stay exact — a
     # 2,000-column mismatch must not produce a megabyte of JSON.
     skipped_truncated: bool = False
@@ -391,6 +524,7 @@ class RelationshipResponse(BaseModel):
     to_column:         str
     relationship_type: str
     is_discovered:     bool
+    join_condition:    Optional[str] = None
     created_at:        str
     updated_at:        str
 

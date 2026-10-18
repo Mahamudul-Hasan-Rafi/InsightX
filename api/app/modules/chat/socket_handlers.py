@@ -35,10 +35,44 @@ def _owns(conv: Conversation | None, user: dict) -> bool:
 # cancel_message request could in principle arrive on a different sid than
 # the one that started the run (e.g. a reconnect mid-generation) — keying by
 # conversation_id, not sid, means cancellation isn't tied to a specific
-# socket connection surviving. One entry per conversation at a time: a new
-# send_message for the same conversation can't fire while the frontend has
-# it disabled during pendingTurn, so overwriting on a fresh run is safe.
+# socket connection surviving. One entry per conversation at a time.
+#
+# SINGLE-FLIGHT (2026-10-18). This used to assume "a new send_message for
+# the same conversation can't fire while the frontend has it disabled during
+# pendingTurn" and simply OVERWROTE the entry. That assumption is false: the
+# frontend re-enables the composer after its 180 s stall timer, and after a
+# socket reconnect (events go to the OLD sid, so the stall timer is never
+# reset) — while the server-side task is still generating / executing /
+# retrying a slow attendance query. The overwrite then left TWO pipeline runs
+# alive for one conversation; their log lines interleaved (a critic "pass"
+# and the PREVIOUS turn's SQL executing before this turn's regenerated SQL
+# existed), the second run read history before the first had persisted its
+# answer, and the first run became unreachable by cancel_message.
+# `_claim_run` now refuses a second run while one is still in flight.
 _running_tasks: dict[str, asyncio.Task] = {}
+
+
+def _claim_run(conversation_id: str, start) -> asyncio.Task | None:
+    """
+    Atomically check-and-register the pipeline task for a conversation.
+
+    Returns the new task, or None when a previous run for the same
+    conversation is still in flight (the caller then tells the client and
+    starts nothing). `start` is a zero-argument callable returning the
+    coroutine to run.
+
+    Deliberately SYNCHRONOUS: there is no `await` between reading
+    `_running_tasks` and writing it, so on the single-threaded event loop two
+    send_message handlers interleaving at their awaits can never both pass the
+    check. (Single-flight is per API process — a second uvicorn worker has its
+    own registry; see the change report for the deployment's worker count.)
+    """
+    existing = _running_tasks.get(conversation_id)
+    if existing is not None and not existing.done():
+        return None
+    task = asyncio.create_task(start())
+    _running_tasks[conversation_id] = task
+    return task
 
 
 def _parse_cookies(environ: dict) -> dict[str, str]:
@@ -206,8 +240,20 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         # keeps running — and still persists the assistant's message — even
         # if this client disconnects before it finishes. Tracked by
         # conversation_id so cancel_message can find and cancel it.
-        task = asyncio.create_task(_run())
-        _running_tasks[conversation_id] = task
+        #
+        # Single-flight: refuse rather than start a second concurrent run for
+        # the same conversation (see _running_tasks / _claim_run). The old run
+        # keeps going, persists its answer, and stays cancellable.
+        if _claim_run(conversation_id, _run) is None:
+            logger.warning(
+                "send_message refused: conversation %s already has a run in flight (sid=%s)",
+                conversation_id, sid,
+            )
+            await sio.emit("error", {
+                "message": "A previous question in this conversation is still running. "
+                           "Wait for it to finish, or stop it, before asking another.",
+            }, room=sid)
+            return
 
     @sio.on("cancel_message")
     async def cancel_message(sid: str, data: dict) -> None:

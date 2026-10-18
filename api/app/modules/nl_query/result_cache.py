@@ -113,6 +113,7 @@ def make_key(
     allowed_tables: Optional[set[str]],
     context_version: int = 0,
     clearance: Optional[Clearance] = None,
+    retrieval_fingerprint: Optional[str] = None,
 ) -> str:
     """
     Build the cache key.
@@ -156,6 +157,9 @@ def make_key(
     # their own stale entries. A version bump changes the key everywhere at
     # once, so those entries simply stop being reachable.
     cl = clearance or Clearance.none()
+    if retrieval_fingerprint is None:
+        from app.modules.nl_query.hierarchical_retrieval import configuration_fingerprint
+        retrieval_fingerprint = configuration_fingerprint()
     raw = "\x1f".join([
         normalize_question(question),
         str(datasource_id),
@@ -163,6 +167,7 @@ def make_key(
         scope,
         f"v{context_version}",
         f"c{int(cl.confidential)}r{int(cl.restricted)}",
+        retrieval_fingerprint,
     ])
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 

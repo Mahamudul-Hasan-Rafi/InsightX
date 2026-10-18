@@ -11,6 +11,18 @@ from __future__ import annotations
 from app.modules.chat.reasoning_steps import ReasoningTrace
 
 
+def test_disabled_schema_sufficiency_does_not_change_user_trace():
+    assert ReasoningTrace().observe("retrieval_sufficiency", {
+        "retrieval_sufficiency": {"status": "disabled"}}) is None
+
+
+def test_schema_retrieval_retry_is_visible_without_internal_evidence():
+    step = ReasoningTrace().observe("retrieval_sufficiency", {
+        "retrieval_sufficiency": {"status": "retry", "reasons": [{"table": "PRIVATE_DEBUG_NAME"}]}})
+    assert step["status"] == "retry" and step["label"] == "Checking schema coverage"
+    assert "PRIVATE_DEBUG_NAME" not in step["detail"]
+
+
 def test_unknown_nodes_emit_no_step():
     """Internal plumbing is noise in a reasoning trace."""
     t = ReasoningTrace()
@@ -93,3 +105,11 @@ def test_observe_never_mutates_the_node_output():
     snapshot = dict(out)
     t.observe("table_selector", out)
     assert out == snapshot
+
+
+def test_reverification_verdicts_are_described():
+    """ORBHRM plan B3 — a confirmed fix and a still-failing revision read differently."""
+    t = ReasoningTrace()
+    assert "fixed" in t.observe("semantic_critic", {"critic_verdict": "verified_fix"})["detail"]
+    s = t.observe("semantic_critic", {"critic_verdict": "fail_final", "critic_issues": ["grain"]})
+    assert "concerns remain" in s["detail"] and "grain" in s["detail"]

@@ -107,7 +107,7 @@ def test_age_rebuild_is_gated_on_real_work():
     deliberate admin reindex; not something to risk on every chat message.
     """
     src = _strip_comments(inspect.getsource(context_builder.index_schema))
-    assert "if force or pending or evicted:" in src, (
+    assert "if force or document_dirty or evicted:" in src, (
         "the AGE join-graph purge/rebuild is no longer gated on something "
         "having actually changed"
     )

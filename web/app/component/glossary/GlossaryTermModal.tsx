@@ -17,16 +17,28 @@
  * being edited or created, that never changes mid-session), mirroring
  * web/app/datasource/page.tsx's TableAnnotationView pattern of a separate
  * trigger per distinct operation.
+ *
+ * RESOLVES TO CODES (ORBHRM accuracy plan, Phase B2)
+ *   An optional section binds the term to EXACT lookup codes from the indexed
+ *   code catalog (Datasource page -> Code Domains). A bound term is matched
+ *   automatically against every question for its datasource and becomes a
+ *   hard constraint in SQL generation — e.g. "sick leave" -> leave type 003
+ *   MEDICAL LEAVE, not the literally-named SICK LEAVE codes. Because it
+ *   overrides what the model would otherwise pick, it should only be set by
+ *   someone who knows the organisation's convention. Code checks against the
+ *   catalog come back as advisory warnings and never block the save.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import useSWR from "swr";
 import useSWRMutation from "swr/mutation";
 import Icon from "@/app/component/common/Icon";
-import { post, put } from "@/lib/utils/fetch.utils";
+import { get, post, put } from "@/lib/utils/fetch.utils";
 import { toast } from "@/lib/utils/toast.utils";
 import { useDatasources } from "@/lib/hooks/useDatasources";
 import {
+  getCodeDomains,
   getGlossaryTerms,
   putGlossaryTerm,
 } from "@/config/url.config";
@@ -34,7 +46,12 @@ import type {
   GlossaryTerm,
   GlossaryTermCreatePayload,
   GlossaryTermUpdatePayload,
+  ResolvesTo,
 } from "@/lib/types/interface/features/glossary.interface";
+import type { CodeDomainListResult } from "@/lib/types/interface/features/codeDomain.interface";
+
+/** Enough to list every domain of a catalog like ORBHRM PYCODMAS (76) in one page. */
+const DOMAIN_PICKER_LIMIT = 500;
 
 interface GlossaryTermModalProps {
   /** Pass an existing term to edit it; omit/null to create a new one. */
@@ -55,6 +72,19 @@ export default function GlossaryTermModal({
   const [description, setDescription] = useState(term?.description ?? "");
   const [category, setCategory] = useState(term?.category ?? "");
   const [datasourceId, setDatasourceId] = useState(term?.datasource_id ?? "");
+
+  // ── Phase B2 — code binding state ────────────────────────────────────────
+  const initialBinding = term?.resolves_to ?? null;
+  const [bindEnabled, setBindEnabled] = useState(!!initialBinding);
+  // Domain identity is (table, discriminator, value) — the same natural key
+  // the backend's catalog check uses — encoded as one select value.
+  const [domainKey, setDomainKey] = useState(
+    initialBinding
+      ? `${initialBinding.table}|${initialBinding.discriminator}|${initialBinding.discriminator_value}`
+      : "",
+  );
+  const [codesText, setCodesText] = useState((initialBinding?.codes ?? []).join(", "));
+  const [bindNote, setBindNote] = useState(initialBinding?.note ?? "");
 
   // Only successfully-tested datasources are offered — same filter
   // web/app/insight/page.tsx's SourceSelector applies, since a term scoped
@@ -78,6 +108,51 @@ export default function GlossaryTermModal({
   );
   const saving = creating || updating;
 
+  // The code catalog for the chosen datasource's schema — fetched only once
+  // the binding section is opened, since most terms never use it.
+  const selectedDs = datasources.find((d) => d.id === datasourceId);
+  const bindSchema = selectedDs?.default_schema ?? "";
+  const { data: domainList, isLoading: domainsLoading } = useSWR<CodeDomainListResult>(
+    bindEnabled && datasourceId && bindSchema
+      ? getCodeDomains(datasourceId, bindSchema, DOMAIN_PICKER_LIMIT, 0)
+      : null,
+    get,
+  );
+  const selectedDomain = useMemo(
+    () =>
+      domainList?.items.find(
+        (d) => `${d.table_name}|${d.discriminator_column}|${d.discriminator_value}` === domainKey,
+      ),
+    [domainList, domainKey],
+  );
+  const selectedCodes = codesText
+    .split(",")
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  function toggleCode(code: string) {
+    const next = selectedCodes.includes(code)
+      ? selectedCodes.filter((c) => c !== code)
+      : [...selectedCodes, code];
+    setCodesText(next.join(", "));
+  }
+
+  /** The binding to send, or null when disabled / incomplete. */
+  function buildBinding(): ResolvesTo | null {
+    if (!bindEnabled || !domainKey || selectedCodes.length === 0) return null;
+    const [table, discriminator, discriminatorValue] = domainKey.split("|");
+    return {
+      table,
+      discriminator,
+      discriminator_value: discriminatorValue,
+      // Taken from the catalog when available; the stored binding otherwise
+      // (e.g. the catalog was re-indexed without this domain).
+      code_column: selectedDomain?.code_column ?? initialBinding?.code_column ?? "",
+      codes: selectedCodes,
+      note: bindNote.trim() || null,
+    };
+  }
+
   useEffect(() => {
     setMounted(true);
   }, []);
@@ -98,6 +173,11 @@ export default function GlossaryTermModal({
       toast.error("Pick which datasource / schema this term belongs to.");
       return;
     }
+    const binding = buildBinding();
+    if (bindEnabled && (!binding || !binding.code_column)) {
+      toast.error("Choose a code domain and at least one code, or turn off the code binding.");
+      return;
+    }
 
     try {
       let saved: GlossaryTerm | undefined;
@@ -108,6 +188,8 @@ export default function GlossaryTermModal({
           long_form: longForm.trim() || null,
           category: category.trim() || null,
           datasource_id: datasourceId,
+          // Explicit null CLEARS an existing binding; otherwise send the new one.
+          resolves_to: binding,
         };
         saved = await triggerUpdate(payload);
         if (saved) toast.success("Term updated.");
@@ -118,11 +200,15 @@ export default function GlossaryTermModal({
           long_form: longForm.trim() || null,
           category: category.trim() || null,
           datasource_id: datasourceId,
+          ...(binding ? { resolves_to: binding } : {}),
         };
         saved = await triggerCreate(payload);
         if (saved) toast.success("Term added.");
       }
       if (saved) {
+        // Advisory catalog checks (e.g. a code that does not exist in the
+        // domain) — surfaced, never blocking.
+        (saved.resolves_to_warnings ?? []).forEach((w) => toast.info(w));
         onSaved(saved);
         onClose();
       }
@@ -150,6 +236,8 @@ export default function GlossaryTermModal({
             display: "flex",
             flexDirection: "column",
             gap: 16,
+            maxHeight: "calc(100vh - 120px)",
+            overflowY: "auto",
           }}
         >
           <div className="row" style={{ gap: 12 }}>
@@ -261,6 +349,101 @@ export default function GlossaryTermModal({
               placeholder="Define how InsightX should interpret this term when it appears in a question…"
               onChange={(e) => setDescription(e.target.value)}
             />
+          </div>
+
+          {/* ── Phase B2 — bind this term to exact lookup codes ────────── */}
+          <div className="card card-pad" style={{ background: "var(--surface-2)" }}>
+            <label className="row" style={{ gap: 8, alignItems: "center", fontSize: 12.5, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={bindEnabled}
+                onChange={(e) => setBindEnabled(e.target.checked)}
+              />
+              <span>
+                <b>Resolves to specific codes</b>{" "}
+                <span className="faint">(optional)</span>
+              </span>
+            </label>
+            <p style={{ fontSize: 12, color: "var(--text-faint)", margin: "6px 0 0" }}>
+              Pins what this phrase means in your organisation, e.g. “sick leave” means leave code 003.
+              It is applied automatically to every matching question and enforced as a hard rule — only
+              set it when the mapping is confirmed.
+            </p>
+
+            {bindEnabled && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 12 }}>
+                {!datasourceId ? (
+                  <span className="faint" style={{ fontSize: 12.5 }}>Pick a schema above first.</span>
+                ) : domainsLoading ? (
+                  <span className="faint" style={{ fontSize: 12.5 }}>Loading code domains…</span>
+                ) : !domainList?.items.length ? (
+                  <span className="faint" style={{ fontSize: 12.5 }}>
+                    No code domains are indexed for this schema — declare a lookup table on the Data Source
+                    page’s Code Domains tab first.
+                  </span>
+                ) : (
+                  <>
+                    <select
+                      className="select"
+                      style={{ width: "100%" }}
+                      value={domainKey}
+                      onChange={(e) => {
+                        setDomainKey(e.target.value);
+                        setCodesText("");
+                      }}
+                    >
+                      <option value="">Select a code domain</option>
+                      {domainList.items.map((d) => {
+                        const key = `${d.table_name}|${d.discriminator_column}|${d.discriminator_value}`;
+                        return (
+                          <option key={d.id} value={key}>
+                            {d.domain_label ?? `${d.discriminator_column} = ${d.discriminator_value}`}
+                            {` (${d.table_name}, ${d.value_count} codes)`}
+                          </option>
+                        );
+                      })}
+                    </select>
+
+                    {selectedDomain && (
+                      <div style={{ maxHeight: 160, overflowY: "auto", fontSize: 12.5 }}>
+                        {selectedDomain.values.map((v) => (
+                          <label key={v.code} className="row" style={{ gap: 6, alignItems: "center" }}>
+                            <input
+                              type="checkbox"
+                              checked={selectedCodes.includes(v.code)}
+                              onChange={() => toggleCode(v.code)}
+                            />
+                            <span className="mono">{v.code}</span> {v.label}
+                          </label>
+                        ))}
+                        {selectedDomain.values_truncated && (
+                          <span className="faint">
+                            Showing the first {selectedDomain.values.length} of {selectedDomain.value_count} —
+                            type other codes below.
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    <input
+                      className="annot-input mono"
+                      style={{ width: "100%" }}
+                      value={codesText}
+                      placeholder="Codes, comma-separated (e.g. 003)"
+                      onChange={(e) => setCodesText(e.target.value)}
+                    />
+                    <input
+                      className="annot-input"
+                      style={{ width: "100%" }}
+                      value={bindNote}
+                      maxLength={1000}
+                      placeholder="Why, e.g. Org convention: sick leave means Medical Leave, not the SICK LEAVE codes"
+                      onChange={(e) => setBindNote(e.target.value)}
+                    />
+                  </>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="row" style={{ gap: 12 }}>

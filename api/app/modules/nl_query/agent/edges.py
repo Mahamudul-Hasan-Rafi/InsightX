@@ -37,14 +37,21 @@ Graph routing summary
     → "failed"          — retry limit exhausted, OR an unauthorized table reference
                            (terminal immediately — not retry-eligible) → END
 
+  semantic_critic
+    → "revise"          — a named defect, budget remains → sql_generator
+    → "blocked"         — critic_fail_final_action="block" and concerns remain → END
+    → "execute"         — everything else (pass / skips / fail_final under execute|warn) → sql_executor
+
   sql_executor
     → "success"         — query ran cleanly against the real database → result_analyzer
     → "retry"           — real DB rejected it, exec_retry_count < MAX → sql_generator
     → "failed"          — retry limit exhausted → END
 
-  table_selector
-    → "has_tables"      — at least one (permission-scoped) table selected
-    → "no_tables"       — empty selection → END (no annotations, or none permitted)
+  table_selector → retrieval_sufficiency
+    → "ready"           — permitted selection → sql_generator
+    → "retry"           — one concrete schema retry → table_selector
+    → "clarify"         — genuine ambiguity → existing chat_node
+    → "failed"          — operational/remaining insufficiency → END
 
   result_analyzer / chat_node
     → "export"          — an export was requested for THIS turn's result → export_tool
@@ -55,6 +62,7 @@ from __future__ import annotations
 
 from typing import Literal
 
+from app.db.models.nl_query import ERROR_KIND_CRITIC_BLOCKED
 from app.modules.nl_query.agent.state import (
     MAX_EXECUTION_RETRIES,
     MAX_SYNTAX_RETRIES,
@@ -146,6 +154,20 @@ def route_table_selection(
     return "no_tables"
 
 
+def route_after_retrieval_sufficiency(
+    state: NLQueryState,
+) -> Literal["ready", "retry", "clarify", "failed"]:
+    """One schema retry uses the selector; clarification uses existing chat."""
+    status=(state.get("retrieval_sufficiency") or {}).get("status")
+    if status=="retry" and state.get("retrieval_retry_count")==1:
+        return "retry"
+    if status=="clarify" and state.get("route")=="clarification_required":
+        return "clarify"
+    if status=="failed" or state.get("error_message") or not state.get("selected_tables"):
+        return "failed"
+    return "ready"
+
+
 def route_safety(
     state: NLQueryState,
 ) -> Literal["safe", "unsafe", "retry"]:
@@ -222,20 +244,28 @@ def route_execution(
 
 def route_critic(
     state: NLQueryState,
-) -> Literal["execute", "revise"]:
+) -> Literal["execute", "revise", "blocked"]:
     """
     Route after semantic_critic_node (V2).
 
     → "revise"  — the critic found a concrete, named defect and budget remains
                   → back to sql_generator with its feedback injected.
+    → "blocked" — ONLY when an operator chose critic_fail_final_action="block"
+                  and the concerns survived the one revision: the critic set
+                  verdict "fail_final" + error_kind "critic_blocked" + an
+                  error_message listing the concerns → END, nothing executed.
     → "execute" — everything else → sql_executor.
 
     "Everything else" deliberately includes all three skip states
     (skipped_simple / skipped_budget / skipped_error) as well as an explicit
     pass. The critic is an ADVISORY gate: it may improve a query, but it must
-    never be able to prevent one from running. Any other default would let a
-    critic outage become a query outage.
+    never be able to prevent one from running by accident. "blocked" requires
+    both an explicit opt-in setting and a completed review — a critic outage
+    yields skipped_error, which still executes.
     """
     if state.get("critic_verdict") == "fail" and state.get("critic_feedback"):
         return "revise"
+    if (state.get("critic_verdict") == "fail_final"
+            and state.get("error_kind") == ERROR_KIND_CRITIC_BLOCKED):
+        return "blocked"
     return "execute"

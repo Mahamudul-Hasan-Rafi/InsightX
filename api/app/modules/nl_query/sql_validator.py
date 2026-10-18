@@ -234,11 +234,58 @@ def _truncate_after_first_statement(sql: str) -> str:
     the SQL, or at a line that starts with `--` that is immediately followed
     by more explanation prose.
     """
-    # If there's a semicolon, take everything up to and including it.
-    semi_match = re.search(r';', sql)
-    if semi_match:
-        sql = sql[:semi_match.end()]
+    # Take everything up to and including the first semicolon that actually
+    # ENDS the statement. A bare re.search(r';') cut inside string literals, so
+    # `LISTAGG(x, '; ')` — a perfectly ordinary list separator — truncated the
+    # query at `';`, the tokenizer then failed on the dangling quote, and the
+    # model was told its (complete) query was "too long". Quoted text and
+    # comments are scanned past instead.
+    end, _ = _scan_sql(sql)
+    if end != -1:
+        sql = sql[:end + 1]
     return _strip_stray_fence(sql.strip())
+
+
+def _scan_sql(sql: str) -> tuple[int, bool]:
+    """
+    One pass over `sql`, aware of everything a `;` can legitimately hide in.
+
+    Returns `(end, open_at_eof)`:
+      * `end` — index of the first `;` that is real code, i.e. outside a
+        single-quoted literal, a double-quoted identifier, a `--` line comment
+        and a `/* */` block comment; `-1` if there is none.
+      * `open_at_eof` — True when the text finishes INSIDE a literal,
+        identifier or block comment. That is the signature of output cut off
+        mid-token, as opposed to a complete statement the tokenizer rejects
+        for some other reason.
+
+    `''` inside a literal (an escaped quote) toggles twice and lands back in the
+    literal, so it needs no special case. Oracle `q'[...]'` literals work for
+    the usual delimiters because their contents are still bracketed by quotes.
+    """
+    i, n = 0, len(sql)
+    quote: str | None = None          # "'" or '"' while inside one
+    while i < n:
+        ch = sql[i]
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch == "-" and sql.startswith("--", i):
+            nl = sql.find("\n", i)
+            if nl == -1:
+                return -1, False       # comment runs to EOF: nothing open
+            i = nl
+        elif ch == "/" and sql.startswith("/*", i):
+            close = sql.find("*/", i + 2)
+            if close == -1:
+                return -1, True        # unterminated block comment
+            i = close + 1
+        elif ch == ";":
+            return i, False
+        i += 1
+    return -1, quote is not None
 
 
 # Matches a leading OR trailing markdown fence marker (3+ backticks, optional
@@ -357,26 +404,42 @@ def validate_sql(raw_sql: str, engine: str = "postgresql") -> ValidationResult:
     dialect = _DIALECT_MAP.get(engine, "postgres")
     try:
         statements = sqlglot.parse(sql, dialect=dialect, error_level=sqlglot.ErrorLevel.RAISE)
-    except sqlglot.errors.TokenError:
-        # The TOKENIZER failed, before any parsing — almost always because the
-        # SQL was CUT OFF mid-token (an unterminated quote or identifier).
-        # Measured: asked for "all details" on a 116-column employee table,
-        # the model listed every column, fell into a repetition loop
-        # ("PYMARTST", "PYMARTST", …) and hit its output-token limit.
+    except sqlglot.errors.TokenError as e:
+        # The TOKENIZER failed, before any parsing. TokenError is a SIBLING of
+        # ParseError (both subclass SqlglotError), so the handler below never
+        # caught it: the exception escaped syntax_validator_node, aborted the
+        # pipeline without using its bounded retry loop, and showed the raw
+        # sqlglot text to the user. It is returned as an ordinary syntax error
+        # so the retry loop runs.
         #
-        # TokenError is a SIBLING of ParseError (both subclass SqlglotError),
-        # so the handler below never caught it: the exception escaped
-        # syntax_validator_node, aborted the pipeline without using its
-        # bounded retry loop, and showed the raw sqlglot text to the user.
-        #
-        # Returned as an ordinary syntax error so the retry loop runs. The
-        # message deliberately does NOT echo the SQL back (sqlglot's own
-        # message repeats the whole runaway column list) and tells the model
-        # what to change.
+        # Only the CUT-OFF case earns the "too long" instruction. Measured:
+        # asked for "all details" on a 116-column employee table, the model
+        # listed every column, fell into a repetition loop ("PYMARTST",
+        # "PYMARTST", …) and hit its output-token limit, leaving the text
+        # ending inside an open quote. Every TokenError used to get that
+        # message, including ones on COMPLETE statements — which told the
+        # model to shorten a query that was never too long, so it retried
+        # with the same defect. Whether the text really ends inside an open
+        # quote/identifier/comment is decided by the same scanner used to find
+        # the statement boundary.
+        _, cut_off = _scan_sql(sql)
+        if cut_off:
+            # Deliberately does NOT echo the SQL back (sqlglot's own message
+            # repeats the whole runaway column list) and tells the model what
+            # to change.
+            return ValidationResult(is_valid=False, sql=sql, error=TRUNCATED_SQL_ERROR)
+
+        # A complete statement the tokenizer still rejects. Report what is
+        # actually wrong, but keep it to sqlglot's first line: the full message
+        # quotes the surrounding SQL, and this string is fed to the retry
+        # prompt and (logged) — same reasoning as the ParseError branch below.
+        clean_msg = strip_ansi(str(e))
+        clean_msg = re.sub(r'```\w*', '', clean_msg).strip()
+        clean_msg = (clean_msg.splitlines() or ["tokenizer error"])[0][:200]
         return ValidationResult(
             is_valid=False,
             sql=sql,
-            error=TRUNCATED_SQL_ERROR,
+            error=f"SQL syntax error: {clean_msg}",
         )
     except sqlglot.errors.SqlglotError as e:
         # ParseError and any other sqlglot failure: a normal syntax error.
@@ -558,26 +621,115 @@ def find_hallucinated_columns(
     if parsed is None or not known_columns:
         return []
 
-    alias_to_table, _sources = _source_tables(parsed)
-
     known_lower: dict[str, set[str]] = {
         table.lower(): {col.lower() for col in cols}
         for table, cols in known_columns.items()
     }
 
+    # SCOPE-AWARE RESOLUTION (2026-10-18). This used to resolve every
+    # qualifier through ONE statement-wide alias map (_source_tables), which
+    # flattens scopes: an alias reused inside and outside a CTE resolved to
+    # whichever table was visited last, and a CTE's own output columns were
+    # checked against the DDL of a base table that happened to share the alias.
+    # Measured: two valid CTE queries rejected with "These columns don't
+    # exist: e.emp_code, d.day", forcing regenerations that produced WORSE SQL.
+    #
+    # Now each column's qualifier is resolved in THAT column's own scope
+    # (walking up to enclosing scopes for correlated references):
+    #   * resolves to a base table      -> checked exactly as before;
+    #   * resolves to a CTE / derived table -> skipped: its columns are that
+    #     CTE's own output, which the DDL never lists (the real base-table
+    #     columns inside the CTE body are checked in the CTE's own scope).
+    # sqlglot 30.12.0's optimizer.scope.traverse_scope (pinned in
+    # requirements.txt) provides the scopes.
+    try:
+        from sqlglot.optimizer.scope import traverse_scope
+        scopes = traverse_scope(parsed)
+    except Exception:
+        # Same posture as a parse failure: this is an advisory pre-check, and
+        # validate_sql / the database remain the authority. Failing CLOSED here
+        # would re-introduce exactly the false positives this fixes.
+        return []
+
     problems: list[str] = []
-    for col in parsed.find_all(exp.Column):
-        if not col.name or not col.table:
-            continue  # unqualified — can't confidently resolve, skip
+    seen: set[int] = set()
+    for scope in scopes:
+        for col in scope.columns:
+            if id(col) in seen:
+                continue
+            seen.add(id(col))
+            if not col.name or not col.table:
+                continue  # unqualified — can't confidently resolve, skip
 
-        real_table = alias_to_table.get(col.table.lower())
-        if not real_table or real_table.lower() not in known_lower:
-            continue  # alias didn't resolve to a table we have column data for
+            source = _resolve_in_scope(scope, col.table)
+            if not isinstance(source, exp.Table) or not source.name:
+                continue  # a CTE/derived table (its own outputs) or unresolved
 
-        if col.name.lower() not in known_lower[real_table.lower()]:
-            problems.append(f"{col.table}.{col.name}")
+            real_table = source.name.lower()
+            if real_table not in known_lower:
+                continue  # a table we have no column data for — don't guess
+
+            if col.name.lower() not in known_lower[real_table]:
+                problems.append(f"{col.table}.{col.name}")
 
     return problems
+
+
+def _resolve_in_scope(scope, qualifier: str):
+    """
+    The source (exp.Table or a child Scope) a column qualifier names, looked
+    up in `scope` and then in each enclosing scope — a correlated subquery may
+    reference an alias defined outside it. Case-insensitive, like the rest of
+    this module. None when nothing in the chain defines it.
+    """
+    key = (qualifier or "").lower()
+    current = scope
+    while current is not None:
+        for name, source in current.sources.items():
+            if name.lower() == key:
+                return source
+        current = current.parent
+    return None
+
+
+def _cte_names(parsed) -> set[str]:
+    """Every CTE name defined anywhere in the statement, lower-cased."""
+    return {
+        (cte.alias_or_name or "").lower()
+        for cte in parsed.find_all(exp.CTE)
+        if cte.alias_or_name
+    }
+
+
+def _alias_union(parsed) -> tuple[dict[str, set[str]], list[str]]:
+    """
+    (alias-or-name -> EVERY real table that alias names in ANY scope,
+     [real tables the statement reads]).
+
+    The fail-safe replacement for _source_tables in the SECURITY / reference
+    walkers (find_restricted_columns, find_referenced_columns,
+    map_output_columns). _source_tables keeps one table per alias, so an alias
+    reused inside and outside a CTE (or a correlated subquery) resolved to
+    whichever was visited last, and a restricted column could be checked
+    against the wrong table and missed. Here a reused alias maps to ALL the
+    tables it names, and each caller checks against all of them: at worst it
+    over-blocks / over-masks, never under — the governance module's stated
+    direction ("an over-masked cell costs one answer, a leaked value cannot be
+    recalled"). CTE references are excluded from the real-table list (a CTE
+    name is not a table); they still appear as alias keys mapping to the CTE
+    name, which governance never matches.
+    """
+    ctes = _cte_names(parsed)
+    alias_map: dict[str, set[str]] = {}
+    tables: list[str] = []
+    for tbl in parsed.find_all(exp.Table):
+        if not tbl.name:
+            continue
+        alias_map.setdefault((tbl.alias or tbl.name).lower(), set()).add(tbl.name)
+        is_cte_ref = not tbl.db and tbl.name.lower() in ctes
+        if not is_cte_ref and tbl.name not in tables:
+            tables.append(tbl.name)
+    return alias_map, tables
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -588,6 +740,7 @@ def find_unauthorized_tables(
     sql:            str,
     allowed_tables: set[str] | None,
     engine:         str = "postgresql",
+    schema_name:    str | None = None,
 ) -> list[str]:
     """
     AST-based pre-execution check: catches references to real tables the
@@ -600,14 +753,25 @@ def find_unauthorized_tables(
     allowed_tables=None means unrestricted (admin bypass) — always returns
     [] without even parsing the SQL.
 
-    Deliberately simpler than find_hallucinated_columns(): only walks
-    exp.Table nodes (same pattern as qualify_oracle_tables()), no alias
-    resolution or column logic needed. A CTE name can theoretically be
-    misidentified as a "table" here (sqlglot doesn't distinguish a CTE
-    reference from a real table reference without further resolution) —
-    for a permission check, over-blocking a legitimate CTE-using query is
-    the safe failure direction, unlike hallucination-detection where false
-    positives are just an annoyance.
+    Walks exp.Table nodes (same pattern as qualify_oracle_tables()), with two
+    deliberate exemptions (2026-10-18):
+
+    * CTE NAMES ARE NOT TABLES. This used to treat a reference to a CTE as a
+      table the caller has no grant for, so for every non-admin caller EVERY
+      CTE query was terminally blocked in syntax_validator — and the
+      attendance questions are answered with CTEs. Every CTE name defined
+      anywhere in the statement (any nesting level) is collected, and an
+      UNQUALIFIED reference to one is skipped. That is safe: within the
+      statement a CTE name shadows a same-named table, so such a reference can
+      only ever read the CTE — and every REAL table referenced inside the CTE
+      body is still an exp.Table node checked below. A schema-qualified
+      reference (`HR.emp`) is always a real table and is always checked.
+    * ORACLE DUAL. On an Oracle datasource only, DUAL is exempt when it is
+      unqualified, qualified with SYS, or qualified with the configured
+      schema (the executor rewrites that form to bare DUAL). It is Oracle's
+      one-row dummy table, holds no data, and calendar queries
+      (`FROM dual CONNECT BY LEVEL <= n`) need it — without this, every such
+      query was blocked for non-admins too.
 
     Returns the sorted list of unauthorized table names found (empty list =
     nothing to block).
@@ -624,11 +788,20 @@ def find_unauthorized_tables(
     if parsed is None:
         return []
 
+    ctes = _cte_names(parsed)
+    schema_cf = (schema_name or "").casefold()
     allowed_lower = {t.lower() for t in allowed_tables}
     unauthorized: set[str] = set()
     for tbl in parsed.find_all(exp.Table):
         if not tbl.name:
             continue
+        qualifier = tbl.db or ""
+        if not qualifier and not tbl.catalog and tbl.name.lower() in ctes:
+            continue  # a CTE reference — see the docstring
+        if (engine == "oracle" and tbl.name.upper() == "DUAL" and not tbl.catalog
+                and (not qualifier or qualifier.upper() == "SYS"
+                     or (schema_cf and qualifier.casefold() == schema_cf))):
+            continue  # Oracle's dummy table — see the docstring
         if tbl.name.lower() not in allowed_lower:
             unauthorized.add(tbl.name)
 
@@ -684,7 +857,10 @@ def find_restricted_columns(
     if parsed is None:
         raise ValueError("Empty SQL — nothing to check.")
 
-    alias_to_table, source_tables = _source_tables(parsed)
+    # _alias_union, not _source_tables (2026-10-18): an alias reused in two
+    # scopes maps to EVERY table it names, so the column is checked against
+    # all of them — fail-safe (may over-block, never under).
+    alias_to_tables, source_tables = _alias_union(parsed)
 
     found: set[str] = set()
     for col in parsed.find_all(exp.Column):
@@ -695,7 +871,7 @@ def find_restricted_columns(
         if qualifier:
             # `t.col` or `alias.col` — resolve the alias, falling back to the
             # literal qualifier when it is a real table name.
-            candidates = [alias_to_table.get(qualifier, col.table)]
+            candidates = sorted(alias_to_tables.get(qualifier) or {col.table})
         else:
             # Unqualified. sqlglot cannot narrow this further without a schema,
             # so check every table THIS STATEMENT reads.
@@ -718,23 +894,60 @@ def find_restricted_columns(
     return sorted(found)
 
 
-def _source_tables(parsed) -> tuple[dict[str, str], list[str]]:
+def find_referenced_columns(
+    sql: str,
+    engine: str = "postgresql",
+) -> tuple[set[tuple[str, str]], set[str], bool]:
     """
-    (alias-or-name -> real table name, [real table names]) for one statement.
+    Every (table, column) pair and every table an executed statement touches,
+    lower-cased — used by Phase C1 to decide whether a narrative must carry a
+    data-quality caveat (masked / stale / deprecated objects).
 
-    Extracted so the three walkers that need it — find_hallucinated_columns,
-    find_restricted_columns and map_output_columns — share one definition
-    instead of three copies that can drift.
+    Returns (columns, tables, has_star).
+
+    Same AST walk and alias resolution as find_restricted_columns, with two
+    deliberate differences, because this feeds an ADVISORY caveat rather than
+    a security boundary:
+      * FAILS OPEN — an unparseable statement returns empty sets. Refusing an
+        answer because we could not attach a warning to it would turn a guard
+        rail into an outage.
+      * An unqualified column binds to EVERY table the statement reads. For a
+        caveat that over-reports (harmless — an extra warning) rather than
+        under-reports (a confident answer over a masked column).
+    `has_star` is True for `SELECT *` / `t.*`, which cannot be expanded
+    without the live schema; the caller treats it as touching every column of
+    the tables read.
     """
-    alias_to_table: dict[str, str] = {}
-    tables: list[str] = []
-    for tbl in parsed.find_all(exp.Table):
-        if not tbl.name:
+    dialect = _DIALECT_MAP.get(engine, "postgres")
+    try:
+        parsed = sqlglot.parse_one(sql, dialect=dialect)
+    except Exception:
+        return set(), set(), False
+    if parsed is None:
+        return set(), set(), False
+
+    # _alias_union (2026-10-18): a reused alias binds to every table it names
+    # (over-reports a caveat rather than missing one), and CTE names are no
+    # longer reported as tables the statement reads.
+    alias_to_tables, source_tables = _alias_union(parsed)
+    tables = {t.lower() for t in source_tables}
+    columns: set[tuple[str, str]] = set()
+    for col in parsed.find_all(exp.Column):
+        if not col.name:
             continue
-        alias_to_table[(tbl.alias or tbl.name).lower()] = tbl.name
-        if tbl.name not in tables:
-            tables.append(tbl.name)
-    return alias_to_table, tables
+        qualifier = (col.table or "").lower()
+        candidates = sorted(alias_to_tables.get(qualifier) or {col.table}) if qualifier else source_tables
+        for t in candidates:
+            if t:
+                columns.add((t.lower(), col.name.lower()))
+    has_star = any(True for _ in parsed.find_all(exp.Star))
+    return columns, tables, has_star
+
+
+# _source_tables (a statement-wide, one-table-per-alias map) was removed on
+# 2026-10-18: it flattened scopes, and all four of its callers now use either
+# scope-aware resolution (find_hallucinated_columns) or the fail-safe
+# _alias_union (the three security / reference walkers).
 
 
 def map_output_columns(
@@ -774,14 +987,19 @@ def map_output_columns(
     if parsed is None:
         return {}, [], True
 
-    alias_to_table, source_tables = _source_tables(parsed)
+    # _alias_union (2026-10-18): a reused alias binds to every table it names
+    # — over-binding over-masks, the safe direction. Note this binds output
+    # names to TABLES only; renamed values (`SELECT ssn AS x`, or a column
+    # renamed inside a CTE) are covered by map_output_origins below, which
+    # mask_rows consults as well.
+    alias_to_tables, source_tables = _alias_union(parsed)
     bindings: dict[str, set[str]] = {}
     has_star = False
 
-    def _resolve(col) -> str | None:
+    def _resolve(col) -> set[str] | None:
         qualifier = (col.table or "").lower()
         if qualifier:
-            return alias_to_table.get(qualifier, col.table)
+            return alias_to_tables.get(qualifier) or {col.table}
         # Unqualified in the projection: any of the query's tables could own
         # it. Bind to all of them — over-binding over-masks, the safe way.
         return None
@@ -800,10 +1018,109 @@ def map_output_columns(
                 if not col.name:
                     continue
                 resolved = _resolve(col)
-                targets = [resolved] if resolved else source_tables
+                targets = resolved if resolved else source_tables
                 bindings.setdefault(out_name, set()).update(t for t in targets if t)
 
     return bindings, source_tables, has_star
+
+
+# A table-wide origin: "some column of this table, which one is unknown".
+# mask_rows treats it as governed when the table has ANY governed column.
+ANY_COLUMN = None
+
+
+def map_output_origins(
+    sql: str,
+    engine: str = "postgresql",
+) -> dict[str, set[tuple[str, str | None]]] | None:
+    """
+    Bind each OUTPUT column name to the (base table, source column) pairs its
+    value can come from, resolving through aliases, CTEs and derived tables.
+
+    WHY (2026-10-18, a pre-existing masking gap found while testing the CTE
+    alias fix). Masking matched the OUTPUT column name against governance:
+    `SELECT name AS x FROM applicant` came back with `x` unmasked even though
+    `applicant.name` is confidential, because governance holds `name`, not
+    `x`. The same happened to a column renamed inside a CTE and selected again
+    outside it. Layer 2 (find_restricted_columns) refuses a RESTRICTED column
+    anywhere in the AST, but CONFIDENTIAL / PII columns are deliberately
+    queryable-but-masked, so for them masking is the only layer — and a rename
+    defeated it.
+
+    Resolution, per output column:
+      * qualifier resolves to a base table           -> (table, column);
+      * qualifier resolves to a CTE / derived table  -> recurse into that
+        scope's projection of the same name;
+      * unqualified -> every source of the scope (over-binds, the safe way);
+      * anything that cannot be resolved (a `*` inside a CTE, an expression
+        sqlglot cannot bind) -> (table, ANY_COLUMN) for every base table the
+        child scope reads: mask if the table has any governed column.
+
+    Returns None when the statement cannot be parsed or scoped — mask_rows then
+    falls back to its existing name/table rungs, exactly as before.
+    """
+    dialect = _DIALECT_MAP.get(engine, "postgres")
+    try:
+        from sqlglot.optimizer.scope import build_scope
+        parsed = sqlglot.parse_one(sql, dialect=dialect)
+        root = build_scope(parsed) if parsed is not None else None
+    except Exception:
+        return None
+    if root is None or not isinstance(root.expression, exp.Select):
+        return None   # set operations etc. — keep the existing rungs
+
+    def _base_tables(scope, depth=0) -> set[str]:
+        """Every base table a scope reads, through nested CTE/derived scopes."""
+        out: set[str] = set()
+        if depth > 10:
+            return out
+        for source in scope.sources.values():
+            if isinstance(source, exp.Table):
+                if source.name:
+                    out.add(source.name)
+            else:
+                out |= _base_tables(source, depth + 1)
+        return out
+
+    def _origins(expr, scope, depth=0) -> set[tuple[str, str | None]]:
+        if depth > 10:   # a recursive CTE, or pathological nesting: give up wide
+            return {(t, ANY_COLUMN) for t in _base_tables(scope)}
+        found: set[tuple[str, str | None]] = set()
+        for col in expr.find_all(exp.Column):
+            if not col.name:
+                continue
+            if col.table:
+                sources = [_resolve_in_scope(scope, col.table)]
+            else:
+                sources = list(scope.sources.values())
+            for source in sources:
+                if source is None:
+                    continue
+                if isinstance(source, exp.Table):
+                    if source.name:
+                        found.add((source.name, col.name))
+                    continue
+                child = getattr(source, "expression", None)
+                projection = None
+                if isinstance(child, exp.Select):
+                    for item in child.expressions:
+                        if (getattr(item, "alias_or_name", "") or "").lower() == col.name.lower():
+                            projection = item
+                            break
+                if projection is None:
+                    found |= {(t, ANY_COLUMN) for t in _base_tables(source)}
+                else:
+                    found |= _origins(projection, source, depth + 1)
+        return found
+
+    origins: dict[str, set[tuple[str, str | None]]] = {}
+    for item in root.expression.expressions:
+        if isinstance(item, exp.Star) or (isinstance(item, exp.Column) and isinstance(item.this, exp.Star)):
+            continue   # `*` stays with mask_rows' query_tables rung
+        out_name = (getattr(item, "alias_or_name", "") or "").lower()
+        if out_name:
+            origins.setdefault(out_name, set()).update(_origins(item, root))
+    return origins
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -240,7 +240,13 @@ def purge_schema_graph_sync(
         conn.close()
 
 
-def _path_query(ds_id: str, t1: str, t2: str, max_hops: int) -> str:
+def _scope_literal(value: str) -> str:
+    """Escape a Cypher string without allowing the SQL dollar delimiter out."""
+    return str(value).replace("\\", "\\\\").replace("'", "\\'").replace("$", "\\u0024")
+
+
+def _path_query(ds_id: str, t1: str, t2: str, max_hops: int, *,
+                tenant_id: Optional[str] = None, schema_name: Optional[str] = None) -> str:
     """
     All paths of 1..max_hops hops between two tables of one datasource.
 
@@ -256,18 +262,24 @@ def _path_query(ds_id: str, t1: str, t2: str, max_hops: int) -> str:
     makes the match robust to that without touching how vertices are written —
     write-side casing is left exactly as-is.
     """
+    scoped = ""
+    for field, value in (("tenant_id", tenant_id), ("schema_name", schema_name)):
+        if value is not None:
+            literal = _scope_literal(value)
+            scoped += f"\n          AND a.{field} = '{literal}' AND b.{field} = '{literal}'"
     return f"""
-        MATCH p = (a:Table {{datasource_id: '{ds_id}'}})
+        MATCH p = (a:Table {{datasource_id: '{_scope_literal(ds_id)}'}})
                   -[:JOINS_ON*1..{max_hops}]-
-                  (b:Table {{datasource_id: '{ds_id}'}})
-        WHERE toLower(a.name) = toLower('{t1}')
-          AND toLower(b.name) = toLower('{t2}')
+                  (b:Table {{datasource_id: '{_scope_literal(ds_id)}'}})
+        WHERE toLower(a.name) = toLower('{_scope_literal(t1)}')
+          AND toLower(b.name) = toLower('{_scope_literal(t2)}'){scoped}
         RETURN nodes(p), relationships(p)
         LIMIT {_PATH_ROW_LIMIT}
     """
 
 
-def _shortest_path_rows(cur, ds_id: str, t1: str, t2: str, max_hops: int) -> list:
+def _shortest_path_rows(cur, ds_id: str, t1: str, t2: str, max_hops: int, *,
+                        tenant_id: Optional[str] = None, schema_name: Optional[str] = None) -> list:
     """
     Rows for one table pair, guaranteed to contain the genuinely shortest path.
 
@@ -303,7 +315,8 @@ def _shortest_path_rows(cur, ds_id: str, t1: str, t2: str, max_hops: int) -> lis
     ~1.5x slower, because most pairs have no path at all and each one then pays
     three queries instead of one.
     """
-    cur.execute(_cypher(_path_query(ds_id, t1, t2, max_hops),
+    scope = {"tenant_id": tenant_id, "schema_name": schema_name}
+    cur.execute(_cypher(_path_query(ds_id, t1, t2, max_hops, **scope),
                         "path_nodes agtype, path_rels agtype"))
     rows = cur.fetchall()
 
@@ -316,7 +329,7 @@ def _shortest_path_rows(cur, ds_id: str, t1: str, t2: str, max_hops: int) -> lis
         t1, t2, _PATH_ROW_LIMIT,
     )
     for hops in range(1, max_hops + 1):
-        cur.execute(_cypher(_path_query(ds_id, t1, t2, hops),
+        cur.execute(_cypher(_path_query(ds_id, t1, t2, hops, **scope),
                             "path_nodes agtype, path_rels agtype"))
         narrowed = cur.fetchall()
         if narrowed:
@@ -329,6 +342,9 @@ def find_join_paths_sync(
     datasource_id: str,
     table_names:   list[str],
     max_hops:      int = 3,
+    *,
+    tenant_id:     Optional[str] = None,
+    schema_name:   Optional[str] = None,
 ) -> list[dict]:
     """
     Find join paths between every pair of selected tables using Apache AGE.
@@ -404,7 +420,16 @@ def find_join_paths_sync(
                     # See _path_query for the case-insensitivity rationale and
                     # _shortest_path_rows for the row-limit guard.
                     try:
-                        rows = _shortest_path_rows(cur, ds_id, _t1, _t2, max_hops)
+                        rows = _shortest_path_rows(cur, ds_id, _t1, _t2, max_hops,
+                            tenant_id=tenant_id, schema_name=schema_name)
+                        if tenant_id is not None or schema_name is not None:
+                            # AGE VLE endpoints are scoped by the query; vet
+                            # EVERY intermediate vertex before choosing a path.
+                            # The relational BFS caller supplies completeness
+                            # when stale AGE vertices crowd a capped row set.
+                            rows = [r for r in rows if _path_nodes_in_scope(
+                                r.get("path_nodes") or r.get(0, ""), ds_id,
+                                tenant_id=tenant_id, schema_name=schema_name)]
                         if rows:
                             # Pick the row with the fewest edges (shortest
                             # path) — this is the job shortestPath() would
@@ -484,6 +509,22 @@ def find_join_paths_sync(
         return deduped
     finally:
         conn.close()
+
+
+def _path_nodes_in_scope(nodes_agtype, datasource_id, *, tenant_id=None, schema_name=None):
+    """Reject an AGE path if even one intermediate node belongs elsewhere."""
+    objects = _split_top_level_objects(nodes_agtype or "")
+    if not objects:
+        return False
+    for node in objects:
+        properties = _extract_properties(node)
+        if str(properties.get("datasource_id", "")) != str(datasource_id):
+            return False
+        if tenant_id is not None and properties.get("tenant_id") != tenant_id:
+            return False
+        if schema_name is not None and properties.get("schema_name") != schema_name:
+            return False
+    return True
 
 
 def edge_key(edge: dict) -> tuple:

@@ -45,6 +45,7 @@ _STEP_LABELS: dict[str, tuple[str, str]] = {
     "intent_classifier": ("understand", "Reading your question"),
     "context_loader":    ("connect",    "Opening the datasource"),
     "table_selector":    ("retrieve",   "Searching the schema for relevant tables"),
+    "retrieval_sufficiency": ("coverage", "Checking schema coverage"),
     "sql_generator":     ("draft",      "Working out the SQL"),
     "safety_validator":  ("safety",     "Making sure it only reads data"),
     "syntax_validator":  ("syntax",     "Checking the columns and syntax exist"),
@@ -111,6 +112,14 @@ def _describe(node: str, out: dict[str, Any], attempt: int) -> tuple[str, str]:
         more = f" and {len(tables) - 3} more" if len(tables) > 3 else ""
         return "ok", f"these look most relevant: {shown}{more}"
 
+    if node == "retrieval_sufficiency":
+        status = (out.get("retrieval_sufficiency") or {}).get("status")
+        if status == "retry":
+            return "retry", "checking a wider schema search for missing required objects"
+        if out.get("route") == "clarification_required":
+            return "ok", "a schema reference needs clarification"
+        return "ok", "required schema objects are available"
+
     if node == "sql_generator":
         # attempt > 1 means a validator or the critic sent it back.
         if attempt > 1:
@@ -130,6 +139,16 @@ def _describe(node: str, out: dict[str, Any], attempt: int) -> tuple[str, str]:
             return "retry", "; ".join(str(i) for i in issues)[:200] or "issue found"
         if verdict == "pass":
             return "ok", "this answers what you asked"
+        # Phase B3 — the re-verification pass over a revised query.
+        if verdict == "verified_fix":
+            return "ok", "re-checked — the revision fixed the issue"
+        if verdict == "fail_final":
+            # Surfaced as a warning-toned "ok": the query still runs (the loop
+            # is bounded), but the user should know the reviewer still had
+            # concerns rather than being told it was approved.
+            issues = out.get("critic_issues") or []
+            return "ok", ("re-checked — concerns remain: "
+                          + "; ".join(str(i) for i in issues))[:200]
         # skipped_simple / skipped_budget / skipped_error — say which, because
         # "not reviewed" and "reviewed and approved" are different claims about
         # how much to trust the answer.
@@ -172,6 +191,9 @@ class ReasoningTrace:
         Return a `step` event payload for this node visit, or None if this node
         is not part of the user-facing narrative.
         """
+        if node_name == "retrieval_sufficiency" and (
+                node_out.get("retrieval_sufficiency") or {}).get("status") == "disabled":
+            return None
         label_entry = _STEP_LABELS.get(node_name)
         if label_entry is None:
             return None

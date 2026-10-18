@@ -209,7 +209,7 @@ def test_the_heading_vector_is_written_at_index_time():
     src = inspect.getsource(cb.index_schema)
     assert "heading_embedding" in src and "table_heading(" in src
     # One batch call, documents then headings — not a second round trip.
-    assert "[d for _, d in pending] + headings" in src
+    assert '"document"' in src and '"identity"' in src and "aembed_documents" in src
 
 
 def test_the_single_table_path_writes_the_heading_too():
@@ -235,7 +235,7 @@ def test_the_single_table_path_writes_the_heading_too():
     # ON CONFLICT must refresh it too, or a re-save leaves a stale heading.
     assert src.count("heading_embedding") >= 2, "heading not in the DO UPDATE SET"
     # Both vectors in ONE embedder call, as index_schema does.
-    assert "aembed_documents([doc_text, head_text])" in src
+    assert "doc_dirty" in src and "head_dirty" in src and "aembed_documents(texts)" in src
 
 
 # ── needs_reembed() must compare the MODEL, not just the document ────────────

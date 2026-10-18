@@ -41,6 +41,9 @@ from sqlglot import exp
 
 from app.core.config import settings
 from app.core.datasource_pool import pool_manager
+# Shared wording for "object not found" and timeouts. Lives OUTSIDE the
+# executors/ package on purpose — see that module's docstring (import cycle).
+from app.modules.nl_query.execution_errors import object_not_found_guidance, timeout_message
 
 logger = logging.getLogger(__name__)
 
@@ -191,21 +194,84 @@ def _postgres_maybe_add_limit(sql: str, max_rows: int) -> str:
 #   Explicit privilege error — returned for DDL operations and for certain
 #   SELECT scenarios where Oracle is less ambiguous about the cause.
 #
-# A connecting user with schema-discovery-only permissions (SELECT on ALL_OBJECTS,
-# ALL_TAB_COLUMNS, etc.) will receive ORA-00942 when they attempt a plain
-# SELECT against a table they cannot read, even if that table exists and was
-# enumerated during M2 annotation.
+# ORA-00942 is ambiguous: it can mean either a missing object/quoted-case
+# mismatch or an object hidden by insufficient SELECT privileges. Do not infer
+# which one from this code alone.
+#
+# Since 2026-10-14 the two are reported DIFFERENTLY (see _oracle_execution_error):
+# ORA-01031 keeps its PermissionError; ORA-00942 becomes a plain "object does not
+# exist under that name" message the SQL generator can act on, with the GRANT
+# hint logged for operators. The set is kept as the documented list of codes
+# that MAY indicate an access problem (ORA-01456 stays out of it on purpose —
+# see the read-only transaction note in _execute_oracle).
 _ORA_PERMISSION_CODES: frozenset[str] = frozenset({"ORA-00942", "ORA-01031"})
 
-def _is_oracle_permission_error(exc: Exception) -> bool:
-    """
-    Return True if the Oracle exception indicates a missing SELECT privilege.
 
-    This catches both ORA-00942 (ambiguous) and ORA-01031 (explicit) so that
-    callers can raise a clean PermissionError with DBA guidance rather than
-    surfacing a confusing "table or view does not exist" message to the analyst.
+def _is_oracle_timeout(exc: BaseException) -> bool:
     """
-    return any(code in str(exc) for code in _ORA_PERMISSION_CODES)
+    python-oracledb thin mode enforces `connection.call_timeout` by raising
+    DPY-4024 ("call timeout of N ms exceeded"). PostgreSQL and MSSQL have
+    always reported their timeouts as "Query timed out after {n}s."; Oracle's
+    driver text reached the generator raw, so neither the retry prompt nor
+    nl_query_history could recognise it as a timeout.
+    """
+    return "DPY-4024" in str(exc)
+
+
+# The SELECT-grant hint that used to be shown to the SQL generator for every
+# ORA-00942. It is operator advice (only a DBA can act on it), so it now goes to
+# the log only — see _oracle_execution_error().
+_ORA_00942_OPERATOR_HINT = (
+    "ORA-00942 under schema %s. Usually a quoted-identifier case mismatch or a "
+    "wrongly qualified object (for example SCHEMA.DUAL). If the referenced tables "
+    "are spelled correctly, the API user may lack access: "
+    "GRANT SELECT ON %s.<table> TO <api_user>."
+)
+
+
+def _oracle_execution_error(exc: Exception, schema_name: str, oracle_sql: str) -> Exception:
+    """
+    Map an exception raised by `cursor.execute()` to the exception the caller
+    should see. Pure (logging aside), so every branch is unit-testable.
+
+      DPY-4024   -> RuntimeError("Query timed out after {n}s.") — the same
+                    sentence PostgreSQL/MSSQL produce, so classify_execution_
+                    error() and the timeout-specific retry block recognise it.
+      ORA-01031  -> the PermissionError text below, byte-for-byte unchanged: a
+                    real privilege error is still reported exactly as before
+                    (the router maps PermissionError to HTTP 403).
+      ORA-00942  -> RuntimeError naming the object problem plainly. This text
+                    becomes `execution_error`, i.e. what the SQL generator reads
+                    on its retry, so it must describe something the MODEL can
+                    fix. Measured: the model wrote `orbhrm.DUAL` (copying the
+                    DDL's schema.table style), Oracle answered ORA-00942, and the
+                    old message told it to "ask the DBA to GRANT SELECT" — the
+                    retry then talked about invented columns instead of writing
+                    `FROM DUAL`. The GRANT hint is still logged for operators.
+      otherwise  -> the generic RuntimeError, unchanged.
+    """
+    text = str(exc)
+    if _is_oracle_timeout(exc):
+        return RuntimeError(timeout_message(settings.nl_query_statement_timeout_seconds))
+    if "ORA-01031" in text:
+        return PermissionError(
+            f"Oracle could not resolve or authorize the referenced object "
+            f"(ORA-00942/ORA-01031) under schema '{schema_name}'. "
+            f"Check the Oracle owner/table spelling and quoted-identifier case first. "
+            f"If those are correct, ask the object owner or DBA to grant only the "
+            f"required table access, for example: "
+            f"GRANT SELECT ON {schema_name}.<table> TO <api_user>."
+        )
+    if "ORA-00942" in text:
+        logger.warning(_ORA_00942_OPERATOR_HINT, schema_name, schema_name)
+        # The driver's first line names the code (and, on newer Oracle
+        # releases, the object). Later lines are a docs URL — not useful.
+        first_line = text.strip().splitlines()[0] if text.strip() else "ORA-00942"
+        return RuntimeError(f"{first_line} — {object_not_found_guidance('oracle')}")
+    return RuntimeError(
+        f"Oracle SQL execution error: {exc}\n"
+        f"SQL that failed:\n{oracle_sql}"
+    )
 _ORA_LIMIT_RE = re.compile(
     r'\b(FETCH\s+FIRST|FETCH\s+NEXT|ROWNUM\s*[<>=]|SAMPLE\s*\()\b',
     re.IGNORECASE,
@@ -253,7 +319,7 @@ async def _execute_oracle(config: dict, sql: str, max_rows: int) -> dict:
     schema_name = _validate_oracle_identifier(config.get("schema_name", ""))
     
     # ── Step 1: transpile PostgreSQL SQL → Oracle dialect ─────────────────
-    oracle_sql = _transpile_to_oracle(sql)
+    oracle_sql = _transpile_to_oracle(sql, schema_name=schema_name)
     
     # ── Step 2: fix multi-arg CONCAT (ORA-00909 prevention) ──────────────
     # Must run AFTER transpilation in case sqlglot introduced its own CONCAT.
@@ -348,53 +414,23 @@ async def _execute_oracle(config: dict, sql: str, max_rows: int) -> dict:
                 try:
                     await cursor.execute(oracle_sql)
                 except Exception as exc:
-                    # ── Permission check ───────────────────────────────────────────
-                    # Check BEFORE the generic RuntimeError so the caller receives
-                    # a Python PermissionError (not RuntimeError), which the router
-                    # maps to HTTP 403 instead of HTTP 422.
+                    # ── Error mapping ──────────────────────────────────────────────
+                    # ORA-01031 is still raised as a Python PermissionError (the
+                    # router maps it to HTTP 403), with its text unchanged.
                     #
-                    # WHY ORA-00942 is checked here:
-                    #   Oracle returns ORA-00942 ("table or view does not exist")
-                    #   for BOTH missing tables AND insufficient SELECT privilege.
-                    #   A user with schema-discovery-only access (can read
-                    #   ALL_OBJECTS / ALL_TAB_COLUMNS but cannot SELECT table data)
-                    #   will receive ORA-00942 even for tables that are fully
-                    #   annotated in M2.
+                    # ORA-00942 ("table or view does not exist") is NO LONGER a
+                    # PermissionError. Oracle returns it both for a missing or
+                    # wrongly-qualified object and for an object hidden by a
+                    # missing SELECT grant, but the text reaches the SQL generator
+                    # as its retry feedback — and only the first cause is something
+                    # the model can fix. It now says so plainly; the GRANT hint is
+                    # logged for operators instead. (REST /execute therefore
+                    # returns 422 for it, as PostgreSQL's "Table not found" does.)
                     #
-                    # DBA FIX — ask the database admin to run one of these.
-                    # PREFER Option B: a datasource registered for NL-to-SQL
-                    # should be a READ-ONLY user with the narrowest grant that
-                    # works. That credential-level restriction is the only
-                    # write protection that holds independently of both the
-                    # language model and the SQL parser; everything else in
-                    # this file is defence in depth behind it.
-                    #
-                    #   Option A — broad, convenient, NOT least-privilege:
-                    #     GRANT SELECT ANY TABLE TO <api_user>;
-                    #
-                    #   Option B — grant access table by table (preferred):
-                    #     GRANT SELECT ON EKYC.account TO <api_user>;
-                    #     GRANT SELECT ON EKYC.customer TO <api_user>;
-                    #     (repeat for each table you want InsightX to query)
-                    #
-                    #   Option C — read-only role:
-                    #     CREATE ROLE insightx_reader;
-                    #     GRANT SELECT ANY TABLE TO insightx_reader;
-                    #     GRANT insightx_reader TO <api_user>;
+                    # DPY-4024 (call timeout) becomes the standard timeout sentence.
+                    # See _oracle_execution_error() for all of it.
                     # ─────────────────────────────────────────────────────────────
-                    if _is_oracle_permission_error(exc):
-                        raise PermissionError(
-                            f"The database user lacks SELECT privilege on schema '{schema_name}'. "
-                            f"Schema discovery (metadata) works, but reading table data requires "
-                            f"additional Oracle grants.  "
-                            f"Ask your DBA to run: GRANT SELECT ANY TABLE TO <api_user>; "
-                            f"or grant per-table: GRANT SELECT ON {schema_name}.<table> TO <api_user>."
-                        ) from exc
-
-                    raise RuntimeError(
-                        f"Oracle SQL execution error: {exc}\n"
-                        f"SQL that failed:\n{oracle_sql}"
-                    ) from exc
+                    raise _oracle_execution_error(exc, schema_name, oracle_sql) from exc
                 
                 # ── Fetch ──────────────────────────────────────────────────────
                 # cursor.description is a list of 7-tuples: (name, type, ...).
@@ -431,6 +467,10 @@ async def _execute_oracle(config: dict, sql: str, max_rows: int) -> dict:
     except TimeoutError as e:
         raise RuntimeError(f"Could not get an Oracle connection from the pool: {e}")
     except Exception as e:
+        # A call timeout can also fire while FETCHING (fetchmany above), outside
+        # the execute() handler — normalise it the same way.
+        if _is_oracle_timeout(e):
+            raise RuntimeError(timeout_message(settings.nl_query_statement_timeout_seconds)) from e
         raise RuntimeError(f"Oracle connection/execution error: {e}") from e
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -451,9 +491,12 @@ async def _execute_oracle(config: dict, sql: str, max_rows: int) -> dict:
 _ORACLE_PSEUDO_COLUMNS = frozenset({"ROWNUM", "ROWID"})
 
 
-def _unquote_oracle_pseudo_columns(tree) -> None:
+def _unquote_oracle_pseudo_columns(tree, schema_name: str | None = None) -> None:
     """
     Stop `identify=True` from quoting Oracle pseudo-columns. Mutates in place.
+
+    `schema_name` is the datasource's configured schema (owner). It is used
+    only for DUAL — see the DUAL block at the end.
 
     THE BUG. _transpile_to_oracle renders with identify=True, which wraps every
     exp.Identifier in double quotes. sqlglot's Oracle reader parses ROWNUM as
@@ -492,8 +535,62 @@ def _unquote_oracle_pseudo_columns(tree) -> None:
         ):
             col.replace(exp.var(col.name.upper()))
 
+    # LEVEL is only a pseudo-column INSIDE a hierarchical query. It is not a
+    # reserved word, so outside CONNECT BY an unqualified LEVEL may be a real
+    # column and must stay quoted (see _ORACLE_PSEUDO_COLUMNS above). A tree
+    # that contains a CONNECT BY clause is the one place the reading is
+    # unambiguous: `CONNECT BY LEVEL <= n` is the standard calendar/number
+    # generator and a quoted "LEVEL" there is ORA-00904.
+    if tree.find(exp.Connect) is not None:
+        for col in list(tree.find_all(exp.Column)):
+            if (
+                col.name.upper() == "LEVEL"
+                and not col.table
+                and isinstance(col.this, exp.Identifier)
+                and not col.this.quoted
+            ):
+                col.replace(exp.var("LEVEL"))
 
-def _transpile_to_oracle(sql: str) -> str:
+    # DUAL: identify=True quotes the table name as written, so the lowercase
+    # `FROM dual` the golden SQL (and models) commonly emit becomes "dual" — a
+    # case-sensitive lookup for a table that does not exist (the real one is
+    # uppercase SYS.DUAL, visible via a PUBLIC synonym). Oracle answers
+    # ORA-00942, which a generic Oracle access classifier can misdiagnose as a
+    # missing SELECT grant. Uppercase-DUAL happened to work only
+    # because its quoted form matches the real name. Rendering it as a Var
+    # (verbatim, unquoted) makes every casing resolve to DUAL.
+    #
+    # Two shapes are rewritten:
+    #   * unqualified and unquoted (`FROM dual`)                  -> FROM DUAL
+    #   * qualified by the CONFIGURED schema, quoted or not, any casing
+    #     (`orbhrm.DUAL`, `"ORBHRM"."DUAL"`)                      -> FROM DUAL
+    # The second one is measured: the DDL shows every table as
+    # `schema."TABLE"`, so a model copies that style onto DUAL, the owner
+    # canonicalisation in _transpile_to_oracle turns it into "ORBHRM"."DUAL",
+    # and no such object exists (DUAL belongs to SYS, reached via a public
+    # synonym) -> ORA-00942. That cost a whole golden question.
+    # Left alone: an unqualified QUOTED "dual" (a quoted name can only mean a
+    # real object of that exact spelling) and any OTHER owner — SYS.DUAL is a
+    # legitimate explicit reference, and guessing about foreign owners would
+    # silently rewrite a query that may be valid.
+    configured = (schema_name or "").strip()
+    for tbl in list(tree.find_all(exp.Table)):
+        if tbl.name.upper() != "DUAL":
+            continue
+        owner = tbl.args.get("db")
+        if not owner:
+            if isinstance(tbl.this, exp.Identifier) and not tbl.this.quoted:
+                tbl.set("this", exp.var("DUAL"))
+        elif (
+            configured
+            and owner.name.casefold() == configured.casefold()
+            and not tbl.args.get("catalog")
+        ):
+            tbl.set("db", None)
+            tbl.set("this", exp.var("DUAL"))
+
+
+def _transpile_to_oracle(sql: str, *, schema_name: str | None = None) -> str:
     """
     Re-parse and re-render SQL as Oracle dialect using sqlglot.
 
@@ -543,7 +640,22 @@ def _transpile_to_oracle(sql: str) -> str:
         # pass below has to run on the AST BETWEEN read and write.
         tree = sqlglot.parse_one(sql, read="oracle")
         if tree is not None:
-            _unquote_oracle_pseudo_columns(tree)
+            # schema_name lets the pass recognise `<configured schema>.DUAL`
+            # — it must run BEFORE the owner canonicalisation below, which
+            # would otherwise turn it into the non-existent "SCHEMA"."DUAL".
+            _unquote_oracle_pseudo_columns(tree, schema_name=schema_name)
+            # Metadata scopes may be lowercase (for example orbhrm) while
+            # Oracle created the owner with an unquoted CREATE USER statement,
+            # which stores it as uppercase ORBHRM. identify=True quotes names
+            # exactly as written, so "orbhrm"."PYEMPMAS" targets a different,
+            # case-sensitive owner. Canonicalize only the configured owner;
+            # preserve unrelated, explicitly qualified schemas.
+            configured_schema = (schema_name or "").strip()
+            if configured_schema:
+                for table in tree.find_all(exp.Table):
+                    owner = table.args.get("db")
+                    if owner and owner.name.casefold() == configured_schema.casefold():
+                        table.set("db", exp.to_identifier(configured_schema.upper()))
             transpiled = tree.sql(
                 dialect="oracle",
                 pretty=False,

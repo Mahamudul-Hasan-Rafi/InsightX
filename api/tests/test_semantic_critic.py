@@ -68,18 +68,25 @@ def test_json_embedded_in_prose_is_recovered():
     assert v == "fail" and issues == ["missing FETCH FIRST 30"]
 
 
-def test_fail_without_issues_is_treated_as_pass():
+def test_fail_without_issues_is_review_unavailable():
     """
-    A 'fail' naming no defect gives sql_generator nothing to act on, so
-    regenerating would burn a retry blind. Treated as pass by design.
+    A 'fail' naming no defect gives sql_generator nothing to act on, so it
+    must not burn a blind retry — and (2026-10-18) it is no longer a "pass"
+    either, which on the verification pass would confirm a fix nobody gave.
     """
-    assert _parse_verdict('{"verdict":"fail","issues":[]}') == ("pass", [])
+    assert _parse_verdict('{"verdict":"fail","issues":[]}') == ("skipped_error", [])
 
 
-@pytest.mark.parametrize("raw", ["", "   ", "not json at all", "{{{broken", "null", "[1,2,3]"])
-def test_unparseable_output_fails_open(raw):
-    """Garbage from the critic must never block a query."""
-    assert _parse_verdict(raw)[0] == "pass"
+@pytest.mark.parametrize("raw", ["", "   ", "not json at all", "{{{broken", "null", "[1,2,3]",
+                                 '{"issues": []}', '{"verdict": "maybe"}'])
+def test_unparseable_output_fails_open_as_review_unavailable(raw):
+    """
+    Garbage from the critic must never block a query (skipped_error routes to
+    execution like pass) — but it is never "pass" (2026-10-18), so it can
+    never become verified_fix on the re-check.
+    """
+    assert _parse_verdict(raw)[0] == "skipped_error"
+    assert route_critic({"critic_verdict": _parse_verdict(raw)[0]}) == "execute"
 
 
 # ── Routing: advisory, never blocking ────────────────────────────────────────
@@ -148,3 +155,331 @@ def test_critic_budget_is_independent_of_syntax_and_exec_budgets():
     assert "critic_retry_count" in src
     assert '"retry_count"' not in src, "critic must not write the syntax retry counter"
     assert '"exec_retry_count"' not in src, "critic must not write the exec retry counter"
+
+
+# ── B3 — re-verification pass (ORBHRM accuracy plan) ─────────────────────────
+# The critic used to have one shot to flag and ZERO shots to confirm the fix:
+# the budget check at the top of the node waved the regenerated SQL through
+# unreviewed. These tests pin the new contract: exactly one verification pass,
+# never a second revision, and only CONFIRMED findings are persisted.
+
+import asyncio  # noqa: E402
+
+from app.core.config import settings  # noqa: E402
+from app.modules.nl_query.agent.nodes import semantic_critic as sc_mod  # noqa: E402
+
+
+def _run_node(state, monkeypatch, review_result, persisted=None):
+    async def fake_review(_state, _db, _sql):
+        return review_result
+
+    async def fake_persist(_state, issues):
+        if persisted is not None:
+            persisted.extend(issues)
+
+    monkeypatch.setattr(sc_mod, "_review", fake_review)
+    monkeypatch.setattr(sc_mod, "_persist_confirmed_findings", fake_persist)
+    return asyncio.run(sc_mod.semantic_critic_node(state, {"configurable": {"db": None}}))
+
+
+def test_first_pass_fail_stashes_prior_issues_and_sql(monkeypatch):
+    out = _run_node({"generated_sql": "SQL1", "critic_retry_count": 0}, monkeypatch,
+                    ("fail", ["GRAIN – extra column"], "-- fix"))
+    assert out["critic_verdict"] == "fail" and out["critic_retry_count"] == 1
+    assert out["critic_prior_issues"] == ["GRAIN – extra column"] and out["critic_prior_sql"] == "SQL1"
+    assert route_critic(out) == "revise"
+
+
+def test_verification_confirms_fix_and_persists(monkeypatch):
+    monkeypatch.setattr(settings, "critic_reverify_enabled", True)
+    monkeypatch.setattr(settings, "critic_persist_mistakes_enabled", True)
+    persisted: list[str] = []
+    state = {"generated_sql": "SQL2", "critic_retry_count": 1, "critic_verify_count": 0,
+             "critic_prior_issues": ["UNREQUESTED FILTER – status"], "critic_feedback": "-- fix"}
+    out = _run_node(state, monkeypatch, ("pass", [], ""), persisted)
+    assert out == {"critic_verify_count": 1, "critic_verdict": "verified_fix"}
+    assert persisted == ["UNREQUESTED FILTER – status"]
+    assert route_critic({**state, **out}) == "execute"
+
+
+def test_verification_still_failing_executes_without_revising(monkeypatch):
+    monkeypatch.setattr(settings, "critic_reverify_enabled", True)
+    persisted: list[str] = []
+    state = {"generated_sql": "SQL2", "critic_retry_count": 1, "critic_verify_count": 0,
+             "critic_prior_issues": ["GRAIN"], "critic_feedback": "-- old feedback"}
+    out = _run_node(state, monkeypatch, ("fail", ["GRAIN again"], "-- more"), persisted)
+    assert out["critic_verdict"] == "fail_final" and "critic_feedback" not in out
+    assert persisted == []
+    # Even with stale feedback still in state, fail_final never routes to revise.
+    assert route_critic({**state, **out}) == "execute"
+
+
+def test_unreviewable_revision_is_not_persisted(monkeypatch):
+    monkeypatch.setattr(settings, "critic_reverify_enabled", True)
+    persisted: list[str] = []
+    out = _run_node({"generated_sql": "S", "critic_retry_count": 1, "critic_verify_count": 0,
+                     "critic_prior_issues": ["X"]}, monkeypatch, ("skipped_simple", [], ""), persisted)
+    assert out["critic_verdict"] == "skipped_simple" and persisted == []
+
+
+def test_verification_runs_at_most_once(monkeypatch):
+    monkeypatch.setattr(settings, "critic_reverify_enabled", True)
+    out = _run_node({"generated_sql": "S", "critic_retry_count": 1, "critic_verify_count": 1},
+                    monkeypatch, ("fail", ["never reached"], "--"))
+    assert out == {"critic_verdict": "skipped_budget"}
+
+
+def test_reverify_kill_switch_restores_old_behaviour(monkeypatch):
+    monkeypatch.setattr(settings, "critic_reverify_enabled", False)
+    out = _run_node({"generated_sql": "S", "critic_retry_count": 1, "critic_verify_count": 0},
+                    monkeypatch, ("fail", ["never reached"], "--"))
+    assert out == {"critic_verdict": "skipped_budget"}
+
+
+@pytest.mark.parametrize("verdict", ["verified_fix", "fail_final"])
+def test_new_verdicts_proceed_to_execution(verdict):
+    assert route_critic({"critic_verdict": verdict, "critic_feedback": "-- stale"}) == "execute"
+
+
+def test_loop_with_verification_terminates():
+    """Full cycle: fail -> revise -> verify(fail_final) -> execute. One revision, total."""
+    state = {"critic_verdict": "fail", "critic_feedback": "-- fix", "critic_retry_count": 1,
+             "critic_verify_count": 0}
+    hops = 0
+    while route_critic(state) == "revise":
+        hops += 1
+        assert hops <= MAX_CRITIC_RETRIES
+        state = {**state, "critic_verdict": "fail_final", "critic_verify_count": 1}
+    assert hops == MAX_CRITIC_RETRIES
+
+
+# ── 2026-10-14 — an advisory reviewer that sees the rules ────────────────────
+# Measured on ORBHRM (11 reviews over six attendance questions): 6 passes of
+# wrong SQL, repeated false "UNREQUESTED FILTER" findings for a company filter
+# the table rules REQUIRE, a false GRAIN finding for grouping by a primary key
+# plus its name, revisions that got worse after obeying the notes — while the
+# critic ran on a weaker model and saw only schema_context[:6000].
+
+from types import SimpleNamespace  # noqa: E402
+
+_CTX = (
+    "-- Available tables in schema S (ONLY use these):\n--   S.A, S.B, S.C\n"
+    "-- Do NOT invent or guess table names. Use ONLY the tables listed above.\n\n"
+    '-- Table: S."A"\n-- Description: ' + "a" * 200 + '\nCREATE TABLE S."A" (\n    X NUMBER\n);\n\n'
+    '-- Table: S."B"\n-- Description: rule: only company 200 rows are valid\nCREATE TABLE S."B" (\n    Y NUMBER\n);\n\n'
+    '-- Table: S."C"\n-- Description: ' + "c" * 50 + '\nCREATE TABLE S."C" (\n    Z NUMBER\n);\n'
+)
+
+
+def _sections(text):
+    return [line[len("-- Table: "):] for line in text.splitlines() if line.startswith("-- Table: ")]
+
+
+def test_critic_context_puts_referenced_tables_first_as_whole_sections():
+    text, dropped = sc_mod.critic_schema_context(_CTX, 'SELECT * FROM S."B" JOIN S."C" ON 1=1',
+                                                 ["A", "B", "C"], "oracle", 100_000)
+    assert _sections(text) == ['S."B"', 'S."C"', 'S."A"'] and dropped == []
+    assert text.startswith("-- Available tables")          # manifest kept
+    assert "rule: only company 200 rows are valid" in text  # the rule reaches the critic
+
+
+def test_critic_context_never_cuts_a_section_and_respects_the_cap():
+    sql = 'SELECT * FROM S."A" JOIN S."B" ON 1=1'
+    preamble = _CTX[:_CTX.index("-- Table: ")]
+    section_b = _CTX[_CTX.index('-- Table: S."B"'):_CTX.index('-- Table: S."C"')]
+    cap = len(preamble) + len(section_b) + 10           # room for B only (A is too long)
+    diag = {}
+    text, dropped = sc_mod.critic_schema_context(_CTX, sql, ["A", "B", "C"], "oracle", cap,
+                                                 diagnostics=diag)
+    # A is referenced by the SQL, so it is MANDATORY (2026-10-18): included as a
+    # trimmed section rather than dropped; C (not referenced) is still skipped.
+    assert _sections(text) == ['S."A"', 'S."B"'] and dropped == ["C"]
+    assert "A" in diag["trimmed"]
+    # Trimmed sections keep the table's documented rules (its description).
+    assert "rule: only company 200 rows are valid" in text
+    assert "(other columns omitted for length)" in text
+
+
+def test_critic_context_fails_open_to_selected_tables_when_sql_does_not_parse():
+    text, _ = sc_mod.critic_schema_context(_CTX, "SELEC garbage ((", ["C"], "oracle", 100_000)
+    assert _sections(text)[0] == 'S."C"'
+
+
+def test_critic_context_without_sections_falls_back_to_a_bounded_slice():
+    assert sc_mod.critic_schema_context("plain text " * 100, "SELECT 1", [], "oracle", 50)[0] == \
+        ("plain text " * 100)[:50]
+
+
+def test_prompt_states_the_rule_clause_pk_exception_and_evidence_rule():
+    # Whitespace-normalised: the prompt wraps its lines freely.
+    p = " ".join(sc_mod._CRITIC_PROMPT.split())
+    assert "WHAT COUNTS AS REQUESTED" in p and "documented rule in" in p
+    for example in ("what counts as a working day", "mandatory company or tenant filter",
+                    "employment-window condition", "excluding weekends, holidays or leave"):
+        assert example in p
+    assert "marked PRIMARY KEY" in p and "cannot split groups" in p
+    assert "customer_id is marked PRIMARY KEY" in p           # the key-based counter-example
+    assert "non-key code" in p                                # the original example kept, narrowed
+    assert "EVIDENCE IS REQUIRED" in p and "OMIT any issue you cannot cite" in p
+    assert "ONLY by quoting the rule fragment" in p
+    assert "seven" not in p.lower() and "eight things" in p
+
+
+def test_prompt_names_no_schema_objects():
+    """Generic by construction: nothing from the measured ORBHRM schema."""
+    p = sc_mod._CRITIC_PROMPT.upper()
+    for name in ("PYACSLOG", "PYEMPMAS", "PYHOLTAB", "ORBHRM", "COMPCODE"):
+        assert name not in p
+
+
+class _ReviewLLM:
+    def __init__(self, reply):
+        self.reply = reply
+        self.prompt = ""
+
+    async def ainvoke(self, messages):
+        self.prompt = messages[0].content
+        return SimpleNamespace(content=self.reply)
+
+
+def _review_with(monkeypatch, reply, **settings_overrides):
+    calls = {}
+    llm = _ReviewLLM(reply)
+
+    async def fake_get_chat(**kwargs):
+        calls.update(kwargs)
+        return llm
+
+    monkeypatch.setattr(sc_mod, "get_chat", fake_get_chat)
+    monkeypatch.setattr(settings, "semantic_critic_enabled", True)
+    for key, value in settings_overrides.items():
+        monkeypatch.setattr(settings, key, value)
+    state = {"question": "late days per employee", "tenant_id": "t", "schema_context": _CTX,
+             "selected_tables": ["A", "B", "C"], "db_config": {"engine": "oracle"}}
+    sql = 'SELECT b.Y, COUNT(*) FROM S."B" b JOIN S."C" c ON 1=1 JOIN S."A" a ON 1=1 GROUP BY b.Y'
+    out = asyncio.run(sc_mod._review(state, None, sql))
+    return out, calls, llm
+
+
+def test_reviewer_runs_on_the_sql_purpose_by_default(monkeypatch):
+    from app.core.config import Settings
+    assert Settings.model_fields["semantic_critic_llm_purpose"].default == "sql"
+    assert Settings.model_fields["semantic_critic_reasoning_effort"].default == "high"
+    _out, calls, _llm = _review_with(monkeypatch, '{"verdict":"pass","issues":[]}',
+                                     semantic_critic_llm_purpose="sql",
+                                     semantic_critic_reasoning_effort="high")
+    assert calls["purpose"] == "sql" and calls["reasoning_effort"] == "high"
+    _out, calls, _llm = _review_with(monkeypatch, '{"verdict":"pass","issues":[]}',
+                                     semantic_critic_llm_purpose="narrative",
+                                     semantic_critic_reasoning_effort="medium")
+    assert calls["purpose"] == "narrative" and calls["reasoning_effort"] == "medium"
+
+
+def test_reviewer_sees_the_rules_of_the_tables_the_sql_uses(monkeypatch):
+    _out, _calls, llm = _review_with(monkeypatch, '{"verdict":"pass","issues":[]}')
+    assert "rule: only company 200 rows are valid" in llm.prompt
+
+
+def test_feedback_presents_issues_as_notes_that_may_be_wrong(monkeypatch):
+    (verdict, issues, feedback), _calls, _llm = _review_with(
+        monkeypatch, '{"verdict":"fail","issues":["GRAIN - extra column (question: per employee)"]}')
+    assert verdict == "fail" and issues
+    assert "MAY BE WRONG" in feedback
+    assert "keep your SQL unchanged" in feedback
+    assert "Never drop a condition" in feedback and "documented table rule" in feedback
+    assert "fixing ONLY these issues" not in feedback       # the old, outranking wording
+
+
+# ── 4d — an unchanged "revision" skips verification and persists nothing ─────
+def test_unchanged_revision_skips_review_and_persistence(monkeypatch):
+    monkeypatch.setattr(settings, "critic_reverify_enabled", True)
+    monkeypatch.setattr(settings, "critic_persist_mistakes_enabled", True)
+    monkeypatch.setattr(settings, "critic_fail_final_action", "warn")
+
+    async def must_not_review(*_a, **_k):
+        raise AssertionError("an unchanged revision must not be re-reviewed")
+
+    persisted: list[str] = []
+
+    async def fake_persist(_state, issues):
+        persisted.extend(issues)
+
+    monkeypatch.setattr(sc_mod, "_review", must_not_review)
+    monkeypatch.setattr(sc_mod, "_persist_confirmed_findings", fake_persist)
+    state = {"generated_sql": "select a, count(*)\n  from t group by a;", "critic_retry_count": 1,
+             "critic_verify_count": 0, "critic_prior_sql": "SELECT a, COUNT(*) FROM t GROUP BY a",
+             "critic_prior_issues": ["GRAIN - x"], "db_config": {"engine": "postgresql"}}
+    out = asyncio.run(sc_mod.semantic_critic_node(state, {"configurable": {"db": None}}))
+    assert out["critic_verdict"] == "fail_final" and out["critic_issues"] == ["GRAIN - x"]
+    assert out["review_caveats"] == [{"issue": "GRAIN - x"}]
+    assert persisted == [] and "critic_feedback" not in out
+    assert route_critic({**state, **out}) == "execute"
+
+
+def test_a_changed_revision_is_still_verified(monkeypatch):
+    monkeypatch.setattr(settings, "critic_reverify_enabled", True)
+    state = {"generated_sql": "SELECT a FROM t", "critic_retry_count": 1, "critic_verify_count": 0,
+             "critic_prior_sql": "SELECT b FROM t", "critic_prior_issues": ["X"]}
+    out = _run_node(state, monkeypatch, ("pass", [], ""))
+    assert out["critic_verdict"] == "verified_fix"
+
+
+# ── 4e — fail_final policy ───────────────────────────────────────────────────
+def _final(monkeypatch, action):
+    monkeypatch.setattr(settings, "critic_reverify_enabled", True)
+    monkeypatch.setattr(settings, "critic_fail_final_action", action)
+    state = {"generated_sql": "SQL2", "critic_retry_count": 1, "critic_verify_count": 0,
+             "critic_prior_sql": "SQL1", "critic_prior_issues": ["first"]}
+    out = _run_node(state, monkeypatch, ("fail", ["still wrong (question: x)"], "--"))
+    return state, out
+
+
+def test_fail_final_execute_runs_silently(monkeypatch):
+    state, out = _final(monkeypatch, "execute")
+    assert out["critic_verdict"] == "fail_final" and "review_caveats" not in out
+    assert "error_message" not in out and route_critic({**state, **out}) == "execute"
+
+
+def test_fail_final_warn_runs_and_attaches_caveats(monkeypatch):
+    state, out = _final(monkeypatch, "warn")
+    assert out["review_caveats"] == [{"issue": "still wrong (question: x)"}]
+    assert "error_message" not in out and route_critic({**state, **out}) == "execute"
+
+
+def test_fail_final_block_ends_the_turn_listing_the_concerns(monkeypatch):
+    from app.db.models.nl_query import ERROR_KIND_CRITIC_BLOCKED
+    from app.modules.nl_query.execution_errors import turn_error_kind
+    state, out = _final(monkeypatch, "block")
+    assert out["error_kind"] == ERROR_KIND_CRITIC_BLOCKED
+    assert "still wrong" in out["error_message"] and "did not run it" in out["error_message"]
+    assert route_critic({**state, **out}) == "blocked"
+    assert turn_error_kind({**state, **out}) == ERROR_KIND_CRITIC_BLOCKED
+
+
+def test_blocked_is_never_reached_without_the_opt_in():
+    """A critic outage (skipped_error) or a plain fail_final still executes."""
+    assert route_critic({"critic_verdict": "fail_final"}) == "execute"
+    assert route_critic({"critic_verdict": "skipped_error", "error_kind": "critic_blocked"}) == "execute"
+
+
+def test_graph_wires_blocked_to_end():
+    import inspect
+    from app.modules.nl_query.agent import graph
+    assert '"blocked": END' in inspect.getsource(graph._build_graph)
+
+
+def test_new_critic_defaults():
+    from app.core.config import Settings
+    fields = Settings.model_fields
+    assert fields["critic_fail_final_action"].default == "warn"
+    assert fields["critic_schema_context_chars"].default == 24000
+    # A "confirmed fix" proves compliance, not correctness: persistence is opt-in.
+    assert fields["critic_persist_mistakes_enabled"].default is False
+
+
+def test_review_caveat_text():
+    assert sc_mod.render_review_caveat_text([]) == ""
+    one = sc_mod.render_review_caveat_text([{"issue": "A"}])
+    assert one.startswith("⚠") and "may be wrong" in one and one.endswith("A\n\n")
+    many = sc_mod.render_review_caveat_text([{"issue": "A"}, {"issue": "B"}])
+    assert "\n- A\n- B\n\n" in many

@@ -277,7 +277,7 @@ async def select_domains(
         rows = (await db.execute(
             text("""
                 SELECT tr.from_table, tr.from_column,
-                       tr.join_condition, tr.join_rule,
+                       tr.join_condition,
                        d.domain_label, d.discriminator_column,
                        d.discriminator_value, d.code_column, d.label_column,
                        d.join_idiom, d.value_count, d.values_json,
@@ -322,7 +322,7 @@ async def select_domains(
     seen: set[tuple[str, str]] = set()
     for r in rows:
         wanted = extract_discriminator(
-            r["join_condition"] or r["join_rule"] or "", r["discriminator_column"]
+            r["join_condition"] or "", r["discriminator_column"]
         )
         if not wanted or wanted.upper() != (r["discriminator_value"] or "").upper():
             continue

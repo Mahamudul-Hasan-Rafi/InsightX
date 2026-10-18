@@ -1,0 +1,404 @@
+{
+  "format_version": 1,
+  "scope": "Independent column evaluation only; table/DDL gold footprints are unchanged.",
+  "cases": {
+    "H09": {
+      "ignore_columns": [
+        [
+          "PYLEVAPR",
+          "APPROVED_LEAVES"
+        ]
+      ],
+      "required_columns": [],
+      "review_note": "Reference SQL review: exclude derived/CTE output aliases and Oracle pseudo-columns; retain physical inputs."
+    },
+    "H32": {
+      "ignore_columns": [
+        [
+          "PYLEVDTL",
+          "APPROVED_APPLICATIONS"
+        ]
+      ],
+      "required_columns": [],
+      "review_note": "Reference SQL review: exclude derived/CTE output aliases and Oracle pseudo-columns; retain physical inputs."
+    },
+    "H35": {
+      "ignore_columns": [
+        [
+          "PYHEDDIF",
+          "ROWNUM"
+        ]
+      ],
+      "required_columns": [],
+      "review_note": "Reference SQL review: exclude derived/CTE output aliases and Oracle pseudo-columns; retain physical inputs."
+    },
+    "H36": {
+      "ignore_columns": [
+        [
+          "PYLEVAPR",
+          "PYEMPNAM"
+        ]
+      ],
+      "required_columns": [],
+      "review_note": "Reference SQL review: exclude derived/CTE output aliases and Oracle pseudo-columns; retain physical inputs."
+    },
+    "H39": {
+      "ignore_columns": [
+        [
+          "PYHOLTAB",
+          "CAL_DATE"
+        ],
+        [
+          "PYHOLTAB",
+          "LEVEL"
+        ]
+      ],
+      "required_columns": [],
+      "review_note": "Reference SQL review: exclude derived/CTE output aliases and Oracle pseudo-columns; retain physical inputs."
+    },
+    "H41": {
+      "ignore_columns": [
+        [
+          "PYACSLOG",
+          "LAST_PUNCH"
+        ],
+        [
+          "PYACSLOG",
+          "LOG_DATE"
+        ]
+      ],
+      "required_columns": [],
+      "review_note": "Reference SQL review: exclude derived/CTE output aliases and Oracle pseudo-columns; retain physical inputs."
+    },
+    "H42": {
+      "ignore_columns": [
+        [
+          "PYEMPMAS",
+          "UTILIZATION_PCT"
+        ]
+      ],
+      "required_columns": [],
+      "review_note": "Reference SQL review: exclude derived/CTE output aliases and Oracle pseudo-columns; retain physical inputs."
+    },
+    "H43": {
+      "ignore_columns": [
+        [
+          "PYACSLOG",
+          "*"
+        ],
+        [
+          "PYACSLOG",
+          "AFTER_7PM_DAYS"
+        ],
+        [
+          "PYACSLOG",
+          "ANNUAL_LEAVE"
+        ],
+        [
+          "PYACSLOG",
+          "CASUAL_LEAVE"
+        ],
+        [
+          "PYACSLOG",
+          "EXPECTED_HOURS"
+        ],
+        [
+          "PYACSLOG",
+          "LATE_HOURS"
+        ],
+        [
+          "PYACSLOG",
+          "MEDICAL_LEAVE"
+        ],
+        [
+          "PYACSLOG",
+          "OVERTIME_HOURS"
+        ],
+        [
+          "PYACSLOG",
+          "PRESENT_DAYS"
+        ],
+        [
+          "PYACSLOG",
+          "SCHEDULED_DAYS"
+        ],
+        [
+          "PYACSLOG",
+          "SPECIAL_LEAVE"
+        ],
+        [
+          "PYACSLOG",
+          "WORKED_HOURS"
+        ],
+        [
+          "PYEMPMAS",
+          "EMP_CODE"
+        ],
+        [
+          "PYEMPMAS",
+          "EXIT_DATE"
+        ],
+        [
+          "PYEMPMAS",
+          "JOIN_DATE"
+        ]
+      ],
+      "required_columns": [],
+      "review_note": "Reference SQL review: exclude derived/CTE output aliases and Oracle pseudo-columns; retain physical inputs."
+    },
+    "H44": {
+      "ignore_columns": [
+        [
+          "PYEMPMAS",
+          "EMP_CODE"
+        ],
+        [
+          "PYEMPMAS",
+          "EXIT_DATE"
+        ],
+        [
+          "PYEMPMAS",
+          "JOIN_DATE"
+        ]
+      ],
+      "required_columns": [],
+      "review_note": "Reference SQL review: exclude derived/CTE output aliases and Oracle pseudo-columns; retain physical inputs."
+    },
+    "H45": {
+      "ignore_columns": [
+        [
+          "PYEMPMAS",
+          "EMP_CODE"
+        ],
+        [
+          "PYEMPMAS",
+          "EXIT_DATE"
+        ],
+        [
+          "PYEMPMAS",
+          "JOIN_DATE"
+        ]
+      ],
+      "required_columns": [],
+      "review_note": "Reference SQL review: exclude derived/CTE output aliases and Oracle pseudo-columns; retain physical inputs."
+    },
+    "H46": {
+      "ignore_columns": [
+        [
+          "PYEMPMAS",
+          "EMP_CODE"
+        ],
+        [
+          "PYEMPMAS",
+          "EXIT_DATE"
+        ],
+        [
+          "PYEMPMAS",
+          "JOIN_DATE"
+        ]
+      ],
+      "required_columns": [],
+      "review_note": "Reference SQL review: exclude derived/CTE output aliases and Oracle pseudo-columns; retain physical inputs."
+    },
+    "H47": {
+      "ignore_columns": [
+        [
+          "PYEMPMAS",
+          "ABSENT_DAYS"
+        ],
+        [
+          "PYEMPMAS",
+          "EMP_CODE"
+        ],
+        [
+          "PYEMPMAS",
+          "EXIT_DATE"
+        ],
+        [
+          "PYEMPMAS",
+          "JOIN_DATE"
+        ]
+      ],
+      "required_columns": [],
+      "review_note": "Reference SQL review: exclude derived/CTE output aliases and Oracle pseudo-columns; retain physical inputs."
+    },
+    "H48": {
+      "ignore_columns": [
+        [
+          "PYATTSDL",
+          "ARRIVAL_DAYS"
+        ],
+        [
+          "PYATTSDL",
+          "AVG_ARRIVAL_HOUR"
+        ],
+        [
+          "PYATTSDL",
+          "EMPLOYEE_CODE"
+        ],
+        [
+          "PYATTSDL",
+          "LATE_DAYS"
+        ],
+        [
+          "PYATTSDL",
+          "LATE_HOURS"
+        ],
+        [
+          "PYATTSDL",
+          "PUNCTUALITY_PCT"
+        ],
+        [
+          "PYATTSDL",
+          "PUNCTUALITY_RANK"
+        ],
+        [
+          "PYEMPMAS",
+          "EMP_CODE"
+        ],
+        [
+          "PYEMPMAS",
+          "EXIT_DATE"
+        ],
+        [
+          "PYEMPMAS",
+          "JOIN_DATE"
+        ]
+      ],
+      "required_columns": [],
+      "review_note": "Reference SQL review: exclude derived/CTE output aliases and Oracle pseudo-columns; retain physical inputs."
+    },
+    "H49": {
+      "ignore_columns": [
+        [
+          "PYEMPMAS",
+          "EMP_CODE"
+        ],
+        [
+          "PYEMPMAS",
+          "EXIT_DATE"
+        ],
+        [
+          "PYEMPMAS",
+          "JOIN_DATE"
+        ]
+      ],
+      "required_columns": [],
+      "review_note": "Reference SQL review: exclude derived/CTE output aliases and Oracle pseudo-columns; retain physical inputs."
+    },
+    "H50": {
+      "ignore_columns": [
+        [
+          "PYEMPMAS",
+          "EMP_CODE"
+        ],
+        [
+          "PYEMPMAS",
+          "EXIT_DATE"
+        ],
+        [
+          "PYEMPMAS",
+          "JOIN_DATE"
+        ]
+      ],
+      "required_columns": [],
+      "review_note": "Reference SQL review: exclude derived/CTE output aliases and Oracle pseudo-columns; retain physical inputs."
+    },
+    "H51": {
+      "ignore_columns": [
+        [
+          "PYEMPMAS",
+          "EMP_CODE"
+        ],
+        [
+          "PYEMPMAS",
+          "EXIT_DATE"
+        ],
+        [
+          "PYEMPMAS",
+          "JOIN_DATE"
+        ],
+        [
+          "PYLEVAPR",
+          "LEAVE_DAYS"
+        ]
+      ],
+      "required_columns": [],
+      "review_note": "Reference SQL review: exclude derived/CTE output aliases and Oracle pseudo-columns; retain physical inputs."
+    },
+    "H52": {
+      "ignore_columns": [
+        [
+          "PYEMPMAS",
+          "EMP_CODE"
+        ],
+        [
+          "PYEMPMAS",
+          "EXIT_DATE"
+        ],
+        [
+          "PYEMPMAS",
+          "JOIN_DATE"
+        ],
+        [
+          "PYEMPMAS",
+          "WHICH_END"
+        ],
+        [
+          "PYLEVAPR",
+          "*"
+        ],
+        [
+          "PYLEVAPR",
+          "DAYS_ON_ROLL"
+        ]
+      ],
+      "required_columns": [],
+      "review_note": "Reference SQL review: exclude derived/CTE output aliases and Oracle pseudo-columns; retain physical inputs."
+    },
+    "H53": {
+      "ignore_columns": [
+        [
+          "PYEMPMAS",
+          "EMP_CODE"
+        ],
+        [
+          "PYEMPMAS",
+          "EXIT_DATE"
+        ],
+        [
+          "PYEMPMAS",
+          "JOIN_DATE"
+        ],
+        [
+          "PYMOVDTL",
+          "*"
+        ],
+        [
+          "PYMOVDTL",
+          "MEDICAL_LEAVE_DAYS"
+        ]
+      ],
+      "required_columns": [],
+      "review_note": "Reference SQL review: exclude derived/CTE output aliases and Oracle pseudo-columns; retain physical inputs."
+    },
+    "H54": {
+      "ignore_columns": [
+        [
+          "PYEMPMAS",
+          "EMP_CODE"
+        ],
+        [
+          "PYEMPMAS",
+          "EXIT_DATE"
+        ],
+        [
+          "PYEMPMAS",
+          "JOIN_DATE"
+        ]
+      ],
+      "required_columns": [],
+      "review_note": "Reference SQL review: exclude derived/CTE output aliases and Oracle pseudo-columns; retain physical inputs."
+    }
+  }
+}

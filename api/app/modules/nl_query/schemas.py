@@ -94,6 +94,16 @@ class IndexSchemaRequest(BaseModel):
         return _validate_schema_name(value)
 
 
+class ColumnRetrievalRequest(BaseModel):
+    """Read-only experimental retrieval; grants/tenant are server-derived."""
+    schema_name: str = Field(min_length=1, max_length=30)
+    question: str = Field(min_length=1, max_length=10000)
+    top_k: int = Field(default=20, ge=1, le=100)
+    include_details: bool = False
+    model_config = {"extra": "forbid"}
+    _schema_valid = field_validator("schema_name")(_validate_schema_name)
+
+
 class FeedbackRequest(BaseModel):
     """
     Record whether a query result was correct.
@@ -154,6 +164,7 @@ class IndexSchemaResponse(BaseModel):
     datasource_id:  str
     schema_name:    str
     indexed_tables: int
+    column_index: dict | None = None
     # US 116892 — embedding rows removed because their table is no longer
     # indexable (soft-deleted by schema-drift reconciliation, or its
     # annotations were deleted). Surfaced so a reindex that CLEANED UP is

@@ -151,48 +151,168 @@ def check_result_shape(question: str, sql: str, row_count: int) -> str:
 _CROSS_JOIN_RE = re.compile(r"\bCROSS\s+JOIN\b", re.IGNORECASE)
 
 
-def check_cartesian_join(sql: str) -> str:
+# ── Provable single-row sides (helpers for check_cartesian_join) ─────────────
+
+def _and_conjuncts(node):
+    """The predicates reachable from `node` through AND only (none under OR/NOT)."""
+    from sqlglot import exp
+    if node is None:
+        return []
+    if isinstance(node, exp.Paren):
+        return _and_conjuncts(node.this)
+    if isinstance(node, exp.And):
+        return _and_conjuncts(node.left) + _and_conjuncts(node.right)
+    return [node]
+
+
+def _aggregate_single_row(select) -> bool:
+    """A SELECT that aggregates with no GROUP BY / window / set operation."""
+    from sqlglot import exp
+    if not isinstance(select, exp.Select):
+        return False                       # a UNION etc. — not provable
+    if select.args.get("group") or select.args.get("connect"):
+        return False
+    exprs = select.expressions
+    if not exprs or any(e.find(exp.Window) for e in exprs):
+        return False                       # COUNT(*) OVER () keeps every row
+    return any(e.find(exp.AggFunc) for e in exprs)
+
+
+def _pk_fixed(table, select, join, primary_keys: dict[str, set[str]]) -> bool:
+    """Every PK column of `table` is `= literal` in the join's ON or the WHERE."""
+    from sqlglot import exp
+    pks = primary_keys.get((table.name or "").casefold())
+    if not pks:
+        return False                       # no PK metadata -> never provable
+    names = {(table.alias or table.name or "").casefold(), (table.name or "").casefold()}
+    fixed: set[str] = set()
+    predicates = _and_conjuncts(join.args.get("on")) + _and_conjuncts(
+        (select.args.get("where") or exp.Where()).this)
+    for pred in predicates:
+        if not isinstance(pred, exp.EQ):
+            continue
+        for col, other in ((pred.left, pred.right), (pred.right, pred.left)):
+            if (isinstance(col, exp.Column) and isinstance(other, exp.Literal)
+                    and (col.table or "").casefold() in names):
+                fixed.add(col.name.casefold())
+    return pks <= fixed
+
+
+def _single_row_source(source, select, join, ctes: dict, primary_keys: dict[str, set[str]]) -> bool:
+    """Whether one FROM/JOIN source is provably at most one row."""
+    from sqlglot import exp
+    if isinstance(source, exp.Subquery):
+        return _aggregate_single_row(source.this)
+    if not isinstance(source, exp.Table) or not source.name:
+        return False
+    name = source.name.casefold()
+    if not source.db and name in ctes:
+        return _aggregate_single_row(ctes[name])
+    if name == "dual" and not source.db:
+        # Bare DUAL is one row — unless its SELECT is a CONNECT BY generator.
+        return not select.args.get("connect")
+    return _pk_fixed(source, select, join, primary_keys)
+
+
+def _join_has_single_row_side(join, ctes: dict, primary_keys: dict[str, set[str]]) -> bool:
+    from sqlglot import exp
+    select = join.parent if isinstance(join.parent, exp.Select) else None
+    if select is None:
+        return False
+    if _single_row_source(join.this, select, join, ctes, primary_keys):
+        return True
+    joins = select.args.get("joins") or []
+    if joins and joins[0] is join:
+        # A cross join is symmetric: for the FIRST join, a single-row FROM
+        # source (employee fixed by key, CROSS JOIN the calendar) is the same.
+        from_ = select.args.get("from") or select.args.get("from_")
+        source = getattr(from_, "this", None)
+        if source is not None and _single_row_source(source, select, join, ctes, primary_keys):
+            return True
+    return False
+
+
+_SQLGLOT_DIALECTS = {"postgresql": "postgres", "oracle": "oracle", "mssql": "tsql", "mysql": "mysql"}
+
+
+def check_cartesian_join(
+    sql: str,
+    primary_keys: dict[str, set[str]] | None = None,
+    engine: str | None = None,
+) -> str:
     """
     Return feedback if the SQL contains a Cartesian product, else "".
 
     Uses sqlglot when it can parse (authoritative — it sees a join with no ON
     regardless of formatting) and falls back to a regex for the explicit
-    CROSS JOIN keyword when parsing fails. Parse failure must not suppress the
-    check: syntax_validator runs before this and will have caught a genuinely
-    unparseable statement, so a failure here means an exotic dialect construct,
-    not garbage.
+    CROSS JOIN keyword ONLY when parsing fails. Parse failure must not suppress
+    the check: syntax_validator runs before this and will have caught a
+    genuinely unparseable statement, so a failure here means an exotic dialect
+    construct, not garbage.
+
+    PROVABLY SINGLE-ROW SIDES ARE NOT CARTESIAN (2026-10-18). A cross join
+    against a side that returns at most one row multiplies nothing — "every day
+    of 2023 × employee 000241" is a calendar, not a fan-out. Measured: the
+    critic's deterministic check flagged exactly that shape and forced a
+    rewrite. A join with no ON/USING (or a CROSS JOIN) is now exempt only when
+    the joined side — or, for the first join of a SELECT, its FROM source — is
+    PROVABLY at most one row:
+      * a base table whose own predicates fix EVERY primary-key column by
+        equality to a literal, in that join's ON or the statement's WHERE,
+        reachable through ANDs only (an OR above them proves nothing);
+      * a derived table / CTE whose top-level SELECT computes aggregates with
+        no GROUP BY, no window function and no set operation;
+      * bare DUAL whose SELECT has no CONNECT BY (a row generator).
+    `primary_keys` ({table casefold: {pk column casefold}}) comes from the
+    column metadata the schema context renders. Without it a base table can
+    never be proven single-row, so the join stays flagged — fail safe.
     """
     if not sql or not sql.strip():
         return ""
 
-    found_cross = bool(_CROSS_JOIN_RE.search(sql))
+    found_cross = False
     found_on_less = False
+    parsed_any = False
 
     try:
         import sqlglot
         from sqlglot import exp
 
-        for stmt in sqlglot.parse(sql, error_level=None):
+        dialect = _SQLGLOT_DIALECTS.get(engine or "", None)
+        for stmt in sqlglot.parse(sql, read=dialect, error_level=None):
             if stmt is None:
                 continue
+            parsed_any = True
+            ctes = {
+                (cte.alias_or_name or "").lower(): cte.this
+                for cte in stmt.find_all(exp.CTE) if cte.alias_or_name
+            }
             for join in stmt.find_all(exp.Join):
                 kind = (join.args.get("kind") or "").upper()
                 side = (join.args.get("side") or "").upper()
-                if kind == "CROSS":
-                    found_cross = True
-                    continue
+                is_cross = kind == "CROSS"
                 # A join with neither ON nor USING is an implicit cross product.
                 # NATURAL joins carry their own condition and are exempt.
-                if not join.args.get("on") and not join.args.get("using"):
-                    if "NATURAL" not in kind and "NATURAL" not in side:
-                        found_on_less = True
+                on_less = (not is_cross and not join.args.get("on") and not join.args.get("using")
+                           and "NATURAL" not in kind and "NATURAL" not in side)
+                if not (is_cross or on_less):
+                    continue
+                if _join_has_single_row_side(join, ctes, primary_keys or {}):
+                    continue
+                found_cross = found_cross or is_cross
+                found_on_less = found_on_less or on_less
     except Exception as exc:
-        # Parsing is best-effort; the regex result above still stands. Worth
-        # a debug line (not warning — syntax_validator already ran, so this
-        # is "exotic dialect construct", not garbage, per the module's own
-        # reasoning elsewhere) so a "why didn't the AST check fire" question
-        # has a trail instead of silent, unexplained reliance on the regex.
-        logger.debug("Cartesian-join AST check failed to parse, regex result stands: %s", exc)
+        # Parsing is best-effort. Worth a debug line (not warning —
+        # syntax_validator already ran, so this is "exotic dialect construct",
+        # not garbage) so a "why didn't the AST check fire" question has a trail.
+        logger.debug("Cartesian-join AST check failed to parse, regex fallback used: %s", exc)
+        parsed_any = False
+
+    if not parsed_any:
+        # The regex is ONLY the parse-failure fallback now. It used to set
+        # found_cross BEFORE the AST loop, so an AST exemption (or a CROSS
+        # JOIN inside a string literal) could never clear it.
+        found_cross = bool(_CROSS_JOIN_RE.search(sql))
 
     if not (found_cross or found_on_less):
         return ""

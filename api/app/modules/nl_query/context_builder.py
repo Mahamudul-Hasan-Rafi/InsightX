@@ -81,9 +81,12 @@ that quotes any identifier the model still produced without quotes.
 """
 
 import asyncio
+import json
+import math
 import re
 import logging
 import uuid
+from functools import partial
 from typing import Any, Optional
 
 from langchain_core.messages import BaseMessage, HumanMessage
@@ -168,6 +171,7 @@ MAX_TABLES_IN_CONTEXT = 12
 _ANNOTATION_ROWS_SQL = """
     SELECT t.table_name,
            t.description AS table_description,
+           t.business_description, t.synonyms, t.grain, t.semantic_role, t.business_domains,
            EXISTS (
                SELECT 1 FROM column_annotations c
                 WHERE c.datasource_id = t.datasource_id
@@ -282,37 +286,46 @@ _DB_DISPLAY_NAMES: dict[str, str] = {
 _DB_SQL_NOTES_STATIC: dict[str, str] = {
     "postgresql": (
         "Use PostgreSQL syntax:\n"
-        "  - STRING COMPARISONS — wrap BOTH column and value in UPPER() for\n"
+        "  - STRING COMPARISONS — for FREE TEXT and LABELS (names, descriptions,\n"
+        "    words the user typed) wrap BOTH column and value in UPPER() for\n"
         "    case-insensitive matching.  PostgreSQL string comparisons are\n"
         "    case-sensitive by default.\n"
         "    CORRECT:   WHERE UPPER(productType) = UPPER('conventional')\n"
         "    WRONG:     WHERE productType = 'conventional'\n"
         "               ↑ only matches exact case — 'Conventional' won't match\n"
-        "    Apply this to ALL string equality/inequality checks (=, !=, <>, IN).\n"
+        "    CODES, STATUSES, FLAGS and IDENTIFIERS (any value the schema documents\n"
+        "    as a code or lists in a code domain) are compared EXACTLY, without\n"
+        "    UPPER: WHERE status_code = 'A'.\n"
         "  - Row limits: LIMIT N at end of query\n"
         "  - Current datetime: NOW() or CURRENT_TIMESTAMP\n"
         "  - String concat: col1 || col2 or CONCAT(col1, col2)"
     ),
     "mssql": (
         "Use T-SQL (SQL Server) syntax:\n"
-        "  - STRING COMPARISONS — wrap BOTH column and value in UPPER() for\n"
+        "  - STRING COMPARISONS — for FREE TEXT and LABELS (names, descriptions,\n"
+        "    words the user typed) wrap BOTH column and value in UPPER() for\n"
         "    guaranteed case-insensitive matching (default collation may vary).\n"
         "    CORRECT:   WHERE UPPER(productType) = UPPER('conventional')\n"
         "    WRONG:     WHERE productType = 'conventional'\n"
         "               ↑ may match differently depending on collation\n"
-        "    Apply this to ALL string equality/inequality checks (=, !=, <>, IN).\n"
+        "    CODES, STATUSES, FLAGS and IDENTIFIERS (any value the schema documents\n"
+        "    as a code or lists in a code domain) are compared EXACTLY, without\n"
+        "    UPPER: WHERE status_code = 'A'.\n"
         "  - Row limits: SELECT TOP N ...  (not LIMIT)\n"
         "  - Current datetime: GETDATE()  (not NOW())\n"
         "  - String concat: CONCAT(col1, col2) or col1 + col2"
     ),
     "mysql": (
         "Use MySQL syntax:\n"
-        "  - STRING COMPARISONS — wrap BOTH column and value in UPPER() for\n"
+        "  - STRING COMPARISONS — for FREE TEXT and LABELS (names, descriptions,\n"
+        "    words the user typed) wrap BOTH column and value in UPPER() for\n"
         "    guaranteed case-insensitive matching (default collation may vary).\n"
         "    CORRECT:   WHERE UPPER(productType) = UPPER('conventional')\n"
         "    WRONG:     WHERE productType = 'conventional'\n"
         "               ↑ may match differently depending on collation\n"
-        "    Apply this to ALL string equality/inequality checks (=, !=, <>, IN).\n"
+        "    CODES, STATUSES, FLAGS and IDENTIFIERS (any value the schema documents\n"
+        "    as a code or lists in a code domain) are compared EXACTLY, without\n"
+        "    UPPER: WHERE status_code = 'A'.\n"
         "  - Row limits: LIMIT N at end of query\n"
         "  - Backtick identifiers if column names conflict with MySQL keywords"
     ),
@@ -375,12 +388,27 @@ def needs_reembed(
     return False
 
 
+async def _refresh_column_index(datasource_id, schema_name, tenant_id, db, *, table_name=None, force=False):
+    """An independent savepoint keeps column failures out of table indexing."""
+    if not settings.m3_column_index_enabled:
+        return {"enabled": False}
+    from app.modules.nl_query.column_retrieval import index_columns
+    try:
+        async with db.begin_nested():
+            return await index_columns(datasource_id, schema_name, tenant_id, db,
+                                       table_name=table_name, force=force)
+    except Exception as exc:
+        logger.warning("M3 column index refresh failed: %s", type(exc).__name__)
+        return {"enabled": True, "error": type(exc).__name__}
+
+
 async def index_schema(
     datasource_id: str,
     schema_name:   str,
     tenant_id:     str,
     db:            AsyncSession,
     force:         bool = False,
+    include_columns: bool = True,
 ) -> dict:
     """
     Build pgvector embeddings for every annotated table in the schema.
@@ -429,6 +457,7 @@ async def index_schema(
         "hide_restricted": hide_restricted_columns(None),
     }
 
+    column_stats = await _refresh_column_index(datasource_id, schema_name, tenant_id, db, force=force) if include_columns else {"enabled": False}
     # ── 1. Fetch all annotated tables from table_annotations ─────────────────
     # table_annotations always has exactly one row per table — the PUT
     # annotations endpoint writes table + column annotations together, so there
@@ -554,6 +583,7 @@ async def index_schema(
             )
         return {
             "indexed_tables": 0,
+            "column_index": column_stats,
             "evicted_tables": evicted,
             "age_graph": f"skipped ({reason})",
         }
@@ -624,6 +654,7 @@ async def index_schema(
     # Kept so the heading (identity + description) can be embedded separately
     # from the document — see table_heading() and rank_fusion().
     descriptions: dict[str, str] = {}
+    identity_metadata = {r["table_name"]: dict(r) for r in tables}
 
     for tbl in tables:
         tname = tbl["table_name"]
@@ -656,11 +687,14 @@ async def index_schema(
 
     existing_docs:   dict[str, str] = {}
     existing_models: dict[str, Optional[str]] = {}
+    existing_headings = {}
+    existing_vectors = {}
     if not force:
         try:
             for r in (await db.execute(
                 text("""
-                    SELECT table_name, embedded_text, embed_model
+                    SELECT table_name, embedded_text, embed_model, heading_text,
+                           embedding::text AS document_vector, heading_embedding::text AS identity_vector
                     FROM m3_table_embeddings
                     WHERE datasource_id = :ds_id
                       AND tenant_id     = :tid
@@ -670,6 +704,8 @@ async def index_schema(
             )).mappings().all():
                 existing_docs[r["table_name"]]   = r["embedded_text"]
                 existing_models[r["table_name"]] = r["embed_model"]
+                existing_headings[r["table_name"]] = r["heading_text"]
+                existing_vectors[r["table_name"]] = (r["document_vector"], r["identity_vector"])
         except Exception as exc:
             # Fall back to re-embedding everything: correct, just slower. A
             # failure to read the CACHE must never fail the index itself.
@@ -680,15 +716,24 @@ async def index_schema(
             existing_docs   = {}
             existing_models = {}
 
+    desired_headings = {
+        name: table_heading(schema_name, name, descriptions[name],
+            identity_metadata[name] if settings.retrieval_normalized_table_identity_enabled else None)
+        for name in table_names
+    }
+    document_dirty = {name for name, doc in zip(table_names, doc_texts)
+        if force or needs_reembed(doc, existing_docs.get(name), embed_fingerprint, existing_models.get(name))
+        or not existing_vectors.get(name, (None, None))[0]}
+    identity_dirty = {name for name in table_names
+        if force or needs_reembed(desired_headings[name], existing_headings.get(name),
+                                  embed_fingerprint, existing_models.get(name))
+        or not existing_vectors.get(name, (None, None))[1]}
     pending = [
         (tname, doc)
         for tname, doc in zip(table_names, doc_texts)
         if force or needs_reembed(
-            doc,
-            existing_docs.get(tname),
-            embed_fingerprint,
-            existing_models.get(tname),
-        )
+            doc, existing_docs.get(tname), embed_fingerprint, existing_models.get(tname)
+        ) or tname in document_dirty or tname in identity_dirty
     ]
     skipped_unchanged = len(table_names) - len(pending)
 
@@ -702,13 +747,18 @@ async def index_schema(
         # The heading is embedded SEPARATELY, in the same batch call — see
         # rank_fusion(). One call, documents first then headings, so the
         # provider round trip is unchanged.
-        headings = [
-            table_heading(schema_name, tname, descriptions.get(tname, ""))
-            for tname, _ in pending
-        ]
+        headings = [desired_headings[name] for name, _ in pending]
+        jobs = [(name, "document", doc) for name, doc in pending if name in document_dirty]
+        jobs += [(name, "identity", desired_headings[name]) for name, _ in pending if name in identity_dirty]
         try:
-            both = await embedder.aembed_documents([d for _, d in pending] + headings)
-            vectors, heading_vectors = both[: len(pending)], both[len(pending):]
+            embedded = await embedder.aembed_documents([item[2] for item in jobs])
+            if len(embedded) != len(jobs) or any(len(v) != 1024 for v in embedded):
+                raise ValueError("embedding provider returned invalid dimensions/count")
+            refreshed = {(name, channel): vector for (name, channel, _), vector in zip(jobs, embedded)}
+            vectors = [refreshed.get((name, "document")) or json.loads(existing_vectors[name][0])
+                       for name, _ in pending]
+            heading_vectors = [refreshed.get((name, "identity")) or json.loads(existing_vectors[name][1])
+                               for name, _ in pending]
         except Exception as exc:
             logger.error(
                 "Batch embedding failed for schema %s/%s: %s — index aborted.",
@@ -855,7 +905,7 @@ async def index_schema(
     # that this routine is cheap enough to call routinely. Nothing that feeds
     # the graph (table_relationships) can have changed if no document changed
     # and nothing was evicted.
-    if force or pending or evicted:
+    if force or document_dirty or evicted:
         age_status = await _build_age_graph(ds_uuid, tenant_id, schema_name, db)
     else:
         age_status = "skipped (nothing changed)"
@@ -869,6 +919,7 @@ async def index_schema(
         "skipped_unchanged": skipped_unchanged,
         "evicted_tables":    evicted,
         "age_graph":         age_status,
+        "column_index":      column_stats,
     }
 
 
@@ -1016,7 +1067,7 @@ async def ensure_index_fresh(
             datasource_id, schema_name,
         )
         try:
-            result = await index_schema(datasource_id, schema_name, tenant_id, db)
+            result = await index_schema(datasource_id, schema_name, tenant_id, db, include_columns=False)
             return {**membership, "indexed": result.get("indexed_tables", 0),
                     "status": "indexed-inline"}
         except Exception as exc:
@@ -1064,13 +1115,15 @@ async def index_single_table(
         "hide_restricted": hide_restricted_columns(None),
     }
 
+    column_stats = await _refresh_column_index(datasource_id, schema_name, tenant_id, db, table_name=table_name)
+    columns_changed = bool(column_stats.get("reembedded_columns") or column_stats.get("evicted_columns"))
     # Table description
     # is_stale filter (US 116892) — see index_schema()'s equivalent comment
     # above: a soft-deleted table/column must stop appearing in the M3
     # embedding context.
     ta_result = await db.execute(
         text("""
-            SELECT description FROM table_annotations
+            SELECT description, business_description, synonyms, grain, semantic_role, business_domains FROM table_annotations
             WHERE datasource_id = :ds_id AND tenant_id = :tid
               AND schema_name = :schema AND table_name = :tname
               AND (is_stale = false OR is_stale IS NULL)
@@ -1078,8 +1131,8 @@ async def index_single_table(
         """),
         params,
     )
-    row   = ta_result.fetchone()
-    tdesc = (row[0] or "") if row else ""
+    row = ta_result.mappings().first()
+    tdesc = (row["description"] or "") if row else ""
 
     # Column annotations (ALL non-stale columns, not just annotated)
     col_result = await db.execute(
@@ -1170,10 +1223,11 @@ async def index_single_table(
                 "Failed to evict embedding for %s.%s (non-fatal): %s",
                 schema_name, table_name, exc,
             )
-        return False
+        return columns_changed
 
     doc_text  = _build_table_document(schema_name, table_name, tdesc, cols, rels)
-    head_text = table_heading(schema_name, table_name, tdesc)
+    head_text = table_heading(schema_name, table_name, tdesc,
+        dict(row) if row and settings.retrieval_normalized_table_identity_enabled else None)
 
     # M9 — factory picks the tenant's chosen embed model + base_url.
     embedder = await get_embeddings(tenant_id=tenant_id, db=db)
@@ -1191,11 +1245,25 @@ async def index_single_table(
         # ranking them last (correct — a NULL must not be scored), so such a
         # table silently competed on fewer channels than its neighbours until
         # somebody ran a full index_schema by hand.
-        both    = await embedder.aembed_documents([doc_text, head_text])
-        vec_str = "[" + ",".join(str(v) for v in both[0]) + "]"
-        hvec_str = "[" + ",".join(str(v) for v in both[1]) + "]"
-        # Recorded so needs_reembed() can see a model change — see migration 027.
         embed_fingerprint = await get_embed_fingerprint(tenant_id=tenant_id, db=db)
+        stored = (await db.execute(text("""
+            SELECT embedded_text, heading_text, embed_model,
+                   embedding::text AS document_vector, heading_embedding::text AS identity_vector
+            FROM m3_table_embeddings WHERE datasource_id=:ds_id AND tenant_id=:tid
+                AND schema_name=:schema AND table_name=:tname
+        """), params)).mappings().first()
+        doc_dirty = not stored or not stored["document_vector"] or needs_reembed(
+            doc_text, stored["embedded_text"], embed_fingerprint, stored["embed_model"])
+        head_dirty = not stored or not stored["identity_vector"] or needs_reembed(
+            head_text, stored["heading_text"], embed_fingerprint, stored["embed_model"])
+        if not doc_dirty and not head_dirty:
+            return True
+        texts = ([doc_text] if doc_dirty else []) + ([head_text] if head_dirty else [])
+        both = await embedder.aembed_documents(texts)
+        if len(both) != len(texts) or any(len(v) != 1024 for v in both):
+            raise ValueError("embedding provider returned invalid dimensions/count")
+        vec_str = json.dumps(both[0]) if doc_dirty else stored["document_vector"]
+        hvec_str = json.dumps(both[-1]) if head_dirty else stored["identity_vector"]
     except Exception as exc:
         logger.warning("Embedding failed for %s.%s: %s", schema_name, table_name, exc)
         return False
@@ -1268,7 +1336,8 @@ def strip_runtime_instructions(text_: str) -> str:
     return _RUNTIME_INSTRUCTION_RE.sub("", text_ or "").strip()
 
 
-def table_heading(schema_name: str, table_name: str, table_desc: str) -> str:
+def table_heading(schema_name: str, table_name: str, table_desc: str,
+                  metadata: Optional[dict] = None) -> str:
     """
     The "what is this table" slice — identity plus description, nothing else.
 
@@ -1277,6 +1346,24 @@ def table_heading(schema_name: str, table_name: str, table_desc: str) -> str:
     master" ranked PYEMPMAS 24th of 29 on the full document and 1st on this.
     """
     lines = [f"TABLE: {table_name}", f"SCHEMA: {schema_name}"]
+    # Legacy calls remain byte-identical. Normalized cards contain identity
+    # fields only; extended prose/quality/join metadata never enters here.
+    if metadata and any((metadata.get(k) or "").strip() if isinstance(metadata.get(k), str) else metadata.get(k) for k in (
+        "business_description", "synonyms", "grain", "semantic_role", "business_domains"
+    )):
+        desc = (metadata.get("business_description") or "").strip() or table_desc
+        if desc:
+            lines.append(f"BUSINESS DESCRIPTION: {strip_runtime_instructions(desc)}")
+        for key, title in (("synonyms", "SYNONYMS"), ("grain", "GRAIN"),
+                           ("semantic_role", "ROLE"), ("business_domains", "DOMAINS")):
+            value = metadata.get(key)
+            if isinstance(value, list):
+                value = "\n".join(sorted({x.strip() for x in value if x.strip()}, key=lambda x: (x.casefold(), x)))
+            elif isinstance(value, str):
+                value = strip_runtime_instructions(value)
+            if value:
+                lines.append(f"{title}: {value}")
+        return "\n".join(lines)
     if table_desc:
         lines.append(f"DESCRIPTION: {strip_runtime_instructions(table_desc)}")
     return "\n".join(lines)
@@ -1523,9 +1610,24 @@ async def select_relevant_tables(
     db:             AsyncSession,
     top_k:          int = MAX_TABLES_IN_CONTEXT,
     allowed_tables: set[str] | None = None,
-) -> list[str]:
+    diagnostics: list[dict] | None = None,
+    *,
+    q_vec_str: str | None = None,
+    q_embed_model: str | None = None,
+    channel_depth: int | None = None,
+    suppress_query_telemetry: bool = False,
+    channel_diagnostics: dict | None = None,
+) -> tuple[list[str], Optional[str]]:
     """
-    Return top_k table names most semantically relevant to the question.
+    Return (top_k table names most semantically relevant to the question,
+    the question's embedding vector as a pgvector literal string).
+
+    The vector is returned — not just the table list — so a caller that ALSO
+    needs to search a second pgvector-indexed table for the same question
+    (B1 code-domain grounding, in table_selector_node) can reuse it instead
+    of calling the embedder a second time. It is None on either fallback path
+    below (no embeddings indexed yet, or the embed call itself failed) —
+    callers must treat that as "skip the second search", not an error.
 
     allowed_tables: from guards.get_allowed_tables(current_user) — table:{name}:read
     client roles. None means unrestricted. Filtering happens IN the SQL so
@@ -1533,6 +1635,20 @@ async def select_relevant_tables(
     see table_selector_node (the live-pipeline twin of this function) for
     the same pattern with more detail.
     """
+    # New hierarchical callers can reuse one query embedding across table,
+    # column, code-domain and retry retrieval. Legacy callers deliberately keep
+    # the previous depths and fallback behavior while the experiment is off.
+    explicit_options = any(v is not None for v in (q_vec_str, q_embed_model, channel_depth))
+    if channel_depth is not None and not 1 <= channel_depth <= 100:
+        raise ValueError("channel_depth must be between 1 and 100")
+    query_model: str | None = None
+    degraded: list[str] = []
+    # This additive hook also records failures when no candidate row exists.
+    # Per-table traces alone cannot distinguish an empty lexical match from an
+    # unavailable index/channel. The existing return tuple stays unchanged.
+    if channel_diagnostics is not None:
+        channel_diagnostics.clear()
+        channel_diagnostics.update(index_available=None, channels={}, degraded=degraded)
     ds_uuid = uuid.UUID(datasource_id)
 
     count_result = await db.execute(
@@ -1543,6 +1659,8 @@ async def select_relevant_tables(
         {"ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name},
     )
     emb_count = count_result.scalar() or 0
+    if channel_diagnostics is not None:
+        channel_diagnostics["index_available"] = bool(emb_count)
 
     if emb_count == 0:
         logger.info("No embeddings for %s/%s — using all annotated tables.", datasource_id, schema_name)
@@ -1556,28 +1674,80 @@ async def select_relevant_tables(
                 WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
             ) t
         """
+        if explicit_options:
+            query = """
+                SELECT DISTINCT table_name FROM (
+                    SELECT table_name FROM table_annotations
+                    WHERE datasource_id=:ds_id AND tenant_id=:tid AND schema_name=:schema
+                      AND NOT coalesce(is_stale,false)
+                    UNION
+                    SELECT c.table_name FROM column_annotations c
+                    WHERE c.datasource_id=:ds_id AND c.tenant_id=:tid AND c.schema_name=:schema
+                      AND NOT coalesce(c.is_stale,false)
+                      AND NOT EXISTS (SELECT 1 FROM table_annotations a
+                        WHERE a.datasource_id=c.datasource_id AND a.tenant_id=c.tenant_id
+                          AND a.schema_name=c.schema_name AND a.table_name=c.table_name AND a.is_stale)
+                ) t
+            """
         if allowed_tables is not None:
             query += " WHERE table_name = ANY(:allowed)"
             params["allowed"] = list(allowed_tables)
         query += " ORDER BY table_name LIMIT :k"
         result = await db.execute(text(query), params)
-        return [row[0] for row in result.all()]
+        if channel_diagnostics is not None:
+            channel_diagnostics["fallback"] = "unindexed_metadata"
+        return [row[0] for row in result.all()], None
 
     try:
-        # M9 — factory picks the tenant's chosen embed model + base_url.
-        embedder  = await get_embeddings(tenant_id=tenant_id, db=db)
-        q_vector  = await embedder.aembed_query(question)
-        q_vec_str = "[" + ",".join(str(v) for v in q_vector) + "]"
+        if explicit_options:
+            from app.modules.nl_query.retrieval_errors import metadata_savepoint
+            async with metadata_savepoint(db):
+                query_model = await get_embed_fingerprint(tenant_id=tenant_id, db=db)
+            if q_vec_str is not None:
+                if q_embed_model != query_model:
+                    raise ValueError("reused query embedding has different model provenance")
+                vector = json.loads(q_vec_str)
+                if not isinstance(vector, list) or len(vector) != 1024 or any(
+                    isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+                    for v in vector
+                ):
+                    raise ValueError("reused query embedding must contain 1024 finite numbers")
+        if q_vec_str is None:
+            # M9 — factory picks the tenant's chosen embed model + base_url.
+            if explicit_options:
+                async with metadata_savepoint(db):
+                    embedder = await get_embeddings(tenant_id=tenant_id, db=db)
+            else:
+                embedder = await get_embeddings(tenant_id=tenant_id, db=db)
+            q_vector  = await embedder.aembed_query(question)
+            if explicit_options and (len(q_vector) != 1024 or any(
+                isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+                for v in q_vector
+            )):
+                raise ValueError("query embedding must contain 1024 finite numbers")
+            q_vec_str = "[" + ",".join(str(v) for v in q_vector) + "]"
     except Exception as e:
-        logger.warning("Question embedding failed (%s) — alphabetical fallback.", e)
-        params = {"ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name, "k": top_k}
-        query = "SELECT table_name FROM m3_table_embeddings WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema"
-        if allowed_tables is not None:
-            query += " AND table_name = ANY(:allowed)"
-            params["allowed"] = list(allowed_tables)
-        query += " ORDER BY table_name LIMIT :k"
-        result = await db.execute(text(query), params)
-        return [row[0] for row in result.all()]
+        if explicit_options:
+            from app.modules.nl_query.retrieval_errors import RetrievalIndexUnavailable
+            if isinstance(e, RetrievalIndexUnavailable):
+                raise
+        if explicit_options:
+            degraded.append("dense_unavailable:" + type(e).__name__)
+            q_vec_str = None
+            logger.warning("Question embedding unavailable (%s) — lexical retrieval remains active.", type(e).__name__)
+        else:
+            logger.warning("Question embedding failed (%s) — alphabetical fallback.", e)
+            params = {"ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name, "k": top_k}
+            query = "SELECT table_name FROM m3_table_embeddings WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema"
+            if allowed_tables is not None:
+                query += " AND table_name = ANY(:allowed)"
+                params["allowed"] = list(allowed_tables)
+            query += " ORDER BY table_name LIMIT :k"
+            result = await db.execute(text(query), params)
+            if channel_diagnostics is not None:
+                channel_diagnostics["fallback"] = "embedding_failure"
+                degraded.append("dense_unavailable:" + type(e).__name__)
+            return [row[0] for row in result.all()], None
 
     # ── Three channels, fused ────────────────────────────────────────────────
     # Each answers a different question about the same table, and none is right
@@ -1585,10 +1755,31 @@ async def select_relevant_tables(
     scope = " AND table_name = ANY(:allowed)" if allowed_tables is not None else ""
     shared: dict[str, Any] = {
         "q_vec": q_vec_str, "ds_id": str(ds_uuid), "tid": tenant_id,
-        "schema": schema_name, "k": _CHANNEL_DEPTH,
+        "schema": schema_name, "k": channel_depth or _CHANNEL_DEPTH,
     }
     if allowed_tables is not None:
         shared["allowed"] = list(allowed_tables)
+    # Provenance is checked before dense candidate ranking, never after LIMIT.
+    dense_scope = " AND embed_model = :query_model" if explicit_options else ""
+    if explicit_options:
+        shared["query_model"] = query_model
+        scope += """
+          AND NOT EXISTS (SELECT 1 FROM table_annotations t
+              WHERE t.datasource_id=m3_table_embeddings.datasource_id
+                AND t.tenant_id=m3_table_embeddings.tenant_id
+                AND t.schema_name=m3_table_embeddings.schema_name
+                AND t.table_name=m3_table_embeddings.table_name AND coalesce(t.is_stale,false))
+          AND (EXISTS (SELECT 1 FROM table_annotations t
+              WHERE t.datasource_id=m3_table_embeddings.datasource_id
+                AND t.tenant_id=m3_table_embeddings.tenant_id
+                AND t.schema_name=m3_table_embeddings.schema_name
+                AND t.table_name=m3_table_embeddings.table_name AND NOT coalesce(t.is_stale,false))
+            OR EXISTS (SELECT 1 FROM column_annotations c
+              WHERE c.datasource_id=m3_table_embeddings.datasource_id
+                AND c.tenant_id=m3_table_embeddings.tenant_id
+                AND c.schema_name=m3_table_embeddings.schema_name
+                AND c.table_name=m3_table_embeddings.table_name AND NOT coalesce(c.is_stale,false)))
+        """
 
     async def _channel(name: str, sql: str, extra: Optional[dict] = None) -> list[str]:
         """
@@ -1598,34 +1789,45 @@ async def select_relevant_tables(
         user an answer.
         """
         try:
-            rows = (await db.execute(text(sql), {**shared, **(extra or {})})).mappings().all()
+            if explicit_options:
+                # A channel failure must not poison the session for the
+                # remaining lexical/exact/graph channels.
+                async with db.begin_nested():
+                    rows = (await db.execute(text(sql), {**shared, **(extra or {})})).mappings().all()
+            else:
+                rows = (await db.execute(text(sql), {**shared, **(extra or {})})).mappings().all()
+            if channel_diagnostics is not None:
+                channel_diagnostics["channels"][name] = {"status": "ok", "count": len(rows)}
             return [r["table_name"] for r in rows]
         except Exception as exc:
             logger.warning("Retrieval channel %s unavailable (%s).", name, type(exc).__name__)
+            degraded.append(name + "_unavailable:" + type(exc).__name__)
+            if channel_diagnostics is not None:
+                channel_diagnostics["channels"][name] = {"status": "unavailable", "error": type(exc).__name__}
             return []
 
     document = await _channel("document", f"""
         SELECT table_name
         FROM m3_table_embeddings
-        WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema{scope}
+        WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema{scope}{dense_scope}
         ORDER BY embedding <=> CAST(:q_vec AS vector)
         LIMIT :k
-    """)
+    """) if q_vec_str is not None else []
 
     heading: list[str] = []
     lexical: list[str] = []
-    if settings.retrieval_hybrid_enabled:
+    if settings.retrieval_hybrid_enabled or (explicit_options and q_vec_str is None):
         # A NULL heading_embedding means the row predates migration 026; those
         # are excluded rather than sorted to one end, where they would pollute
         # the ranking with rows that never competed.
         heading = await _channel("heading", f"""
             SELECT table_name
             FROM m3_table_embeddings
-            WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema{scope}
+            WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema{scope}{dense_scope}
               AND heading_embedding IS NOT NULL
             ORDER BY heading_embedding <=> CAST(:q_vec AS vector)
             LIMIT :k
-        """)
+        """) if q_vec_str is not None else []
         # THE QUESTION'S TERMS ARE OR-ED, NOT AND-ED, AND THAT IS THE CHANNEL.
         #
         # The AND form (plainto_tsquery, still used when the flag is off)
@@ -1666,18 +1868,30 @@ async def select_relevant_tables(
                 {lex_query}
             ) DESC
             LIMIT :lex_k
-        """, {"q_text": question, "lex_k": _LEXICAL_DEPTH})
+        """, {"q_text": question, "lex_k": channel_depth or _LEXICAL_DEPTH})
 
     selected = rank_fusion(
         {"document": document, "heading": heading, "lexical": lexical}, top_k=top_k,
     )
+    if diagnostics is not None:
+        diagnostics.clear()
+        all_fused = rank_fusion({"document":document,"heading":heading,"lexical":lexical},
+                                top_k=len(set(document + heading + lexical)))
+        ranks = [{name:i for i,name in enumerate(channel,1)} for channel in (document,heading,lexical,all_fused)]
+        for name in dict.fromkeys(document + heading + lexical):
+            diagnostics.append({"table":name, "dense_rank":None,
+                "document_dense_rank":ranks[0].get(name), "identity_dense_rank":ranks[1].get(name),
+                "lexical_rank":ranks[2].get(name), "fused_rank":ranks[3].get(name),
+                "final_rank":None, "included":False, "reason":"hybrid_candidate",
+                **({"query_embed_model":query_model, "degraded":list(degraded)} if explicit_options else {})})
     logger.info(
         "Table selection: %d tables via fusion (document=%d, heading=%d, lexical=%d) "
-        "for: %.80s", len(selected), len(document), len(heading), len(lexical), question,
+        "for: %.80s", len(selected), len(document), len(heading), len(lexical),
+        "supplemental representation" if suppress_query_telemetry else question,
     )
     # Fusion can only be empty if every channel was, in which case the dense
     # list is empty too — the `or` is belt and braces, not a real path.
-    return selected or document[:top_k]
+    return selected or document[:top_k], q_vec_str
 
 
 async def get_known_columns(
@@ -1688,6 +1902,8 @@ async def get_known_columns(
     db:            AsyncSession,
     clearance:     Optional[Clearance] = None,
     question:      Optional[str] = None,
+    *,
+    context_mode: str | None = None,
 ) -> dict[str, set[str]]:
     """
     Returns {table_name: {column_name, ...}} for exactly the columns that get
@@ -1706,9 +1922,18 @@ async def get_known_columns(
     """
     if not table_names:
         return {}
+    mode = _schema_context_mode(context_mode)
+    current_scope = "" if mode == "legacy" else """
+              AND NOT coalesce(is_stale, false)
+              AND NOT EXISTS (SELECT 1 FROM table_annotations t
+                  WHERE t.datasource_id=column_annotations.datasource_id
+                    AND t.tenant_id=column_annotations.tenant_id
+                    AND t.schema_name=column_annotations.schema_name
+                    AND t.table_name=column_annotations.table_name AND coalesce(t.is_stale,false))
+    """
     ds_uuid = uuid.UUID(datasource_id)
     result = await db.execute(
-        text("""
+        text(f"""
             SELECT table_name, column_name
             FROM column_annotations
             WHERE datasource_id = :ds_id AND tenant_id = :tid
@@ -1735,6 +1960,7 @@ async def get_known_columns(
               -- Binary columns: hidden from the DDL, so hidden here too (see
               -- BINARY_COLUMN_TYPE_PATTERN). Same matched-pair rule.
               AND NOT (lower(coalesce(data_type, '')) ~ :binary_type_re)
+              {current_scope}
         """),
         {
             "ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name,
@@ -1757,7 +1983,7 @@ async def get_known_columns(
         datasource_id=datasource_id, schema_name=schema_name,
         tenant_id=tenant_id, table_names=table_names,
         question=question, db=db,
-    )
+    ) if mode == "legacy" else None
     if keep is not None:
         known = {
             t: {c for c in cs if c.upper() in keep.get(t.upper(), set())}
@@ -1856,6 +2082,216 @@ def _compact_annotation(text_: str) -> str:
     return window.rstrip() + "..."
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# ORBHRM accuracy plan — pure helpers for Phases B1/B2 (grounding blocks),
+# C1 (data-quality warnings) and C2 (join rules). Unit-tested directly.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Rendering of each data_quality_flag (vocabulary: app/db/models/annotation.py
+# DATA_QUALITY_FLAGS). Phrased as an instruction, not a fact, because the
+# model's reaction is what matters: do not report these values as real.
+_DQ_LABELS: dict[str, str] = {
+    "masked_constant": "⚠ MASKED — values are a constant placeholder, NOT real data; do not report or aggregate as fact",
+    "stale":           "⚠ STALE — this data stopped being maintained",
+    "deprecated":      "⚠ DEPRECATED — superseded; prefer the replacement",
+}
+
+
+def data_quality_warning(flag: Optional[str], note: Optional[str]) -> str:
+    """
+    Inline DDL warning for a flagged table/column, or "" when unflagged. An
+    unknown flag value still yields a generic warning rather than silently
+    rendering nothing — the DB CHECK constraint makes that unreachable, but a
+    guard rail should not depend on it.
+    """
+    if not flag:
+        return ""
+    label = _DQ_LABELS.get(flag, f"⚠ DATA QUALITY ({flag})")
+    note = (note or "").strip()
+    return f"{label}: {note}" if note else label
+
+
+def append_grounding_blocks(schema_context: str, code_domain_context: str, resolved_terms_context: str) -> str:
+    """
+    Append the value-grounding blocks after the DDL. Returns `schema_context`
+    UNCHANGED (same object, no added whitespace) when both blocks are empty —
+    that identity is what keeps every non-grounded prompt byte-identical.
+    """
+    blocks = [b.strip("\n") for b in (code_domain_context, resolved_terms_context) if b and b.strip()]
+    if not blocks:
+        return schema_context
+    return schema_context.rstrip("\n") + "\n\n" + "\n\n".join(blocks) + "\n"
+
+
+def attach_join_rules(edges: list[dict], relationships: list[dict]) -> list[dict]:
+    """
+    Phase C2 — copy each relationship's `join_condition` onto the matching
+    edge, which build_sql_prompt renders in place of the naive
+    column-equality line.
+
+    Matching uses the same direction-agnostic (table, column) identity as
+    dedup_edges, case-insensitively, because edges have been canonicalised to
+    the DDL's casing while relationship rows carry whatever casing
+    table_relationships stores. Edges with no condition are returned
+    unchanged, so a datasource without any gets exactly the edges it got
+    before.
+
+    Overlaps in effect with the AGE-edge overlay inside _get_join_paths
+    (which already backfills join_condition from `fallback_edges` onto AGE
+    edges missing one, reading the same column) — this function additionally
+    covers flat-sourced edges and re-asserts the authoritative value from
+    `relationships` unconditionally, which is a no-op whenever the two
+    sources already agree. Kept as the single call both AGE- and
+    flat-sourced edges pass through, rather than two separate code paths that
+    could silently drift.
+    """
+    def _key(e: dict) -> tuple:
+        a = ((e.get("from_table") or "").upper(), (e.get("from_column") or "").upper())
+        b = ((e.get("to_table") or "").upper(), (e.get("to_column") or "").upper())
+        return tuple(sorted([a, b]))
+
+    rules = {
+        _key(r): r["join_condition"].strip()
+        for r in relationships
+        if (r.get("join_condition") or "").strip()
+    }
+    if not rules:
+        return edges
+    out: list[dict] = []
+    for edge in edges:
+        rule = rules.get(_key(edge))
+        out.append({**edge, "join_condition": rule} if rule else edge)
+    return out
+
+
+def render_join_rule_lines(from_table: str, to_table: str, rule: str) -> list[str]:
+    """Indented prompt lines for one join rule (multi-line rules keep their shape)."""
+    lines = [f"    -- JOIN RULE {from_table} <-> {to_table} (use exactly; do not simplify to a plain column equality):"]
+    lines.extend(f"    {ln.rstrip()}" for ln in rule.strip().splitlines() if ln.strip())
+    return lines
+
+
+def _schema_context_mode(context_mode: str | None) -> str:
+    """Resolve one request's experiment override without mutating global flags."""
+    # Orchestration owns the immutable flag snapshot for this request. Reading
+    # a runtime flag here would let evaluation overrides drift between table
+    # selection, generation and validation. Unmodified callers stay legacy.
+    mode = context_mode or "legacy"
+    if mode not in {"legacy", "selective", "full"}:
+        raise ValueError("context_mode must be legacy, selective or full")
+    return mode
+
+
+def _column_detail_targets(
+    evidence: dict | list | None,
+    columns: dict[str, list[dict]],
+    join_paths: list[dict],
+    lookup_sources: list[dict],
+) -> set[tuple[str, str]]:
+    """Bound semantic detail while retaining every visible column's existence.
+
+    Global hits contribute their top 20 and each table its strongest three.
+    Structural metadata is additive: keys, temporal fields, trusted join
+    endpoints and explicitly declared lookup/display columns always receive
+    detail regardless of a question's similarity scores.
+    """
+    visible = {(t.upper(), str(c["column_name"]).upper()): c
+               for t, rows in columns.items() for c in rows}
+    by_id = {str(c[k]): pair for pair, c in visible.items()
+             for k in ("id", "retrieval_id") if c.get(k) is not None}
+    targets: set[tuple[str, str]] = set()
+
+    def pair_for(hit: Any) -> tuple[str, str] | None:
+        if isinstance(hit, str):
+            if hit in by_id:
+                return by_id[hit]
+            parts = hit.replace('"', "").split(".")
+            return tuple(p.upper() for p in parts[-2:]) if len(parts) >= 2 else None
+        if not isinstance(hit, dict):
+            return None
+        table, column = hit.get("table_name") or hit.get("table"), hit.get("column_name") or hit.get("column")
+        if table and column:
+            return str(table).upper(), str(column).upper()
+        for key in ("column_annotation_id", "column_id", "id", "qualified_name"):
+            if hit.get(key) is not None:
+                pair = pair_for(str(hit[key]))
+                if pair:
+                    return pair
+        return None
+
+    if isinstance(evidence, list):
+        hits, support = evidence, {}
+    elif isinstance(evidence, dict):
+        hits = next((evidence.get(k) for k in ("columns", "global_hits", "hits", "matched_columns")
+                     if isinstance(evidence.get(k), list)), [])
+        support = next((evidence.get(k) for k in ("table_columns", "table_support", "supported_columns")
+                        if isinstance(evidence.get(k), dict)), {})
+    else:
+        hits, support = [], {}
+    hits = sorted(enumerate(hits), key=lambda item: (
+        item[1].get("fused_rank", item[0] + 1) or item[0] + 1 if isinstance(item[1], dict) else item[0] + 1,
+        item[0],
+    ))
+    per_table: dict[str, int] = {}
+    for index, (_, hit) in enumerate(hits):
+        pair = pair_for(hit)
+        if pair not in visible:
+            continue
+        count = per_table.get(pair[0], 0)
+        if index < 20 or count < 3:
+            targets.add(pair)
+        per_table[pair[0]] = count + 1
+    for table, supported in support.items():
+        if not isinstance(supported, list):
+            continue
+        for hit in supported[:3]:
+            if isinstance(hit, str) and "." not in hit and hit not in by_id:
+                hit = {"table_name": table, "column_name": hit}
+            pair = pair_for(hit)
+            if pair in visible:
+                targets.add(pair)
+    for pair, col in visible.items():
+        dtype = str(col.get("data_type") or "")
+        if col.get("is_primary_key") or col.get("is_foreign_key") or col.get("temporal_role") or (
+            str(col.get("semantic_role") or "").casefold() in {"date", "timestamp"}
+        ) or re.match(
+            r"(?i)^\s*(?:date|timestamp|datetime|smalldatetime)\b", dtype
+        ):
+            targets.add(pair)
+    for edge in join_paths:
+        for end in ("from", "to"):
+            pair = str(edge.get(end + "_table") or "").upper(), str(edge.get(end + "_column") or "").upper()
+            if pair in visible:
+                targets.add(pair)
+    for source in lookup_sources:
+        for key in ("discriminator_column", "code_column", "label_column", "filter_column"):
+            pair = str(source.get("table_name") or "").upper(), str(source.get(key) or "").upper()
+            if pair in visible:
+                targets.add(pair)
+    return targets
+
+
+def _deep_column_annotation(col: dict, *, full: bool) -> str:
+    """Render curated semantics without inventing facts or truncating warnings."""
+    compact = lambda value: " ".join(str(value).split()) if value is not None else ""
+    legacy = compact(col.get("annotation"))
+    description = compact(col.get("business_description")) or (legacy if full else _compact_annotation(legacy))
+    bits = [description] if description else []
+    synonyms = sorted({compact(s) for s in col.get("synonyms") or [] if compact(s)},
+                      key=lambda s: (s.casefold(), s))
+    if synonyms:
+        bits.append("Synonyms: " + ", ".join(synonyms))
+    for field, label in (("semantic_role", "Role"), ("unit", "Unit"), ("temporal_role", "Temporal role")):
+        if compact(col.get(field)):
+            bits.append(label + ": " + compact(col[field]))
+    if col.get("value_semantics"):
+        bits.append("Value semantics: " + json.dumps(col["value_semantics"], ensure_ascii=False, sort_keys=True))
+    extended = compact(col.get("extended_annotation")) or legacy
+    if extended and extended != description:
+        bits.append("Extended: " + extended)
+    return " | ".join(bits)
+
+
 async def build_schema_context(
     datasource_id: str,
     schema_name:   str,
@@ -1865,6 +2301,11 @@ async def build_schema_context(
     engine:        str = "postgresql",   # NEW — controls Oracle identifier quoting
     clearance:     Optional[Clearance] = None,
     question:      Optional[str] = None,
+    *,
+    column_evidence: dict | list | None = None,
+    trusted_join_paths: list[dict] | None = None,
+    context_mode: str | None = None,
+    diagnostics: dict | None = None,
 ) -> tuple[str, list[dict]]:
     """
     Build the schema context string passed to the LLM.
@@ -1888,6 +2329,11 @@ async def build_schema_context(
     """
     ds_uuid    = uuid.UUID(datasource_id)
     is_oracle  = (engine == "oracle")
+    mode = _schema_context_mode(context_mode)
+    hierarchical = mode != "legacy"
+    table_metadata: dict[str, dict] = {}
+    table_fields = ", business_description, synonyms, grain, semantic_role, business_domains, extended_annotation" if hierarchical else ""
+    current_tables = " AND NOT coalesce(is_stale,false)" if hierarchical else ""
 
     # Convenience: quote an identifier when targeting Oracle.
     def q(name: str) -> str:
@@ -1895,25 +2341,46 @@ async def build_schema_context(
 
     # Fetch table descriptions.
     ta_result = await db.execute(
-        text("""
-            SELECT table_name, description
+        text(f"""
+            SELECT table_name, description, data_quality_flag, coverage_note{table_fields}
             FROM table_annotations
             WHERE datasource_id = :ds_id AND tenant_id = :tid
               AND schema_name = :schema AND table_name = ANY(:tables)
+              {current_tables}
             ORDER BY table_name
         """),
         {"ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name, "tables": table_names},
     )
-    table_descs = {r["table_name"]: r["description"] for r in ta_result.mappings().all()}
+    table_descs: dict[str, Optional[str]] = {}
+    # Phase C1 — table-level data-quality warnings (stale / deprecated tables).
+    table_dq: dict[str, str] = {}
+    for r in ta_result.mappings().all():
+        table_descs[r["table_name"]] = r["description"]
+        if hierarchical:
+            table_metadata[r["table_name"]] = dict(r)
+        warning = data_quality_warning(r["data_quality_flag"], r["coverage_note"])
+        if warning:
+            table_dq[r["table_name"]] = warning
 
     # Fetch column annotations.
+    # Only identity/structure and safety annotations are fetched for all
+    # columns. Rich normalized metadata is fetched below for permitted targets.
+    column_fields = ", c.id, c.temporal_role, c.semantic_role, e.id AS retrieval_id" if hierarchical else ""
+    identity_join = """LEFT JOIN m3_column_embeddings e ON e.column_annotation_id=c.id
+            AND e.datasource_id=c.datasource_id AND e.tenant_id=c.tenant_id AND e.schema_name=c.schema_name""" if hierarchical else ""
+    current_columns = """AND NOT coalesce(c.is_stale,false)
+              AND NOT EXISTS (SELECT 1 FROM table_annotations t
+                  WHERE t.datasource_id=c.datasource_id AND t.tenant_id=c.tenant_id
+                    AND t.schema_name=c.schema_name AND t.table_name=c.table_name AND coalesce(t.is_stale,false))""" if hierarchical else ""
     ca_result = await db.execute(
-        text("""
-            SELECT table_name, column_name, annotation,
-                   data_type, is_nullable, is_primary_key, is_foreign_key
-            FROM column_annotations
-            WHERE datasource_id = :ds_id AND tenant_id = :tid
-              AND schema_name = :schema AND table_name = ANY(:tables)
+        text(f"""
+            SELECT c.table_name, c.column_name, c.annotation,
+                   c.data_type, c.is_nullable, c.is_primary_key, c.is_foreign_key,
+                   c.data_quality_flag, c.coverage_note{column_fields}
+            FROM column_annotations c
+            {identity_join}
+            WHERE c.datasource_id = :ds_id AND c.tenant_id = :tid
+              AND c.schema_name = :schema AND c.table_name = ANY(:tables)
               -- Governance: restricted columns are omitted from the DDL, so
               -- the model is never told they exist. This is the live-path
               -- twin of the index-time filter above — both are needed,
@@ -1923,12 +2390,13 @@ async def build_schema_context(
               -- PER-REQUEST clearance, unlike the two index queries: this
               -- output goes to one caller, so a cleared one may see it.
               -- get_known_columns must be called with the same clearance.
-              AND (NOT :hide_restricted OR sensitivity_tag IS DISTINCT FROM 'restricted')
+              AND (NOT :hide_restricted OR c.sensitivity_tag IS DISTINCT FROM 'restricted')
               -- Photos / documents / files are never offered to the model —
               -- see BINARY_COLUMN_TYPE_PATTERN. get_known_columns filters the
               -- same way.
-              AND NOT (lower(coalesce(data_type, '')) ~ :binary_type_re)
-            ORDER BY table_name, column_name
+              AND NOT (lower(coalesce(c.data_type, '')) ~ :binary_type_re)
+              {current_columns}
+            ORDER BY c.table_name, c.column_name
         """),
         {
             "ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name,
@@ -1948,7 +2416,7 @@ async def build_schema_context(
         datasource_id=datasource_id, schema_name=schema_name,
         tenant_id=tenant_id, table_names=table_names,
         question=question, db=db,
-    )
+    ) if mode == "legacy" else None
     if keep is not None:
         col_annots = {
             t: [c for c in cs if str(c.get("column_name", "")).upper()
@@ -1988,8 +2456,80 @@ async def build_schema_context(
 
     # Discover join paths.
     join_paths: list[dict] = []
-    if len(table_names) > 1:
-        join_paths = await _get_join_paths(table_names, str(ds_uuid), all_relationships)
+    if hierarchical or trusted_join_paths is not None:
+        # Upstream graph paths are evidence, never authority. Recheck current
+        # relational provenance, column governance and transformed predicates
+        # against exactly the tables that receive DDL in this prompt.
+        from app.modules.nl_query.trusted_graph import load_trusted_relationships, relationship_key
+        authoritative = await load_trusted_relationships(
+            datasource_id, schema_name, tenant_id, db,
+            allowed_tables=set(table_names), clearance=clearance,
+        )
+        by_key = {relationship_key(edge): edge for edge in authoritative}
+        visible_pairs = {(t.casefold(), str(c["column_name"]).casefold())
+                         for t, cols in col_annots.items() for c in cols}
+        canon = {t.casefold(): t for t in table_names}
+        source_edges = (trusted_join_paths + authoritative) if trusted_join_paths is not None else authoritative
+        for edge in source_edges:
+            trusted = by_key.get(relationship_key(edge))
+            if trusted is None or any(
+                (trusted[end + "_table"].casefold(), trusted[end + "_column"].casefold()) not in visible_pairs
+                for end in ("from", "to")
+            ):
+                continue
+            join_paths.append({**edge, **trusted,
+                "from_table":canon[trusted["from_table"].casefold()],
+                "to_table":canon[trusted["to_table"].casefold()],
+                "source":edge.get("source", "table_relationships")})
+        # Include current direct joins in addition to supplied bridge paths.
+        # They are required for the same completeness as the legacy AGE union.
+        join_paths = dedup_edges(join_paths)
+    elif len(table_names) > 1:
+        join_paths = await _get_join_paths(
+            table_names, str(ds_uuid), all_relationships,
+            tenant_id=tenant_id, schema_name=schema_name,
+        )
+
+    lookup_sources: list[dict] = []
+    detail_targets: set[tuple[str, str]] = set()
+    if hierarchical:
+        lookup_sources = [dict(r) for r in (await db.execute(text("""
+            SELECT table_name,discriminator_column,code_column,label_column,filter_column
+            FROM m3_code_lookup_sources
+            WHERE datasource_id=:ds_id AND tenant_id=:tid AND schema_name=:schema
+              AND table_name=ANY(:tables)
+            ORDER BY table_name,discriminator_column
+        """), {"ds_id":str(ds_uuid), "tid":tenant_id, "schema":schema_name, "tables":table_names})).mappings().all()]
+        detail_targets = (
+            {(t.upper(), str(c["column_name"]).upper()) for t, rows in col_annots.items() for c in rows}
+            if mode == "full" else _column_detail_targets(column_evidence, col_annots, join_paths, lookup_sources)
+        )
+        # Transformed/composite join predicates can refer to additional columns
+        # beyond the stored pair. Trusted-rule validation above has checked all
+        # references; those extra structural identifiers also need rich detail.
+        from app.modules.nl_query.trusted_graph import join_rule_column_pairs
+        for edge in join_paths:
+            for table, column in join_rule_column_pairs(edge.get("join_condition") or ""):
+                detail_targets.add((table.upper(), column.upper()))
+        detail_ids = [str(c["id"]) for t, rows in col_annots.items() for c in rows
+                      if (t.upper(), str(c["column_name"]).upper()) in detail_targets and c.get("id") is not None]
+        if detail_ids:
+            detail_rows = (await db.execute(text(f"""
+                SELECT c.id,c.business_description,c.synonyms,c.semantic_role,c.unit,
+                       c.temporal_role,c.value_semantics,c.extended_annotation
+                FROM column_annotations c
+                WHERE c.datasource_id=:ds_id AND c.tenant_id=:tid AND c.schema_name=:schema
+                  AND c.table_name=ANY(:tables) AND c.id=ANY(CAST(:detail_ids AS uuid[]))
+                  AND (NOT :hide_restricted OR c.sensitivity_tag IS DISTINCT FROM 'restricted')
+                  AND NOT (lower(coalesce(c.data_type,'')) ~ :binary_type_re)
+                  {current_columns}
+            """), {"ds_id":str(ds_uuid), "tid":tenant_id, "schema":schema_name, "tables":table_names,
+                   "detail_ids":detail_ids, "hide_restricted":hide_restricted_columns(clearance),
+                   "binary_type_re":BINARY_COLUMN_TYPE_PATTERN})).mappings().all()
+            details = {str(r["id"]):dict(r) for r in detail_rows}
+            for rows in col_annots.values():
+                for col in rows:
+                    col.update(details.get(str(col.get("id")), {}))
 
     # ── Assemble DDL context ──────────────────────────────────────────────────
     #
@@ -2021,6 +2561,23 @@ async def build_schema_context(
         lines.append(f"-- Table: {schema_name}.{quoted_t}")
         if tdesc:
             lines.append(f"-- Description: {tdesc}")
+        if hierarchical:
+            metadata = table_metadata.get(tname, {})
+            for field, label in (("business_description", "Business description"),
+                                 ("grain", "Grain"), ("semantic_role", "Role"),
+                                 ("extended_annotation", "Extended table semantics")):
+                if metadata.get(field):
+                    lines.append("-- " + label + ": " + " ".join(str(metadata[field]).split()))
+            for field, label in (("synonyms", "Synonyms"), ("business_domains", "Domains")):
+                values = sorted({s.strip() for s in metadata.get(field) or [] if s.strip()}, key=lambda s:(s.casefold(),s))
+                if values:
+                    lines.append("-- " + label + ": " + ", ".join(values))
+        # Phase C1 — a stale/deprecated/masked table is announced right under
+        # its description, before any column, so the model reads the warning
+        # before it decides to aggregate over the table. Absent for every
+        # unflagged table, which therefore renders exactly as before.
+        if tname in table_dq:
+            lines.append(f"-- {table_dq[tname]}")
 
         # CREATE TABLE with schema-qualified, quoted name for Oracle.
         # The LLM sees exactly the syntax it must reproduce in queries.
@@ -2055,7 +2612,26 @@ async def build_schema_context(
                     flags.append("NOT NULL")
                 flag_str = (" " + " ".join(flags)) if flags else ""
 
-                annot    = _compact_annotation(col.get("annotation", ""))
+                if hierarchical:
+                    pair = tname.upper(), str(col["column_name"]).upper()
+                    annot = _deep_column_annotation(col, full=mode == "full") if pair in detail_targets else ""
+                    # Sparse-population guardrails are runtime instructions,
+                    # independent of semantic relevance. Keep them even for a
+                    # compact-only column rather than losing a safety warning.
+                    runtime_warnings = " ".join(m.group(0).strip() for m in _RUNTIME_INSTRUCTION_RE.finditer(col.get("annotation") or ""))
+                    if runtime_warnings and runtime_warnings not in annot:
+                        annot = f"{runtime_warnings} | {annot}" if annot else runtime_warnings
+                else:
+                    annot = _compact_annotation(col.get("annotation", ""))
+                # Phase C1 — prefix a data-quality warning (e.g. "⚠ MASKED:
+                # constant 1 for every row") to the annotation. It is placed
+                # BEFORE the compacted annotation so the 240-char annotation
+                # cap can never truncate it away, and folded into `comment`
+                # so the column line's layout is unchanged for unflagged
+                # columns.
+                dq_warn  = data_quality_warning(col.get("data_quality_flag"), col.get("coverage_note"))
+                if dq_warn:
+                    annot = f"{dq_warn} | {annot}" if annot else dq_warn
                 comment  = f"  -- {annot}" if annot else ""
                 col_lines.append(f"    {col_name} {type_str}{flag_str}{comment}")
             lines.append(",\n".join(col_lines))
@@ -2063,13 +2639,26 @@ async def build_schema_context(
             lines.append("    -- (no column annotations — add via M2 Data Dictionary)")
         lines.append(");\n")
 
-    return "\n".join(lines), join_paths
+    rendered = "\n".join(lines)
+    if diagnostics is not None:
+        visible_count = sum(len(rows) for rows in col_annots.values())
+        deep_count = sum((t.upper(), str(c["column_name"]).upper()) in detail_targets
+                         for t, rows in col_annots.items() for c in rows) if hierarchical else visible_count
+        diagnostics.update({"mode":mode, "characters":len(rendered),
+            "estimated_tokens":(len(rendered) + 3) // 4,
+            "visible_column_count":visible_count, "deep_column_count":deep_count,
+            "compact_only_column_count":visible_count-deep_count,
+            "join_edge_count":len(join_paths), "complete_visible_columns":keep is None})
+    return rendered, join_paths
 
 
 async def _get_join_paths(
     table_names:   list[str],
     datasource_id: str,
     sql_fallback:  list[dict],
+    *,
+    tenant_id: str | None = None,
+    schema_name: str | None = None,
 ) -> list[dict]:
     """
     Attempt to find join paths via Apache AGE; fall back to the M2
@@ -2114,9 +2703,9 @@ async def _get_join_paths(
     try:
         loop  = asyncio.get_event_loop()
         raw_paths = await loop.run_in_executor(
-            None, find_join_paths_sync,
+            None, partial(find_join_paths_sync,
             settings.database_url.replace("+asyncpg", ""),
-            datasource_id, table_names,
+            datasource_id, table_names, tenant_id=tenant_id, schema_name=schema_name),
         )
         # B2 — never emit a join to a table the model cannot see.
         #
@@ -2150,7 +2739,9 @@ async def _get_join_paths(
                 "— they have no DDL in this prompt (B2).",
                 dropped, out_of_scope,
             )
-        age_edges = in_scope
+        # A4 — tag provenance for the retrieval trace (pure metadata; the
+        # prompt renderer ignores this key).
+        age_edges = [{**edge, "source": "age"} for edge in in_scope]
         if in_scope:
             logger.warning(
                 "Join paths resolved via Apache AGE: %d edge(s) for tables %s.",
@@ -2179,7 +2770,10 @@ async def _get_join_paths(
     # table_relationships stores — canonicalize the same way as the AGE
     # branch above before the scope check, so a casing mismatch can't zero
     # this out the same way it zeroed out AGE.
-    fallback_edges = [c for c in (_canonicalize(r) for r in sql_fallback) if c is not None]
+    fallback_edges = [
+        {**c, "source": "flat"}
+        for c in (_canonicalize(r) for r in sql_fallback) if c is not None
+    ]
 
     # UNION, not fallback. This used to `return in_scope` the moment AGE
     # produced anything, so the flat table_relationships result was consulted
@@ -2221,6 +2815,10 @@ async def _get_join_paths(
         ]
 
     edges = dedup_edges(age_edges + fallback_edges)
+    # Phase C2 — attach human-authored join rules. Done AFTER the union so an
+    # AGE edge for a relationship that carries a rule gets the rule too (AGE
+    # never stores free text — see attach_join_rules).
+    edges = attach_join_rules(edges, sql_fallback)
     logger.warning(
         "Join paths for tables %s: %d edge(s) — %d from Apache AGE (multi-hop), "
         "%d from table_relationships (direct FKs), %d after dedup.",
@@ -2233,34 +2831,63 @@ async def _get_join_paths(
 # 4.  Build the LLM prompt
 # ─────────────────────────────────────────────────────────────────────────────
 
-def build_sql_prompt(
-    question:            str,
-    schema_name:         str,
-    schema_context:      str,
-    join_paths:          list[dict],
-    sql_model:           str,
-    engine:              str = "postgresql",
-    conversation_history: str = "",
-) -> str:
+_DDL_TABLE_HEADER_RE = re.compile(r"^-- Table: (?P<name>.+?)\s*$")
+_DDL_COLUMN_RE = re.compile(r'^    (?P<q>"?)(?P<col>[^"\s,]+)(?P=q)\s+(?P<rest>.*)$')
+
+
+def primary_keys_from_schema_context(schema_context: str) -> dict[str, set[str]]:
     """
-    Assemble the final LLM prompt for SQL generation.
+    {table casefold: {primary-key column casefold}} read back from the DDL
+    that build_schema_context RENDERED (its `PRIMARY KEY` column flags).
 
-    conversation_history: pre-formatted output of format_conversation_history()
-    (empty string if this is the first turn) — inserted right before the
-    current question so a follow-up like "give me the count of all" is
-    generated as a refinement of the previous turn's SQL, not a fresh,
-    context-free query.
+    Lives beside the renderer because it reads that exact format:
+    `-- Table: <schema>.<table>` headers and `    <col> <type>[ PRIMARY KEY]…
+    [  -- comment]` column lines. The comment is split off first, so a
+    description that happens to say "primary key" never counts. Pure.
 
-    ORACLE CHANGES:
-      - Join conditions use double-quoted identifiers ("account"."customerId")
-        to match the Oracle DDL the model sees in schema_context.
-      - Oracle dialect notes explicitly explain the double-quoting requirement
-        with concrete examples, so the model understands WHY the syntax differs.
-      - The actual schema_name is embedded in the examples (EKYC."account")
-        rather than a generic placeholder.
+    Used by the semantic critic for the Cartesian single-row exemption and the
+    trimmed-section key columns — the same metadata the model was shown, so
+    nothing is inferred that the prompt did not state. A table without
+    rendered PK flags is simply absent (callers then fail safe).
+    """
+    keys: dict[str, set[str]] = {}
+    table: str | None = None
+    for line in (schema_context or "").splitlines():
+        header = _DDL_TABLE_HEADER_RE.match(line)
+        if header:
+            table = header.group("name").rsplit(".", 1)[-1].strip().strip('"').casefold()
+            continue
+        if table is None:
+            continue
+        parsed = parse_ddl_column_line(line)
+        if parsed and parsed[1]:
+            keys.setdefault(table, set()).add(parsed[0].casefold())
+    return keys
+
+
+def parse_ddl_column_line(line: str) -> tuple[str, bool] | None:
+    """
+    (column name, is primary key) for one rendered DDL column line, else None.
+    The inline `  -- comment` is split off first so its text never counts as
+    a flag. Shared by primary_keys_from_schema_context and the critic's
+    trimmed sections, so both read the renderer's format the same way.
+    """
+    col = _DDL_COLUMN_RE.match(line or "")
+    if not col:
+        return None
+    head = col.group("rest").split("  -- ", 1)[0]
+    return col.group("col"), "PRIMARY KEY" in head
+
+
+def render_join_block(join_paths: list[dict], schema_name: str, engine: str = "postgresql") -> str:
+    """
+    The "Join Relationships" block of the SQL prompt, exactly as
+    build_sql_prompt renders it. Extracted (2026-10-18) so the generator's
+    prompt-composition log can measure the block's size without re-parsing
+    the prompt; build_sql_prompt calls this same function, so the two can
+    never disagree. Pure.
     """
     is_oracle = (engine == "oracle")
-
     # Build join context with appropriate quoting.
     # B1 (render side) — dedup again here, not only in schema_graph. The SQL
     # fallback path and any caller that assembles join_paths by other means
@@ -2272,11 +2899,20 @@ def build_sql_prompt(
         to_col   = path.get("to_column",   "")
         from_tbl = path.get("from_table",  "")
         to_tbl   = path.get("to_table",    "")
-        # An explicit condition WINS over the column pair. A relationship that
-        # carries one is precisely a relationship whose columns do NOT join
-        # with '=' (a composite or derived key — migration 025), so rendering
-        # the pair instead would hand the model a join that matches nothing.
-        if path.get("join_condition"):
+        if path.get("join_condition") and from_col and to_col:
+            # Phase C2 — a human-authored join condition REPLACES the naive
+            # `from.col = to.col` line: for a transformed join (composite code
+            # concatenation, company-code trap) that line is actively wrong.
+            # Multi-line via render_join_rule_lines (keeps the rule's own
+            # line breaks and a leading comment identifying which relationship
+            # it belongs to) rather than main's single f-string append — a
+            # composite ORBHRM rule is itself multi-line.
+            join_lines.extend(render_join_rule_lines(from_tbl, to_tbl, path["join_condition"]))
+        elif path.get("join_condition"):
+            # No from/to column names to label the comment with (shouldn't
+            # happen in practice — every relationship row has both — but keep
+            # the plain rendering as a fallback rather than silently dropping
+            # a condition that has no columns to pair it with).
             join_lines.append(f"    {path['join_condition']}")
         elif from_col and to_col:
             if is_oracle:
@@ -2298,6 +2934,64 @@ def build_sql_prompt(
         if join_lines
         else "    -- No explicit join rules.  Infer from column names carefully."
     )
+    return join_block
+
+
+def build_sql_prompt(
+    question:            str,
+    schema_name:         str,
+    schema_context:      str,
+    join_paths:          list[dict],
+    sql_model:           str,
+    engine:              str = "postgresql",
+    conversation_history: str = "",
+    code_domain_context:  str = "",
+    resolved_terms_context: str = "",
+    query_rules_context:  str = "",
+) -> str:
+    """
+    Assemble the final LLM prompt for SQL generation.
+
+    query_rules_context (datasource query rules, app/modules/query_rules/):
+    the pre-rendered "### DATA SOURCE RULES" block from table_selector_node.
+    Rendered AFTER the schema DDL, the join relationships and the dialect
+    notes/rules, and immediately BEFORE the conversation history and the
+    question — as close to the question as each template allows, where a
+    multi-clause business convention is least likely to be lost in a long
+    schema. Deliberately NOT in the prepended few-shot / known-mistakes /
+    glossary area: those are generic guidance, a rule is a definition the
+    question depends on. Empty (every datasource without rules) inserts
+    nothing, so the prompt is byte-identical to before.
+
+    code_domain_context / resolved_terms_context (Phase B1/B2, value
+    grounding): pre-rendered "### CODE DOMAINS" and "### RESOLVED BUSINESS
+    TERMS" blocks from table_selector_node. They are appended directly after
+    the DDL — i.e. before the join relationships — in EVERY model template,
+    by extending the one `schema_context` value all five templates already
+    interpolate. When both are empty (any datasource without grounding
+    metadata) `schema_context` is not touched, so the prompt is byte-identical
+    to the pre-grounding prompt.
+
+    conversation_history: pre-formatted output of format_conversation_history()
+    (empty string if this is the first turn) — inserted right before the
+    current question so a follow-up like "give me the count of all" is
+    generated as a refinement of the previous turn's SQL, not a fresh,
+    context-free query.
+
+    ORACLE CHANGES:
+      - Join conditions use double-quoted identifiers ("account"."customerId")
+        to match the Oracle DDL the model sees in schema_context.
+      - Oracle dialect notes explicitly explain the double-quoting requirement
+        with concrete examples, so the model understands WHY the syntax differs.
+      - The actual schema_name is embedded in the examples (EKYC."account")
+        rather than a generic placeholder.
+    """
+    is_oracle = (engine == "oracle")
+
+    # Value grounding goes right after the DDL. See the docstring.
+    schema_context = append_grounding_blocks(schema_context, code_domain_context, resolved_terms_context)
+
+    join_block = render_join_block(join_paths, schema_name, engine)
 
     # ── Database display name + SQL dialect notes ─────────────────────────────
     db_flavor = _DB_DISPLAY_NAMES.get(engine, engine.upper())
@@ -2319,21 +3013,32 @@ def build_sql_prompt(
             f"     WRONG:     SELECT customerId  FROM {schema_name}.account\n"
             f"                                   ↑ Oracle looks for ACCOUNT → not found\n\n"
             f"  2. Use {schema_name}.\"tablename\" format — never bare table names.\n\n"
-            f"  3. STRING COMPARISONS — wrap BOTH column and value in UPPER() for\n"
+            f"  3. STRING COMPARISONS — for FREE TEXT and LABELS (names, descriptions,\n"
+            f"     words the user typed) wrap BOTH column and value in UPPER() for\n"
             f"     case-insensitive matching.  Oracle string comparisons are\n"
             f"     case-sensitive by default.\n\n"
             f"     CORRECT:   WHERE UPPER(\"productType\") = UPPER('conventional')\n"
             f"     WRONG:     WHERE \"productType\" = 'conventional'\n"
             f"                      ↑ only matches exact case — 'Conventional' won't match\n\n"
-            f"     Apply this to ALL string equality/inequality checks (=, !=, <>, IN).\n"
-            f"     Example with IN: WHERE UPPER(\"status\") IN (UPPER('active'), UPPER('pending'))\n\n"
+            f"     CODES, STATUSES, FLAGS and IDENTIFIERS (any value the schema documents\n"
+            f"     as a code or lists in a code domain) are compared EXACTLY, without\n"
+            f"     UPPER: WHERE \"status_code\" IN ('A', 'P'), never UPPER('200').\n\n"
             f"  Other Oracle syntax rules:\n"
             f"  - Row limits: FETCH FIRST N ROWS ONLY  (not LIMIT)\n"
             f"  - Current date: SYSDATE or CURRENT_TIMESTAMP  (not NOW())\n"
             f"  - Date truncation: TRUNC(\"dateColumn\")  (not DATE_TRUNC)\n"
             f"  - String concat: \"col1\" || \"col2\"  (or CONCAT(a,b) for exactly 2 args)\n"
             f"  - No BOOLEAN type: use 1/0 as per column descriptions\n"
-            f"  - Use ANSI JOIN syntax  (not Oracle (+) outer join syntax)"
+            f"  - Use ANSI JOIN syntax  (not Oracle (+) outer join syntax)\n"
+            # 4b (2026-10-18) — Oracle patterns, conditional by design: each
+            # applies only when equivalent. Measured attendance SQL timed out
+            # on functions over a large table's column inside correlated
+            # subqueries, and regenerations dropped conditions to go faster.
+            f"  Oracle patterns (use only when equivalent):\n"
+            f"  - Enumerate days only when needed: SELECT DATE 'yyyy-mm-dd' + LEVEL - 1 AS d FROM DUAL CONNECT BY LEVEL <= n.  Never CONNECT BY over table rows.\n"
+            f"  - Restrict a large event table by a range on its raw date column (col >= DATE '...' AND col < DATE '...'); when equivalent, pre-aggregate it to the needed grain in a CTE before joining.\n"
+            f"  - Express existence with EXISTS / NOT EXISTS; do not apply functions to a large table's column inside a correlated subquery (TRUNC(col) = outer.d) — compare against a pre-aggregated CTE instead.\n"
+            f"  - Never remove a condition to make a query faster."
         )
     else:
         sql_notes = _DB_SQL_NOTES_STATIC.get(engine, "")
@@ -2355,16 +3060,38 @@ def build_sql_prompt(
             f"(e.g. {schema_name}.tablename).  NEVER invent table names."
         )
 
+    # Query rules (DATA SOURCE RULES block). Rule 3's wording depends on them:
+    # a rule may express a condition against a listed table with EXISTS / NOT
+    # EXISTS, which needs no declared relationship — and the plain "ONLY the
+    # relationships under 'Join Relationships'" wording forbade exactly that
+    # (measured 2026-10-18: rule clauses were dropped). Without rules the old
+    # wording is kept byte for byte.
+    rules_text = (query_rules_context or "").strip()
+    if rules_text:
+        rule3 = ("3. Join tables ONLY using the relationships under 'Join Relationships', "
+                 "or with a condition a DATA SOURCE RULE below gives (for example EXISTS / "
+                 "NOT EXISTS against a listed table, which needs no declared relationship).")
+    else:
+        rule3 = "3. Join tables ONLY using the relationships under 'Join Relationships'."
+
     rules = (
         f"RULES — follow these exactly:\n"
         f"1. Generate ONLY a SELECT statement.  "
         f"No INSERT, UPDATE, DELETE, DROP, CREATE, or any write operation.\n"
         f"{rule2}\n"
-        f"3. Join tables ONLY using the relationships under 'Join Relationships'.\n"
-        f"4. STRING FILTERS — wrap BOTH the column and the literal value in UPPER() "
-        f"for ALL string comparisons in WHERE clauses (=, !=, <>, IN, NOT IN). This "
-        f"ensures case-insensitive matching so 'conventional', 'Conventional', and "
-        f"'CONVENTIONAL' all match. Example: WHERE UPPER(productType) = UPPER('conventional')\n"
+        f"{rule3}\n"
+        # 4a (2026-10-18): this rule said to wrap ALL string comparisons in
+        # UPPER() while the exception below said to keep exact '=' for codes —
+        # a contradiction. Observed in generated SQL: UPPER('200'),
+        # UPPER('ST004'), UPPER(TO_CHAR(...)). UPPER() is now scoped to free
+        # text and labels; codes / statuses / flags / identifiers are exact.
+        # (Checked first: no EKYC golden SQL wraps a documented code in UPPER.)
+        f"4. STRING FILTERS — for FREE TEXT and LABELS (names, descriptions, words the "
+        f"user typed), wrap BOTH the column and the literal value in UPPER() so "
+        f"'conventional', 'Conventional' and 'CONVENTIONAL' all match: "
+        f"WHERE UPPER(productType) = UPPER('conventional'). CODES, STATUSES, FLAGS and "
+        f"IDENTIFIERS — and any value the schema documents as a code or lists in a code "
+        f"domain — are compared EXACTLY, without UPPER: WHERE status_code = 'A'.\n"
         # Measured: "details of <name>" sometimes produced an exact `=` match
         # and found 0 rows for an employee who exists — the stored name carried
         # an extra part (a prefix/title) the user never typed. Word-by-word
@@ -2461,6 +3188,20 @@ def build_sql_prompt(
     history_block = (
         f"\n### Conversation So Far\n{conversation_history}\n" if conversation_history else ""
     )
+    # Datasource query rules: placed directly BEFORE history_block in every
+    # template below — after schema, joins and dialect notes, closest to the
+    # question (see the docstring). "" when no rule applies -> byte-identical.
+    # rules_text is computed above, beside rule 3 (whose wording depends on it).
+    # The sentence after the block (2026-10-18) tells the model the rule
+    # tables are present and that a rule's conditions are all required:
+    # measured, the model applied 1-2 clauses of a multi-clause rule and
+    # dropped the rest — a different one each time. Only with rules.
+    rules_block = (
+        f"\n{rules_text}\n"
+        "Every table a rule needs is listed in the schema above. When a rule bears on "
+        "the question, all of its conditions are required, not optional.\n"
+        if rules_text else ""
+    )
 
     # ── Model-specific prompt formats ─────────────────────────────────────────
 
@@ -2476,6 +3217,7 @@ def build_sql_prompt(
             f"{join_block}\n"
             f"{notes_block}"
             f"### {rules}\n"
+            f"{rules_block}"
             f"{history_block}\n"
             f"### Answer\n"
             f"Given the database schema, here is the complete SQL query that "
@@ -2492,6 +3234,7 @@ def build_sql_prompt(
             f"Join relationships:\n{join_block}\n"
             f"{notes_block}"
             f"{rules}\n"
+            f"{rules_block}"
             f"{history_block}\n"
             f"Output ONLY the SQL query, nothing else. [/INST]\n"
         )
@@ -2506,6 +3249,7 @@ def build_sql_prompt(
             f"Schema ({schema_name}):\n{schema_context}\n"
             f"Join relationships:\n{join_block}\n"
             f"{notes_block}"
+            f"{rules_block}"
             f"{history_block}"
             f"Question: {question}\n"
             f"<|end_header_id|>\n\n"
@@ -2525,6 +3269,7 @@ def build_sql_prompt(
             f"Schema ({schema_name}):\n{schema_context}\n"
             f"Join relationships:\n{join_block}\n"
             f"{notes_block}"
+            f"{rules_block}"
             f"{history_block}"
             f"Question: {question}\n"
             f"<|im_end|>\n"
@@ -2539,6 +3284,7 @@ def build_sql_prompt(
         f"JOIN RELATIONSHIPS:\n{join_block}\n"
         f"{notes_block}\n"
         f"{rules}\n"
+        f"{rules_block}"
         f"{history_block}\n"
         f"QUESTION: {question}\n\n"
         f"SQL QUERY:\n"

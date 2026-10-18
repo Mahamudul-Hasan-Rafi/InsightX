@@ -72,6 +72,9 @@ class M3TableEmbedding(Base):
     # We never read this column back through SQLAlchemy — only via raw SQL.
     embedding:      Mapped[str]           = mapped_column(Text, nullable=False)
     indexed_at:     Mapped[datetime]      = mapped_column(TIMESTAMP, nullable=False, server_default=func.now())
+    heading_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    heading_embedding: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    embed_model: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
     # Soft link to the table's TableAnnotation, populated opportunistically
     # by context_builder.py's embedding upserts whenever one exists at index
@@ -84,6 +87,27 @@ class M3TableEmbedding(Base):
         ForeignKey("table_annotations.id", ondelete="SET NULL"),
         nullable=True,
     )
+
+
+class M3ColumnEmbedding(Base):
+    """M3 identity retrieval only; no dependency on KG indexing or discovery."""
+    __tablename__ = "m3_column_embeddings"
+    __table_args__ = (
+        UniqueConstraint("datasource_id", "tenant_id", "schema_name", "table_name", "column_name",
+                         name="uq_m3_column_embeddings"),
+        Index("idx_m3_column_scope", "datasource_id", "tenant_id", "schema_name", "table_name"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
+    datasource_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("datasources.id", ondelete="CASCADE"), nullable=False)
+    tenant_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    schema_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    table_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    column_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    column_annotation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("column_annotations.id", ondelete="CASCADE"), nullable=False)
+    identity_text: Mapped[str] = mapped_column(Text, nullable=False)
+    embedding: Mapped[str] = mapped_column(Text, nullable=False)
+    embed_model: Mapped[str] = mapped_column(String(255), nullable=False)
+    indexed_at: Mapped[datetime] = mapped_column(TIMESTAMP, nullable=False, server_default=func.now())
 
 
 class NLQueryHistory(Base):
@@ -149,7 +173,62 @@ class NLQueryHistory(Base):
     # Null on success.  Populated when the pipeline or execution raises an error.
     error_message:  Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
+    # WHY the turn failed, as one word from ERROR_KINDS below (migration 0023).
+    # error_message holds the friendly text the user saw ("I wasn't able to
+    # get a working query..."), which cannot tell a timeout or a cancellation
+    # apart from a genuine logic mistake — so known_mistakes.py used to teach
+    # future prompts to "avoid" queries that were merely slow. NULL on success
+    # and on every row written before 0023.
+    error_kind:     Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
     created_at:     Mapped[datetime]      = mapped_column(TIMESTAMP, nullable=False, server_default=func.now())
+
+
+# ── nl_query_history.error_kind vocabulary (migration 0023) ──────────────────
+#
+# Defined ONCE, here beside the column — the same pattern as ACCESS_ACTIONS in
+# activity_log.py — and imported by every writer (chat/service.py,
+# nl_query/service.py, agent/nodes/sql_executor.py, semantic_critic.py) and by
+# the one reader that filters on it (knowledge_base/known_mistakes.py).
+#
+# There is deliberately NO database CHECK constraint: a new kind would then
+# need a migration, and an unknown value is harmless (turn_error_kind() in
+# execution_errors.py maps anything unrecognised to "other" before writing).
+ERROR_KIND_TIMEOUT          = "timeout"           # the statement exceeded nl_query_statement_timeout_seconds
+ERROR_KIND_OBJECT_NOT_FOUND = "object_not_found"  # ORA-00942 / PostgreSQL undefined table / MSSQL invalid object
+ERROR_KIND_PERMISSION       = "permission"        # ORA-01031 / PostgreSQL insufficient privilege / MSSQL denied
+ERROR_KIND_DB_ERROR         = "db_error"          # any other rejection by the target database
+ERROR_KIND_CANCELLED        = "cancelled"         # the user pressed Stop (chat cancel_message)
+ERROR_KIND_CRITIC_BLOCKED   = "critic_blocked"    # critic_fail_final_action="block" refused to run the SQL
+# Kept in the vocabulary although NOTHING writes it today: a provider failure
+# surfaces as an exception, and both exception paths (chat's generic handler,
+# every REST failure via get_db) roll the turn's history row back, so there is
+# no surviving row to tag. By decision no new failure-path rows are added.
+ERROR_KIND_PROVIDER_ERROR   = "provider_error"
+ERROR_KIND_OTHER            = "other"             # syntax/safety/governance/no-tables and anything unclassified
+
+ERROR_KINDS: frozenset[str] = frozenset({
+    ERROR_KIND_TIMEOUT, ERROR_KIND_OBJECT_NOT_FOUND, ERROR_KIND_PERMISSION,
+    ERROR_KIND_DB_ERROR, ERROR_KIND_CANCELLED, ERROR_KIND_CRITIC_BLOCKED,
+    ERROR_KIND_PROVIDER_ERROR, ERROR_KIND_OTHER,
+})
+
+# Failures that say nothing about whether the SQL's LOGIC was wrong, so they
+# must never be shown to the model as a "Known Mistake — do NOT repeat":
+#   timeout         the query may be exactly right and merely slow;
+#   cancelled       the user stopped it;
+#   critic_blocked  an advisory reviewer's opinion, not evidence;
+#   provider_error  the LLM host failed, not the SQL;
+#   permission      a grant problem — a different query cannot fix it.
+KNOWN_MISTAKE_EXCLUDED_KINDS: frozenset[str] = frozenset({
+    ERROR_KIND_TIMEOUT, ERROR_KIND_CANCELLED, ERROR_KIND_CRITIC_BLOCKED,
+    ERROR_KIND_PROVIDER_ERROR, ERROR_KIND_PERMISSION,
+})
+
+# The literal the chat cancellation branch has always written to
+# error_message. Rows written before 0023 have error_kind NULL, so this text is
+# the only way known_mistakes.py can recognise a legacy cancellation.
+CANCELLED_BY_USER_MESSAGE = "Cancelled by user"
 
 
 class NLQueryExamples(Base):

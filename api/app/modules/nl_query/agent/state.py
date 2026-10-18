@@ -143,6 +143,100 @@ class NLQueryState(TypedDict):
     # app/modules/glossary/service.py's format_glossary_context().
     glossary_context:  str
 
+    # IDs of the glossary terms attached via the "@" picker (the SAME terms
+    # glossary_context above was formatted from). Carried separately so the
+    # value-grounding step can pick up any attached term that carries a
+    # structured `resolves_to` binding without re-parsing prose. Read ONLY by
+    # table_selector_node — deliberately not by the intent classifier.
+    glossary_term_ids: list[str]
+
+    # ── Value grounding (Phase B1/B2 — ORBHRM accuracy plan) ─────────────────
+    # All of these are populated by table_selector_node, i.e. strictly AFTER
+    # intent classification, and are never read by intent_classifier_node.
+    # They are empty for any datasource that declares no code lookup sources
+    # and binds no glossary term to codes (EKYC today), in which case the SQL
+    # prompt is byte-identical to the pre-grounding prompt.
+    #
+    # code_domain_context   pre-rendered "### CODE DOMAINS" prompt block
+    # code_domain_hits      structured hits: [{domain_id, table, discriminator,
+    #                       discriminator_value, code_column, label, similarity}]
+    # resolved_terms_context pre-rendered "### RESOLVED BUSINESS TERMS" block
+    # resolved_terms        structured bindings: [{term_id, keyword, table,
+    #                       discriminator, discriminator_value, code_column,
+    #                       codes, note}] — consumed by the semantic critic's
+    #                       deterministic code check.
+    code_domain_context:    str
+    code_domain_hits:       list[dict[str, Any]]
+    resolved_terms_context: str
+    resolved_terms:         list[dict[str, Any]]
+
+    # ── Datasource query rules (m3_query_rules; app/modules/query_rules/) ────
+    # Populated by table_selector_node AFTER value grounding, from the FINAL
+    # selected_tables: every enabled 'always' rule plus every 'tables' rule
+    # whose triggers intersect the selection, kept whole under
+    # settings.query_rules_max_chars. Declared here because LangGraph silently
+    # DROPS any key a node returns that the state schema does not declare.
+    #
+    # query_rules_context  pre-rendered "### DATA SOURCE RULES" block; "" when
+    #                      no rule applies (the prompt is then byte-identical)
+    # query_rules_applied  [{id, title}] rendered into the prompt
+    # query_rules_dropped  [{id, title}] applicable but over the budget
+    query_rules_context: str
+    query_rules_applied: list[dict[str, Any]]
+    query_rules_dropped: list[dict[str, Any]]
+    # rule_required_tables  tables APPENDED to selected_tables because an
+    #                       applied rule declares them in required_tables
+    #                       (2026-10-18; bounded by
+    #                       settings.query_rules_max_required_tables). Each
+    #                       query_rules_applied entry also carries its rule's
+    #                       required_tables, which the critic's dependency
+    #                       check (unresolved_rule_dependencies) reads.
+    rule_required_tables: list[str]
+
+    # ── Prompt composition (2026-10-18, Part 0) ──────────────────────────────
+    # {schema, joins, rules, grounding, few_shot, known_mistakes, glossary,
+    #  history, retry, critic, total, context_mode, selected_tables} — the
+    # character count of each block of the LAST SQL-generation prompt.
+    # Observability only; nothing branches on it.
+    prompt_composition: dict[str, Any]
+
+    # ── Retrieval tracing (Phase A4) ──────────────────────────────────────────
+    # Pure observability — nothing in the pipeline branches on these. They let
+    # the eval harness measure retrieval recall/MRR underneath the ±7pp
+    # end-to-end noise floor instead of guessing which layer failed.
+    #
+    # retrieval_trace  [{table, dense_rank, similarity, included, reason}]
+    #                  for every ranked candidate (deeper than the 12 kept).
+    # join_trace       [{from_table, from_column, to_table, to_column, source,
+    #                  has_join_rule}] for every edge that reached the prompt.
+    # prompt_chars     length of the final SQL-generation prompt.
+    retrieval_trace: list[dict[str, Any]]
+    join_trace:      list[dict[str, Any]]
+    prompt_chars:    int
+
+    # Phase D request-local evidence; none of these fields feed IntentContract.
+    retrieval_options: dict[str, Any]
+    retrieval_vectors: dict[str, str]
+    retrieval_embed_model: str | None
+    retrieval_views: list[dict[str, Any]]
+    column_evidence: dict[str, Any]
+    protected_tables: list[str]
+    exact_tables: list[str]
+    exact_columns: list[dict[str, Any]]
+    trusted_join_paths: list[dict[str, Any]]
+    graph_diagnostics: dict[str, Any]
+    retrieval_plan: dict[str, Any] | None
+    retrieval_plan_diagnostics: dict[str, Any]
+    retrieval_shadow: dict[str, Any]
+    grounded_semantic_contract: dict[str, Any]
+    retrieval_diagnostics: list[dict[str, Any]]
+    reranker_diagnostics: dict[str, Any]
+    retrieval_status: str
+    retrieval_retry_count: int
+    retrieval_sufficiency: dict[str, Any]
+    context_metrics: dict[str, Any]
+    q_vec_str: str | None
+
     # ── SQL generation ────────────────────────────────────────────────────────
     generated_sql:   str
     sql_explanation: str
@@ -174,6 +268,22 @@ class NLQueryState(TypedDict):
     exec_ms:   int
     execution_error:  str   # last real-DB execution error; cleared ("") on success
     exec_retry_count: int   # incremented by sql_executor on failure
+    # WHY the last execution attempt failed — one of "timeout" |
+    # "object_not_found" | "permission" | "db_error" (execution_errors.
+    # classify_execution_error), "" on success. sql_generator picks its retry
+    # advice from it: a slow query must be made faster, not have its "invented
+    # column" hunted, and a missing object needs the object-not-found wording.
+    #
+    # Declared here, not just returned by the node: StateGraph(NLQueryState)
+    # silently DROPS any key a node returns that this TypedDict does not
+    # declare. The same is true of error_kind and review_caveats below.
+    execution_error_kind: str
+    # The kind that ENDED the turn, persisted to nl_query_history.error_kind
+    # (vocabulary in app/db/models/nl_query.py). Set by the node that sets the
+    # terminal error_message when it knows the cause: sql_executor on its last
+    # attempt, the semantic critic for "critic_blocked". Everything else is
+    # recorded as "other" by execution_errors.turn_error_kind().
+    error_kind: str
     # A query that RAN FINE but matched zero rows while containing a JOIN:
     # the hint fed back to sql_generator, and its own small budget. Both are
     # rewritten on every execution, so a hint can never outlive its attempt.
@@ -198,6 +308,29 @@ class NLQueryState(TypedDict):
     critic_issues:      list[str]  # structured issues, for logging/telemetry
     critic_retry_count: int        # incremented by semantic_critic on failure
 
+    # ── B3 — critic re-verification ───────────────────────────────────────────
+    # After the critic flags SQL once and sql_generator regenerates, the critic
+    # used to hit its budget check and wave the regenerated SQL through
+    # unreviewed. When settings.critic_reverify_enabled is on it now gets ONE
+    # confirmation pass over the revision, producing:
+    #   "verified_fix" — the revision resolved the issue (and the finding is
+    #                    persisted to m3_known_mistakes as a confirmed habit)
+    #   "fail_final"   — still wrong; executed anyway (no second revise hop),
+    #                    issues recorded for telemetry
+    # critic_verify_count bounds that pass to exactly one; critic_prior_issues
+    # carries the ORIGINAL issues so a confirmed fix can be persisted with the
+    # finding that was actually fixed.
+    critic_verify_count: int
+    critic_prior_issues: list[str]
+    critic_prior_sql:    str        # the SQL the first-pass issues were found in
+
+    # Unresolved reviewer concerns when critic_fail_final_action="warn":
+    # [{"issue": str}]. result_analyzer shows them as a short note before the
+    # narrative on every exit path (the data_quality_caveats pattern). Reset to
+    # [] by every sql_generator run, so concerns about one statement never
+    # stay attached to a regenerated one nobody reviewed.
+    review_caveats: list[dict[str, Any]]
+
     # Visualization envelope matching VISUALIZATION_SPEC.md (vizType/title/data),
     # or None when there's nothing to visualize (empty result). Built by
     # visualization_node from the real columns/rows above — see
@@ -215,6 +348,13 @@ class NLQueryState(TypedDict):
     # only the prose gets compacted. See chat/service.py:_load_recent_history.
     narrative_summary: str
     error_message:     str
+
+    # Phase C1 — structured data-quality caveats for objects the executed SQL
+    # touched that carry a data_quality_flag (masked_constant / stale /
+    # deprecated): [{object, flag, note}]. The same caveats are prepended to
+    # `narrative`; this structured copy exists so graders and the UI never
+    # have to parse prose to know a caveat was raised.
+    data_quality_caveats: list[dict[str, Any]]
 
     # ── Conversation history (append-only via add_messages) ───────────────────
     messages: Annotated[list[BaseMessage], add_messages]

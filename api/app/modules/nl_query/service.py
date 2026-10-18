@@ -37,7 +37,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.db.models.nl_query import NLQueryHistory
+from app.db.models.nl_query import ERROR_KIND_CRITIC_BLOCKED, NLQueryHistory
+from app.modules.nl_query.execution_errors import turn_error_kind
 from app.modules.datasources.service import (
     get_datasource_runtime_config,
     get_datasource_name,
@@ -49,6 +50,7 @@ from app.modules.nl_query.executor import execute_sql
 from app.modules.nl_query.column_governance import load_governance, mask_rows
 from app.modules.nl_query.sql_validator import (
     map_output_columns,
+    map_output_origins,
     find_restricted_columns,
     find_unauthorized_tables,
     qualify_oracle_tables,
@@ -80,6 +82,7 @@ def _initial_state(
     clearance: Clearance | None = None,
     glossary_context: str = "",
     conversation_id: str = "",
+    glossary_term_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """
     Return a fully-initialised NLQueryState dict for a fresh graph invocation.
@@ -105,7 +108,12 @@ def _initial_state(
     follow-up. Defaults to "" for the stateless one-shot endpoint, which has
     no conversation to draw from (an export-only request there simply finds
     no prior result and falls back to a normal conversational reply).
+
+    glossary_term_ids: the ids behind glossary_context, so value grounding
+    (table_selector_node) can apply any attached term's structured
+    `resolves_to` code binding. glossary_context itself is unchanged.
     """
+    from app.modules.nl_query.hierarchical_retrieval import RetrievalOptions
     return {
         "question":         question,
         "datasource_id":    datasource_id,
@@ -131,6 +139,47 @@ def _initial_state(
         "join_paths":       [],
         "few_shot_examples": "",
         "glossary_context": glossary_context,
+        "glossary_term_ids": list(glossary_term_ids or []),
+        # ── Value grounding + retrieval tracing (ORBHRM plan, Phases A/B) ──
+        # Seeded empty; filled by table_selector_node / sql_generator_node.
+        # Empty contexts render nothing into the prompt.
+        "code_domain_context":    "",
+        "code_domain_hits":       [],
+        "resolved_terms_context": "",
+        "resolved_terms":         [],
+        # Datasource query rules — filled by table_selector_node; "" renders
+        # nothing, so a datasource without rules gets the same prompt.
+        "query_rules_context":    "",
+        "query_rules_applied":    [],
+        "query_rules_dropped":    [],
+        # Tables an applied rule's required_tables appended (table_selector).
+        "rule_required_tables":   [],
+        # Per-block character counts of the SQL prompt (sql_generator, Part 0).
+        "prompt_composition":     {},
+        "retrieval_trace":        [],
+        "join_trace":             [],
+        "prompt_chars":           0,
+        "retrieval_options": RetrievalOptions.current().state(),
+        "retrieval_vectors": {},
+        "retrieval_embed_model": None,
+        "retrieval_views": [],
+        "column_evidence": {},
+        "protected_tables": [],
+        "exact_tables": [],
+        "exact_columns": [],
+        "trusted_join_paths": [],
+        "graph_diagnostics": {},
+        "retrieval_plan": None,
+        "retrieval_plan_diagnostics": {},
+        "retrieval_shadow": {},
+        "grounded_semantic_contract": {},
+        "retrieval_diagnostics": [],
+        "reranker_diagnostics": {},
+        "retrieval_status": "",
+        "retrieval_retry_count": 0,
+        "retrieval_sufficiency": {},
+        "context_metrics": {},
+        "q_vec_str": None,
         "generated_sql":    "",
         "sql_explanation":  "",
         # Filled in by sql_generator_node; stays "" for a conversational turn
@@ -148,6 +197,9 @@ def _initial_state(
         "exec_ms":          0,
         "execution_error":  "",
         "exec_retry_count": 0,
+        # Error classification (execution_errors.py) — see agent/state.py.
+        "execution_error_kind": "",
+        "error_kind":           "",
         # These five are declared in NLQueryState but were never seeded, so
         # they worked only because every reader happens to use .get(). Seeded
         # now so the "every key present from the start" contract is true.
@@ -156,10 +208,19 @@ def _initial_state(
         "critic_feedback":    "",
         "critic_issues":      [],
         "critic_retry_count": 0,
+        # Semantic critic bookkeeping (B3 re-verification). critic_verdict/
+        # feedback/issues/retry_count above are the first-pass fields; these
+        # three back the single bounded re-check after a revision.
+        "critic_verify_count": 0,
+        "critic_prior_issues": [],
+        "critic_prior_sql":    "",
+        # Unresolved reviewer concerns (critic_fail_final_action="warn").
+        "review_caveats":      [],
         "visualization":    None,
         "narrative":         "",
         "narrative_summary": "",
         "error_message":     "",
+        "data_quality_caveats": [],
         "messages":          history or [],
         "conversation_id":         conversation_id,
         "export_format":           "",
@@ -241,9 +302,17 @@ async def run_query(
         config = RunnableConfig(configurable={"db": db})
         result = await graph.ainvoke(state, config=config)
 
-        # Propagate error from graph nodes
+        # Propagate error from graph nodes.
+        #
+        # A turn the semantic critic BLOCKED (critic_fail_final_action="block")
+        # has SQL but must never be presented as a result: raise like the
+        # no-SQL branch so the caller gets the listed concerns as an HTTP 422
+        # (the external API too). No error_kind is written here: get_db rolls
+        # this request's transaction back on the raise, so this row never
+        # survives, and by decision no new failure-path rows are added.
         error = result.get("error_message", "")
-        if error and not result.get("generated_sql"):
+        if error and (not result.get("generated_sql")
+                      or result.get("error_kind") == ERROR_KIND_CRITIC_BLOCKED):
             history.error_message = error
             await db.flush()
             raise RuntimeError(error)
@@ -262,6 +331,11 @@ async def run_query(
         history.model_used      = effective_sql_model
         history.row_count       = result.get("row_count", 0)
         history.exec_ms         = result.get("exec_ms", 0)
+        # This row SURVIVES (the request commits), so it is tagged: None for a
+        # clean turn, else why it failed (e.g. "timeout" when execution ran out
+        # of retries). error_message is still left unwritten on this path, as
+        # before — changing which REST rows look failed was out of scope.
+        history.error_kind      = turn_error_kind(result)
         await db.flush()
 
         return {
@@ -282,6 +356,8 @@ async def run_query(
     except RuntimeError:
         raise
     except Exception as exc:
+        # Rolled back by get_db when this re-raise reaches the router, so no
+        # error_kind (e.g. "provider_error") is written: it would never persist.
         history.error_message = str(exc)
         await db.flush()
         raise
@@ -300,9 +376,9 @@ async def generate_sql_preview(
     """
     Generate SQL without executing it — for the two-step preview/edit/execute flow.
 
-    Runs the same graph but the caller decides whether to execute the result.
-    Wraps run_query() with a flag that skips the executor node.
-    Since the graph always executes, we run it fully but only return the SQL half.
+    Reuses the graph's retrieval, bounded sufficiency and SQL-generation nodes
+    directly. It never invokes the executor or the full graph: the caller
+    reviews the returned statement before choosing whether to execute it.
 
     allowed_tables: from guards.get_allowed_tables(current_user). None means
     unrestricted (admin bypass).
@@ -336,45 +412,46 @@ async def generate_sql_preview(
         config["schema_name"] = schema_name
         engine = config.get("engine", "postgresql")
 
-        selected = await context_builder.select_relevant_tables(
-            datasource_id, schema_name, tenant_id, question, db,
-            allowed_tables=allowed_tables,
-            clearance=clearance,
-        )
-        if not selected:
-            # Deliberately not distinguishing "no annotations at all" from
-            # "annotated tables exist but none are permitted" here — this
-            # preview path isn't the live chat pipeline (table_selector_node
-            # is, and does make that distinction). Keeping this one message
-            # simple; the hard permission gate is enforced downstream either
-            # way (see find_unauthorized_tables in sql_validator.py).
-            raise RuntimeError("No annotated tables found.")
+        from app.modules.nl_query.hierarchical_retrieval import RetrievalOptions
+        from app.modules.nl_query.agent.nodes.table_selector import table_selector_node
+        from app.modules.nl_query.agent.nodes.sql_generator import sql_generator_node
 
-        schema_ctx, join_paths = await context_builder.build_schema_context(
-            datasource_id, schema_name, tenant_id, selected, db, engine=engine,
-        )
-        # M9 — resolve effective SQL model for prompt formatting + LLM build.
-        from app.core.llm_factory import get_chat, resolve_model_name
-        effective_sql_model = await resolve_model_name(
-            purpose="sql", tenant_id=tenant_id, db=db,
-        )
-        prompt = context_builder.build_sql_prompt(
-            question, schema_name, schema_ctx, join_paths,
-            effective_sql_model, engine=engine,
-        )
+        # One immutable server-side snapshot supplies preview, selector and
+        # generator. Authorization/clearance are derived from authenticated
+        # arguments; the preview request cannot provide retrieval overrides.
+        state = _initial_state(datasource_id, schema_name, question, tenant_id,
+                               user_id, allowed_tables=allowed_tables, clearance=clearance)
+        state["db_config"] = config
+        options = RetrievalOptions.resolve(state["retrieval_options"])
+        runtime = {"configurable":{"db":db, "retrieval_options":options}}
+        state.update(await table_selector_node(state, runtime))
 
-        from langchain_core.messages import HumanMessage
+        if options.sufficiency and not state.get("error_message"):
+            from app.modules.nl_query.agent.nodes.retrieval_sufficiency import retrieval_sufficiency_node
+            state.update(await retrieval_sufficiency_node(state, runtime))
+            status = (state.get("retrieval_sufficiency") or {}).get("status")
+            if status == "retry":
+                # At most one wider retrieval pass, reusing the selector's
+                # request-local vectors. No generation or target execution
+                # has happened while this evidence is being checked.
+                state.update(await table_selector_node(state, runtime))
+                state.update(await retrieval_sufficiency_node(state, runtime))
+                status = (state.get("retrieval_sufficiency") or {}).get("status")
+            if status in {"clarify", "failed", "error", "retry"}:
+                raise RuntimeError(state.get("clarification_question") or state.get("error_message")
+                                   or "Schema retrieval is insufficient to generate a reliable SQL preview.")
+        selected = state.get("selected_tables") or []
+        if state.get("error_message") or not selected:
+            raise RuntimeError(state.get("error_message") or "No annotated tables found.")
 
-        llm = await get_chat(
-            purpose="sql",
-            tenant_id=tenant_id,
-            db=db,
-            temperature=0,
-            num_predict=1024,
-            stop=["###", "---", "\n\n\n"],
-        )
-        response  = await llm.ainvoke([HumanMessage(content=prompt)])
-        raw       = response.content.strip()
+        # The shared generator owns selective/full context, trusted join
+        # validation, every A/B/C grounding block and context-size metrics.
+        # Reusing it avoids a second preview prompt that can drift from chat.
+        state.update(await sql_generator_node(state, runtime))
+        if state.get("error_message"):
+            raise RuntimeError(state["error_message"])
+        effective_sql_model = state.get("sql_model") or ""
+        raw = (state.get("generated_sql") or "").strip()
         validation = validate_sql(raw, engine=engine)
 
         warning     = None
@@ -383,7 +460,8 @@ async def generate_sql_preview(
         if not validation.is_valid:
             warning = f"SQL validation warning: {validation.error}"
         else:
-            unauthorized = find_unauthorized_tables(validation.sql, allowed_tables, engine=engine)
+            unauthorized = find_unauthorized_tables(validation.sql, allowed_tables, engine=engine,
+                                                    schema_name=schema_name)
             if unauthorized:
                 warning = (
                     f"You don't have permission to query: {', '.join(unauthorized)}. "
@@ -407,6 +485,8 @@ async def generate_sql_preview(
         }
 
     except Exception as exc:
+        # Rolled back by get_db when this re-raise reaches the router, so no
+        # error_kind is written: it would never persist.
         history.error_message = str(exc)
         await db.flush()
         raise
@@ -441,6 +521,7 @@ async def execute_confirmed_sql(
 
     unauthorized = find_unauthorized_tables(
         validation.sql, allowed_tables, engine=config.get("engine", "postgresql"),
+        schema_name=schema_name,
     )
     if unauthorized:
         raise PermissionError(
@@ -490,6 +571,8 @@ async def execute_confirmed_sql(
     exec_result["rows"], _masked = mask_rows(
         exec_result.get("columns") or [], exec_result.get("rows") or [], governance,
         column_sources=_col_sources, query_tables=_query_tables,
+        # A renamed value is masked by its source column (2026-10-18).
+        column_origins=map_output_origins(exec_sql, engine=config.get("engine", "postgresql")),
     )
 
     # Loaded once up front (rather than only in the history-update block

@@ -52,9 +52,24 @@ from __future__ import annotations
 # The EKYC datasource + schema every case below targets. Taken from the
 # baseline run's own logs in `SQL Accuracy.md`
 # (".../nl-query/713582a3-426f-40d9-b849-6dd53296fd30/suggestions?schema_name=EKYC").
-EKYC_DATASOURCE_ID = "713582a3-426f-40d9-b849-6dd53296fd30"
-EKYC_SCHEMA        = "EKYC"
-EKYC_TENANT        = "InsightX"
+#
+# Overridable via environment: a backup-restore re-registers the datasource
+# under a NEW UUID (CLAUDE.local.md §1a), after which this constant no longer
+# resolves and every run aborts with "Data source ... not found". Set
+# EVAL_EKYC_DATASOURCE_ID rather than editing the constant, so the recorded
+# baseline's provenance stays intact.
+import os  # noqa: E402
+
+EKYC_DATASOURCE_ID = os.environ.get("EVAL_EKYC_DATASOURCE_ID", "713582a3-426f-40d9-b849-6dd53296fd30")
+EKYC_SCHEMA        = os.environ.get("EVAL_EKYC_SCHEMA", "EKYC")
+EKYC_TENANT        = os.environ.get("EVAL_EKYC_TENANT", "InsightX")
+# The REGISTERED datasource name (datasources.name), not the schema — used by
+# runner.py's _resolve_datasource_id() to find the live id by name rather than
+# trust this file's possibly-stale EKYC_DATASOURCE_ID after exactly the
+# backup-restore re-registration the comment above describes. A wrong guess
+# here is harmless: the resolver falls back to EKYC_DATASOURCE_ID when no row
+# matches, i.e. today's existing behaviour.
+EKYC_DATASOURCE_NAME = os.environ.get("EVAL_EKYC_DATASOURCE_NAME", "EKYC")
 
 
 # Each case:

@@ -3,6 +3,7 @@
 > **These files are frozen. Do NOT add new `.sql` files here.**
 > Schema changes now go through **Alembic** — see `api/alembic/README.md`.
 
+
 These hand-numbered `.sql` files (`001`…`018`) built the InsightX metadata
 schema **before Alembic was adopted**. They are retained for two reasons:
 

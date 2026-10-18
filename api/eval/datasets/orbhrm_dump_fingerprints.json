@@ -1,0 +1,507 @@
+{
+  "suite": "orbhrm_dump",
+  "generated_at": "2026-10-04T10:02:33.703009+00:00",
+  "note": "Fingerprints only \u2014 no result values are stored. Regenerate with `python -m eval.verify_golden --suite orbhrm_dump`.",
+  "cases": {
+    "H01": {
+      "row_count": 479,
+      "col_count": 2,
+      "sha256": "a70091dea2a22556960e5c3a6868178569e2dadfbe205f81a04490d10553acc0",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H02": {
+      "row_count": 1,
+      "col_count": 4,
+      "sha256": "bb9c138729b5e667ee482cdfacc31042b13239b0375aa3af13eb15baff2352f3",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H03": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "e060328c81946700370526866c46b4e6f3cf8cdc6c16e12bd170e5edf3947a8f",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H04": {
+      "row_count": 16,
+      "col_count": 3,
+      "sha256": "3e4cbad1ed68ee98f36bf2e981abd6b67b61b15d1952790dbcf30bb51d58870d",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H05": {
+      "row_count": 78,
+      "col_count": 4,
+      "sha256": "2044d62477edb5940790477824802535d883cc938273c6004f394d4dc0590bdd",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H06": {
+      "row_count": 1,
+      "col_count": 4,
+      "sha256": "7a990779e86be8017252034e2bccf9f3818affc91e23ad71cc5875dfaabfe4ab",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H07": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "5804b76ec8a7a1e6f7ad8a51bab9a1d6bf1b496885e5e1db0f7f200e52a2e7a5",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H08": {
+      "status": "pending",
+      "row_count": 1,
+      "col_count": 1,
+      "note": "Reference rewritten to PYACSLOG on 2026-10-14; expected shape from Golden_Queries_PYACSLOG_Rewrite.md. Re-fingerprint with `python -m eval.verify_golden --suite orbhrm_dump --case H08,H13,H17,H19,H24,H29`."
+    },
+    "H09": {
+      "row_count": 1,
+      "col_count": 2,
+      "sha256": "c49fca1cd81b14f33b4fe687acfa1f2993a5b46d85f3a8f103405680d2eb5c90",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H10": {
+      "row_count": 0,
+      "col_count": 3,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "status": "empty",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H11": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "5b4bba670c9aa4cce42ffaf013b1aee55ec726900fb1eea4445422bcc283495d",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H12": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "a4de79232f4ffd5b933a9235bab83a60ca76dd03930da843d1463701ab690465",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H13": {
+      "status": "pending",
+      "row_count": 1,
+      "col_count": 2,
+      "note": "Reference replaced 2026-10-18 with Q13 of Attendance_Queries_Verified_Against_Excel.md (adds the employment window). Re-fingerprint with `python -m eval.verify_golden --suite orbhrm_dump --case H13,H17,H69,H70,H71,H72,H73,H74,H75,H76`."
+    },
+    "H14": {
+      "row_count": 0,
+      "col_count": 2,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "status": "empty_expected",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H15": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "dad736887445b8ed638644dc405dc94ff9fc9e35f2b5f42f393533f567fe1cdb",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H16": {
+      "row_count": 4,
+      "col_count": 4,
+      "sha256": "6d9c71b5fddba03ea14cb19e9474ea51f08934cfd574d0fb7e3cca125b3c8d70",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H17": {
+      "status": "pending",
+      "note": "Reference replaced 2026-10-18 with Q17 of Attendance_Queries_Verified_Against_Excel.md (designation = NVL(FUN_DESIG_NAME, DG name)); shape not yet measured. Re-fingerprint with `python -m eval.verify_golden --suite orbhrm_dump --case H13,H17,H69,H70,H71,H72,H73,H74,H75,H76`."
+    },
+    "H18": {
+      "row_count": 2,
+      "col_count": 2,
+      "sha256": "40f6e3dcc0c62f87adaeec261cd9a1dabbc6a1fa88ec123bde8cd8e9a86ab557",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H19": {
+      "status": "pending",
+      "row_count": 1,
+      "col_count": 1,
+      "note": "Reference rewritten to PYACSLOG on 2026-10-14; expected shape from Golden_Queries_PYACSLOG_Rewrite.md. Re-fingerprint with `python -m eval.verify_golden --suite orbhrm_dump --case H08,H13,H17,H19,H24,H29`."
+    },
+    "H20": {
+      "row_count": 2236,
+      "col_count": 4,
+      "sha256": "275dcf7f83708a18ddfd8f46741f8d22305f98058ffe5c9390e2c53e494fc517",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H21": {
+      "row_count": 25,
+      "col_count": 2,
+      "sha256": "819d530d8d917b817efc1acf44e30db1ce32ffb796a011989fa809d52782a5b9",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H22": {
+      "row_count": 22,
+      "col_count": 1,
+      "sha256": "b7f0e9761cf681bb75a91d17e5634028bf5bfcb013dc05086786ddbdf00aec0c",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H23": {
+      "row_count": 15,
+      "col_count": 3,
+      "sha256": "04cb87661a5efcddde3801035aa8a8b9f082a9e85441537deaef8cbf2f3e8b95",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H24": {
+      "status": "pending",
+      "row_count": 2,
+      "col_count": 3,
+      "note": "Reference rewritten to PYACSLOG on 2026-10-14; expected shape from Golden_Queries_PYACSLOG_Rewrite.md. Re-fingerprint with `python -m eval.verify_golden --suite orbhrm_dump --case H08,H13,H17,H19,H24,H29`."
+    },
+    "H25": {
+      "row_count": 91,
+      "col_count": 4,
+      "sha256": "67a4e93a1ccdfc6ede6328d2059e3c580922a9b36862c55ef53dee122c445cf2",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H26": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "1af2dd4cda76d10f9fff5c2f5c60d11c766a572502ff0eb9475f0159fb2784ce",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H27": {
+      "row_count": 1,
+      "col_count": 4,
+      "sha256": "959f48529363a0a124ea6fc4690e2f5697c1545de369e0b1f6b87fc1db003e34",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H28": {
+      "row_count": 1,
+      "col_count": 4,
+      "sha256": "9505f88c52ae6c3d8d1469399e98b8aaaa90e7045381683290acc0534d311194",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H29": {
+      "status": "pending",
+      "row_count": 36,
+      "col_count": 2,
+      "note": "Reference rewritten to PYACSLOG on 2026-10-14; expected shape from Golden_Queries_PYACSLOG_Rewrite.md. Re-fingerprint with `python -m eval.verify_golden --suite orbhrm_dump --case H08,H13,H17,H19,H24,H29`."
+    },
+    "H30": {
+      "row_count": 39,
+      "col_count": 4,
+      "sha256": "cd68129ce4133e883cc9f84a995366f556074f86fb09896b53144da462d0e840",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H31": {
+      "row_count": 151,
+      "col_count": 3,
+      "sha256": "9d96f8b93837474185b718054259ddbb841064ef45ab4f0d6bc2375085ede13f",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H32": {
+      "row_count": 18,
+      "col_count": 3,
+      "sha256": "2552707647baf1c771f7e3adc9a97b054a85f1631a543d52df7be0f21cb4559f",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H33": {
+      "row_count": 34,
+      "col_count": 5,
+      "sha256": "14fb1253f67b91d5faed2e5faa8ff5a8418a0da2e57b82945faf159959ed074d",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H34": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "e1f6a32b518033c83252ce213bd493ab29da4814d06cc3bfca2bccd14f2b3fbe",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H35": {
+      "row_count": 1,
+      "col_count": 18,
+      "sha256": "aba8174941f80dd5b8946ebdb11f3d3216f439ac6adb2f648295ff0ea8ff2e4d",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H36": {
+      "row_count": 1,
+      "col_count": 2,
+      "sha256": "9f7e1ab59d32426e56242ff322657dc9d3296e23340f096f7171778980c5db4f",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H37": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "38b8f0e373719fbd81f6b8620d65647d4c26cb588eecfd480d2c36693d2bf116",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H38": {
+      "row_count": 2,
+      "col_count": 2,
+      "sha256": "f97b05e4718b673024a2f3003e054af479364ff36902c6beec844ea819931621",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H39": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "8ad8586934fa964ba6a6927b724450b05b9006eb698aff2faa4ad9d268cbe5b9",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H40": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "5f64fcd5de5b226420985969be5fa1cb0891c0bb43b608f57688990d824bd4ce",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H41": {
+      "row_count": 1,
+      "col_count": 3,
+      "sha256": "1196e70fad56b1f445ca05697dffe7973f48f858813c50ef8ea0100fbcf64710",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H42": {
+      "row_count": 9,
+      "col_count": 3,
+      "sha256": "d4f32e6b0df7f814c8439bd01fe16529f7049851549f479e8000a37656df3c9a",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H43": {
+      "row_count": 189,
+      "col_count": 35,
+      "sha256": "972163b1b7f81f0490fc45f354a1973c2ca7c168bdaa683bdaa6e6d18e3b193f",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H44": {
+      "row_count": 1,
+      "col_count": 5,
+      "sha256": "cda9d1bc7ef78c32fbc99aec844ed90d9d78d09dc819eb9bd32c0487b3ec967e",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H45": {
+      "row_count": 1,
+      "col_count": 4,
+      "sha256": "0e54dba3b90661cfb254fabce572a0196a4359cd2f0548bc7de17ff445139407",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H46": {
+      "row_count": 10,
+      "col_count": 5,
+      "sha256": "d77becbf7831f950beb9bcc77d271df114e644de97ff1dce13e549ee5dbb6c5e",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H47": {
+      "row_count": 52,
+      "col_count": 3,
+      "sha256": "0647de4f3dca64770f4570c1c1b5c3972bf67a2fc2ffa98933f8830bc01b4d43",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H48": {
+      "row_count": 10,
+      "col_count": 8,
+      "sha256": "fef634557f7c4521c3cf88879fccdb4dd37be3b5294d98c2e510c3a05ca9531a",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H49": {
+      "row_count": 1,
+      "col_count": 10,
+      "sha256": "6e50a2d860389ed2baaa3cec7f8f310ed6573b3dd59aa8686b3ee69b4a027c7a",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H50": {
+      "row_count": 1,
+      "col_count": 13,
+      "sha256": "9bc9a0b65fd4144ea820b947f49226bc925e9ce4de43cc6c41cae059270a0351",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H51": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "c620145e9bb198ff826fb751f6e3f752c4da70ad19989765a9a40bbd0a196742",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H52": {
+      "row_count": 6,
+      "col_count": 4,
+      "sha256": "a31e66c7e60b295835847e00583f03580edf677313a01c0961b1bf994744a07d",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H53": {
+      "row_count": 1,
+      "col_count": 3,
+      "sha256": "d1dc584cceecd4299581c3d13e6f2f9377ecc97b9d8e67dfc7d9c92ba4478d48",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H54": {
+      "row_count": 1,
+      "col_count": 7,
+      "sha256": "990fe2faa63d66183932ebabd2156086297499dcd4d1e05c998d61311dcde743",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H55": {
+      "row_count": 3,
+      "col_count": 3,
+      "sha256": "a1aa790299f97b05aeee0a2add009e2d852f960215734a6fefa055d360887758",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H56": {
+      "row_count": 24,
+      "col_count": 6,
+      "sha256": "408c165665b02f17416af3835042617c4ed8042c757eb2bd9eb00bfc50c44f73",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H57": {
+      "row_count": 1,
+      "col_count": 4,
+      "sha256": "e7abd44a827522d0e08a1d0e689f301e3d9420db3827b17f81afc672127e570e",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H58": {
+      "row_count": 28,
+      "col_count": 5,
+      "sha256": "924d8725c264c4867b62364fa8dd59c18b76bbadcbda58f2f25b91f8c557a64a",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H59": {
+      "row_count": 1,
+      "col_count": 4,
+      "sha256": "2f41e41187361dcb92771343c9173676761d48c7f9209afd7a6b166458c08f2f",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H60": {
+      "row_count": 3,
+      "col_count": 6,
+      "sha256": "0ba8d29c3c54d4cdeae7d51a0723f7ad23b0b3429919db4ab5ef9c334583cc7b",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H61": {
+      "row_count": 2,
+      "col_count": 4,
+      "sha256": "0f648ebb7254cc3e0f39e21a09ec2825ac347a7d95bbd634a2194135c50e0376",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H62": {
+      "row_count": 0,
+      "col_count": 8,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "status": "empty_expected",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H63": {
+      "row_count": 142,
+      "col_count": 3,
+      "sha256": "e21f6f4831150f3a70f9f4a691d26bc79594fb14f09432d2763f6165db1b3f4e",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H64": {
+      "row_count": 0,
+      "col_count": 5,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "status": "empty_expected",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H65": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "1956f74316f52cd12e7dc5fc9f730dac4cd5be7763ccf8f00e17c2ae6530b4e9",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H66": {
+      "row_count": 3,
+      "col_count": 6,
+      "sha256": "588bfcb26d9979e6ee4418db959d6551fb2e02218b1c492331d956df35b9ab0a",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H67": {
+      "row_count": 1,
+      "col_count": 3,
+      "sha256": "2a35c5627ecdfb737e06b362d7f162d8dc3f594a0b0333bd9628132cf1ee32db",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H68": {
+      "row_count": 4,
+      "col_count": 5,
+      "sha256": "495413226309f1c6800edcdb81d8eb16b257a98f7e193ac579ee088e41f8f109",
+      "status": "verified",
+      "verified_at": "2026-10-04T09:56:49.167808+00:00"
+    },
+    "H69": {
+      "status": "pending",
+      "note": "Added 2026-10-18 from Attendance_Queries_Verified_Against_Excel.md (verification-run values: 245 / 180). Re-fingerprint with `python -m eval.verify_golden --suite orbhrm_dump --case H13,H17,H69,H70,H71,H72,H73,H74,H75,H76`."
+    },
+    "H70": {
+      "status": "pending",
+      "note": "Added 2026-10-18 from Attendance_Queries_Verified_Against_Excel.md (verification-run values: 84 / 83.76). Re-fingerprint with `python -m eval.verify_golden --suite orbhrm_dump --case H13,H17,H69,H70,H71,H72,H73,H74,H75,H76`."
+    },
+    "H71": {
+      "status": "pending",
+      "note": "Added 2026-10-18 from Attendance_Queries_Verified_Against_Excel.md (verification-run values: 154 / 18 / 323). Re-fingerprint with `python -m eval.verify_golden --suite orbhrm_dump --case H13,H17,H69,H70,H71,H72,H73,H74,H75,H76`."
+    },
+    "H72": {
+      "status": "pending",
+      "note": "Added 2026-10-18 from Attendance_Queries_Verified_Against_Excel.md (verification-run values: 22 rows). Re-fingerprint with `python -m eval.verify_golden --suite orbhrm_dump --case H13,H17,H69,H70,H71,H72,H73,H74,H75,H76`."
+    },
+    "H73": {
+      "status": "pending",
+      "note": "Added 2026-10-18 from Attendance_Queries_Verified_Against_Excel.md (verification-run values: 10 rows, first 000203 = 154). Re-fingerprint with `python -m eval.verify_golden --suite orbhrm_dump --case H13,H17,H69,H70,H71,H72,H73,H74,H75,H76`."
+    },
+    "H74": {
+      "status": "pending",
+      "note": "Added 2026-10-18 from Attendance_Queries_Verified_Against_Excel.md (verification-run values: 52). Re-fingerprint with `python -m eval.verify_golden --suite orbhrm_dump --case H13,H17,H69,H70,H71,H72,H73,H74,H75,H76`."
+    },
+    "H75": {
+      "status": "pending",
+      "note": "Added 2026-10-18 from Attendance_Queries_Verified_Against_Excel.md (verification-run values: 65 / 87). Re-fingerprint with `python -m eval.verify_golden --suite orbhrm_dump --case H13,H17,H69,H70,H71,H72,H73,H74,H75,H76`."
+    },
+    "H76": {
+      "status": "pending",
+      "note": "Added 2026-10-18 from Attendance_Queries_Verified_Against_Excel.md (verification-run values: 7, 0, 14, 0, 21, 47.73). Re-fingerprint with `python -m eval.verify_golden --suite orbhrm_dump --case H13,H17,H69,H70,H71,H72,H73,H74,H75,H76`."
+    }
+  }
+}

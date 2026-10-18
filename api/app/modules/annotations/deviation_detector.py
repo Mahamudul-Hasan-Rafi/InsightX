@@ -68,8 +68,7 @@ from app.db.models.annotation import ColumnAnnotation, TableAnnotation
 from app.modules.annotations import service
 from app.modules.datasources.schema_inspector import (
     discover_key_columns,
-    discover_schema,
-    inspect_table_columns,
+    discover_schema_columns,
 )
 from app.modules.datasources.service import get_datasource_runtime_config
 
@@ -171,16 +170,19 @@ async def _scan(
     ds_uuid = service._parse_uuid(datasource_id)
 
     config = await get_datasource_runtime_config(datasource_id, tenant_id, db)
-    # Scoped to this one schema — see discover_schema()'s docstring. The
-    # unscoped call enumerates every schema on the instance and was what made
-    # detect-deviations/reconcile time out on an Oracle instance backing
-    # several schemas, blocking the one tool that reconciles stale annotations.
-    live = await discover_schema(config, schema_name)
-    namespace = next(
-        (ns for ns in live.get("namespaces", []) if ns.get("name") == schema_name),
-        None,
-    )
-    if namespace is None:
+    # ONE query for the whole schema: every table/view plus its columns.
+    #
+    # This used to be discover_schema() followed by inspect_table_columns()
+    # once per live table. That is a round trip per table, and each Oracle
+    # columns() call carries four correlated ALL_CONSTRAINTS subqueries drift
+    # never reads — on a 239-table ORBHRM schema it ran well past the browser's
+    # 20s request ceiling, so the UI reported "signal is aborted without
+    # reason" while the backend carried on. Drift only compares column NAME and
+    # TYPE, so the snapshot omits the key-role work entirely. Its type strings
+    # are byte-identical to columns() (see EngineDriver.schema_columns), so the
+    # stored data_type baselines still compare cleanly.
+    live_columns = await discover_schema_columns(config, schema_name)
+    if not live_columns:
         # Fail loudly. If this silently returned an empty table set instead,
         # every currently-tracked table would look "dropped" and reconcile
         # would mass-mark the entire schema stale on the next call.
@@ -192,10 +194,7 @@ async def _scan(
     # TableAnnotation doesn't distinguish tables from views — TableCard and
     # TableAnnotationView already treat both identically — so both are
     # annotatable "table_name" candidates here.
-    live_table_names: set[str] = (
-        {t["name"] for t in namespace.get("tables", [])}
-        | {v["name"] for v in namespace.get("views", [])}
-    )
+    live_table_names: set[str] = set(live_columns)
 
     tbl_rows = (await db.execute(
         select(TableAnnotation).where(
@@ -268,12 +267,17 @@ async def _scan(
     type_changed:    list[dict] = []
 
     for tname in sorted(n for n in live_table_names if n not in dropped_table_set):
-        try:
-            live_cols = await inspect_table_columns(config, schema_name, tname)
-        except Exception as exc:
+        live_cols = live_columns[tname]
+        if not live_cols:
+            # The object exists but the connected user can see none of its
+            # columns. Treating that as "zero columns" would report EVERY
+            # stored column of it as dropped (and reconcile would stale them),
+            # so there is nothing trustworthy to diff — skip it, as the old
+            # per-table failure path did.
             logger.warning(
-                "Skipping column diff for %s.%s — live column inspection failed: %s",
-                schema_name, tname, exc,
+                "Skipping column diff for %s.%s — no columns visible to the "
+                "connected database user",
+                schema_name, tname,
             )
             continue
 

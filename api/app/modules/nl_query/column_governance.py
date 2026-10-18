@@ -191,6 +191,20 @@ class ColumnGovernance:
             )
         return col in self._masked_any or col in self._restricted_any
 
+    def origin_should_mask(self, table: str, column: Optional[str]) -> bool:
+        """
+        Whether a value ORIGINATING from (table, column) must be redacted —
+        the origin-based check sql_validator.map_output_origins feeds.
+
+        `column=None` means "some column of this table, unknown which" (a `*`
+        inside a CTE, an expression that could not be bound): masked when the
+        table has ANY governed column. Over-masks on doubt, the module's rule.
+        """
+        t = (table or "").lower()
+        if column is None:
+            return bool(self.masked.get(t)) or bool(self.restricted.get(t))
+        return self.should_mask(column, table)
+
 
 _EMPTY = ColumnGovernance({}, {})
 
@@ -347,6 +361,7 @@ def mask_rows(
     *,
     column_sources: Optional[dict[str, set[str]]] = None,
     query_tables:   Optional[list[str]] = None,
+    column_origins: Optional[dict[str, set[tuple[str, Optional[str]]]]] = None,
 ) -> tuple[list[list], list[str]]:
     """
     Redact values in any returned column that is governed.
@@ -380,6 +395,16 @@ def mask_rows(
         return rows, []
 
     def _governed(name: str) -> bool:
+        # ORIGIN CHECK FIRST (2026-10-18). The rungs below match the OUTPUT
+        # name, so a renamed value — `SELECT name AS x FROM applicant`, or a
+        # column renamed inside a CTE and selected again outside it — escaped
+        # masking (governance holds `name`, the result says `x`). The origins
+        # (sql_validator.map_output_origins) name the SOURCE column. This only
+        # ever ADDS masking: if the origins say mask, mask; otherwise the
+        # existing name-based rungs still decide, unchanged.
+        origins = (column_origins or {}).get((name or "").lower())
+        if origins and any(governance.origin_should_mask(t, c) for t, c in origins):
+            return True
         sources = (column_sources or {}).get((name or "").lower())
         if sources:
             return any(governance.should_mask(name, t) for t in sources)

@@ -59,7 +59,7 @@ every remaining slot. Consequences, all deliberate:
   * _MAX_PROMOTIONS caps how much of the final context one model call can
     decide, so a confidently wrong answer cannot evict the whole fused head.
 
-Off by default (`settings.retrieval_llm_rerank_enabled`). It adds an LLM call
+The existing default is ON (`settings.retrieval_llm_rerank_enabled`). It adds an LLM call
 to the critical path of every question — roughly 1-3s against the ~100ms of a
 local embedding — which is a real cost that has to be earned by measurement,
 not assumed.
@@ -131,6 +131,10 @@ async def _catalogue(
     tenant_id:     str,
     tables:        list[str],
     db:            AsyncSession,
+    *,
+    allowed_tables=None,
+    clearance=None,
+    include_incoming: bool = False,
 ) -> str:
     """
     The compact structural index — STAIR's "table of contents" for a schema.
@@ -143,6 +147,14 @@ async def _catalogue(
     inference possible at all. Without them the model has no way to know that
     PYLEVAPR reaches PYCODMAS only through PYEMPMAS.
     """
+    from app.modules.nl_query.trusted_graph import load_column_visibility, load_trusted_relationships
+    visibility = await load_column_visibility(datasource_id, schema_name, tenant_id, db,
+        allowed_tables=allowed_tables, clearance=clearance)
+    visible, _ = visibility
+    canonical = {t.casefold(): t for t in visible}
+    tables = list(dict.fromkeys(canonical[t.casefold()] for t in tables if t.casefold() in canonical))
+    if not tables:
+        return ""
     rows = (await db.execute(
         text("""
             SELECT table_name, heading_text
@@ -154,33 +166,33 @@ async def _catalogue(
     )).all()
     headings = {r[0]: (r[1] or "") for r in rows}
 
-    fks = (await db.execute(
-        text("""
-            SELECT from_table, from_column, to_table, to_column, join_rule
-            FROM table_relationships
-            WHERE datasource_id = CAST(:ds AS uuid) AND tenant_id = :tid
-              AND schema_name = :schema
-              AND (from_table = ANY(:names) OR to_table = ANY(:names))
-            ORDER BY from_table, from_column, to_table, to_column
-        """),
-        {"ds": datasource_id, "tid": tenant_id, "schema": schema_name, "names": tables},
-    )).all()
+    fks = await load_trusted_relationships(datasource_id, schema_name, tenant_id, db,
+        allowed_tables=allowed_tables, clearance=clearance, visibility=visibility)
 
-    # join_rule (migration 0014) carries TRANSFORMED joins that from_column /
+    # join_condition (migration 025) carries TRANSFORMED joins that from_column /
     # to_column structurally cannot express — ORBHRM's PYCODMAS lookup is
     # reached by PYHDRCDE || PYSOFCDE, and the plain column pair renders as
     # "PYDIVCDE -> PYCODMAS.PYSOFCDE", which is a join that resolves ZERO rows.
     # Showing the rule instead of the column pair is the difference between
     # telling the model the truth and telling it something measurably false.
     by_table: dict[str, list[str]] = {}
-    for f_t, f_c, t_t, t_c, rule in fks:
-        by_table.setdefault(f_t, []).append(
-            rule.strip() if rule and rule.strip() else f"{f_c} -> {t_t}.{t_c}"
-        )
+    for edge in fks:
+        f_t, f_c, t_t, t_c, rule = (edge.get(k) for k in
+            ("from_table", "from_column", "to_table", "to_column", "join_condition"))
+        if f_t in tables:
+            # Retain legacy outgoing authorized neighbors even when they are
+            # outside the candidate pool; parsing still forbids promoting them.
+            by_table.setdefault(f_t, []).append(
+                rule.strip() if rule and rule.strip() else f"{f_c} -> {t_t}.{t_c}")
+        if include_incoming and t_t in tables:
+            # Expanded-pool experiments expose both graph directions. Keep
+            # legacy/shadow catalogue layout identical apart from safety fixes.
+            by_table.setdefault(t_t, []).append(
+                rule.strip() if rule and rule.strip() else f"{t_c} <- {f_t}.{f_c}")
 
     out = []
     for t in tables:                      # keep the fused order; it is a prior
-        head = headings.get(t, f"TABLE: {t}").strip()
+        head = (headings.get(t) or f"TABLE: {t}\nSCHEMA: {schema_name}").strip()
         out.append(head)
         for j in by_table.get(t, [])[:8]:  # a few keys, not a firehose
             out.append(f"  JOINS: {j}")
@@ -219,6 +231,11 @@ async def rerank_tables(
     fused:         list[str],
     top_k:         int,
     db:            AsyncSession,
+    protected_tables=None,
+    allowed_tables=None,
+    clearance=None,
+    candidate_depth: Optional[int] = None,
+    enabled: Optional[bool] = None,
 ) -> tuple[list[str], dict]:
     """
     Reorder `fused` so tables the model judges necessary come first.
@@ -228,18 +245,35 @@ async def rerank_tables(
     with a table retrieval did not rank.
     """
     diag: dict = {"used": False, "picked": [], "promoted": [], "reason": ""}
+    fused = list(dict.fromkeys(fused))
+    if allowed_tables is not None:
+        permitted = {t.casefold() for t in allowed_tables}
+        fused = [t for t in fused if t.casefold() in permitted]
+    lookup = {t.casefold(): t for t in fused}
+    protected = {lookup[t.casefold()] for t in protected_tables or () if t.casefold() in lookup}
+    if len(protected) > top_k:
+        raise ValueError("retrieval_insufficient: protected tables exceed table ceiling")
+    protected_order = [t for t in fused if t in protected]
+    fallback = protected_order + [t for t in fused if t not in protected]
+    fallback = fallback[:top_k]
+    diag["protected"] = protected_order
 
-    if not settings.retrieval_llm_rerank_enabled:
+    if not (settings.retrieval_llm_rerank_enabled if enabled is None else enabled):
         diag["reason"] = "disabled"
-        return fused[:top_k], diag
+        return fallback, diag
     if len(fused) <= top_k:
         # Nothing to rescue: every candidate already fits in the prompt.
         diag["reason"] = "no candidates below the cut"
-        return fused[:top_k], diag
+        return fallback, diag
 
-    candidates = fused[:_CANDIDATE_DEPTH]
+    depth = _CANDIDATE_DEPTH if candidate_depth is None else max(top_k,min(36,int(candidate_depth)))
+    candidates = fused[:depth]
+    candidates += [t for t in protected_order if t not in candidates]
+    candidates = candidates[:36]
     try:
-        catalogue = await _catalogue(datasource_id, schema_name, tenant_id, candidates, db)
+        catalogue = await _catalogue(datasource_id, schema_name, tenant_id, candidates, db,
+            allowed_tables=allowed_tables, clearance=clearance,
+            include_incoming=depth > _CANDIDATE_DEPTH)
         llm = await get_chat(
             purpose=_PURPOSE,           # see _PURPOSE
             tenant_id=tenant_id, db=db, num_predict=_NUM_PREDICT,
@@ -251,16 +285,17 @@ async def rerank_tables(
     except Exception as exc:
         # Fail OPEN to today's behaviour. Retrieval already produced a usable
         # ranking; an unavailable re-ranker must cost latency, never an answer.
-        logger.warning("Table re-rank skipped (%s) — using the fused ranking.", exc)
+        logger.warning("Table re-rank skipped (%s) — using the fused ranking.", type(exc).__name__)
         diag["reason"] = f"error: {type(exc).__name__}"
-        return fused[:top_k], diag
+        return fallback, diag
 
     if not picked:
         diag["reason"] = "model named no candidate"
-        return fused[:top_k], diag
+        return fallback, diag
 
     promoted = [t for t in picked[:_MAX_PROMOTIONS]]
-    ordering = promoted + [t for t in fused if t not in promoted]
+    ordering = protected_order + [t for t in promoted if t not in protected]
+    ordering += [t for t in fused if t not in ordering]
     final = ordering[:top_k]
 
     diag.update(

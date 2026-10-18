@@ -171,6 +171,31 @@ class EngineDriver(ABC):
         """
 
     @abstractmethod
+    async def schema_columns(self, schema_name: str) -> dict[str, list[dict]]:
+        """
+        Every table/view in ONE schema together with its columns, in ONE query:
+            {table_name: [{"name": str, "type": str}, ...]}   (ordinal order)
+
+        This is the bulk form schema-drift detection needs. Calling `inspect()`
+        and then `columns()` once per table costs one round trip PER TABLE, and
+        each `columns()` call carries four correlated constraint subqueries
+        (PK / FK / fk_table / fk_column) that drift detection never reads —
+        measured to blow through the browser's 20s request ceiling on a
+        239-table Oracle schema. Drift only compares name and type, so this
+        deliberately omits the key-role subqueries entirely.
+
+        CONTRACT — the `type` string MUST be byte-identical to what `columns()`
+        produces for the same column. `column_annotations.data_type` was
+        written from `columns()`; any formatting difference here would report
+        every column in the schema as `type_changed`.
+
+        Objects with no visible columns are still returned (with `[]`), so the
+        caller can tell "table exists, columns not visible" apart from "table
+        does not exist" — conflating the two would mass-report dropped columns.
+        Object set matches `inspect()` for the same schema.
+        """
+
+    @abstractmethod
     async def discover_relationships(self, schema_name: str) -> list[dict]:
         """
         Discover all FK relationships defined in the schema.
@@ -481,6 +506,56 @@ class PostgresDriver(EngineDriver):
                 }
                 for row in rows
             ]
+        finally:
+            await self._release()
+
+    async def schema_columns(self, schema_name: str) -> dict[str, list[dict]]:
+        conn = await self._connect()
+        try:
+            # tables LEFT JOIN columns: one pass over the schema, and a table
+            # with no visible columns still appears (column_name IS NULL).
+            # The `type` CASE is a verbatim copy of columns() — see the ABC
+            # docstring for why it must not drift from it.
+            rows = await conn.fetch("""
+                SELECT
+                    t.table_name AS table_name,
+                    c.column_name AS name,
+                    CASE
+                        WHEN c.data_type = 'character varying'
+                            THEN 'VARCHAR(' || COALESCE(c.character_maximum_length::text, '') || ')'
+                        WHEN c.data_type = 'character'
+                            THEN 'CHAR(' || COALESCE(c.character_maximum_length::text, '') || ')'
+                        WHEN c.data_type IN ('numeric', 'decimal')
+                            THEN UPPER(c.data_type)
+                              || '(' || COALESCE(c.numeric_precision::text, '')
+                              || CASE WHEN c.numeric_scale IS NOT NULL
+                                     THEN ',' || c.numeric_scale::text ELSE '' END
+                              || ')'
+                        WHEN c.data_type = 'integer'     THEN 'INTEGER'
+                        WHEN c.data_type = 'bigint'      THEN 'BIGINT'
+                        WHEN c.data_type = 'smallint'    THEN 'SMALLINT'
+                        WHEN c.data_type = 'real'        THEN 'REAL'
+                        WHEN c.data_type = 'double precision' THEN 'DOUBLE PRECISION'
+                        WHEN c.data_type = 'boolean'     THEN 'BOOLEAN'
+                        WHEN c.data_type = 'text'        THEN 'TEXT'
+                        WHEN c.data_type = 'date'        THEN 'DATE'
+                        WHEN c.data_type = 'timestamp without time zone' THEN 'TIMESTAMP'
+                        WHEN c.data_type = 'timestamp with time zone'    THEN 'TIMESTAMPTZ'
+                        WHEN c.data_type = 'uuid'        THEN 'UUID'
+                        WHEN c.data_type = 'jsonb'       THEN 'JSONB'
+                        WHEN c.data_type = 'json'        THEN 'JSON'
+                        ELSE UPPER(c.data_type)
+                    END AS type
+                FROM information_schema.tables t
+                LEFT JOIN information_schema.columns c
+                       ON c.table_schema = t.table_schema
+                      AND c.table_name   = t.table_name
+                WHERE t.table_schema = $1
+                ORDER BY t.table_name, c.ordinal_position
+            """, schema_name)
+            return _group_schema_columns(
+                (r["table_name"], r["name"], r["type"]) for r in rows
+            )
         finally:
             await self._release()
 
@@ -821,6 +896,51 @@ class OracleDriver(EngineDriver):
         finally:
             await self._release()
 
+    async def schema_columns(self, schema_name: str) -> dict[str, list[dict]]:
+        conn = await self._connect()
+        try:
+            cursor = conn.cursor()
+            try:
+                # One pass: ALL_OBJECTS (the same TABLE/VIEW set inspect()
+                # lists) LEFT JOIN ALL_TAB_COLUMNS. This also replaces
+                # inspect()'s correlated per-row column COUNT(*), which was
+                # the other half of drift detection's runtime. The `type`
+                # CASE is a verbatim copy of columns() — see the ABC
+                # docstring for why it must not drift from it.
+                #
+                # Rows per owner are in the low thousands, so fetch in big
+                # batches rather than the driver default of 100 per round trip.
+                cursor.arraysize = 2000
+                await cursor.execute("""
+                    SELECT
+                        ao.object_name AS table_name,
+                        atc.column_name AS name,
+                        CASE
+                            WHEN atc.data_type = 'NUMBER' AND atc.data_precision IS NOT NULL
+                                THEN 'NUMBER(' || atc.data_precision
+                                  || CASE WHEN atc.data_scale IS NOT NULL AND atc.data_scale != 0
+                                          THEN ',' || atc.data_scale ELSE '' END
+                                  || ')'
+                            WHEN atc.data_type = 'NUMBER' THEN 'NUMBER'
+                            WHEN atc.data_type IN ('VARCHAR2','NVARCHAR2','CHAR','NCHAR')
+                                THEN atc.data_type || '(' || atc.char_length || ')'
+                            ELSE atc.data_type
+                        END AS type
+                    FROM all_objects ao
+                    LEFT JOIN all_tab_columns atc
+                           ON atc.owner      = ao.owner
+                          AND atc.table_name = ao.object_name
+                    WHERE ao.owner       = UPPER(:schema_name)
+                      AND ao.object_type IN ('TABLE', 'VIEW')
+                    ORDER BY ao.object_name, atc.column_id
+                """, schema_name=schema_name)
+                rows = await cursor.fetchall()
+            finally:
+                cursor.close()
+            return _group_schema_columns((r[0], r[1], r[2]) for r in rows)
+        finally:
+            await self._release()
+
     async def key_columns(self, schema_name: str) -> dict[tuple[str, str], tuple[bool, bool]]:
         conn = await self._connect()
         try:
@@ -930,6 +1050,9 @@ class MSSQLDriver(EngineDriver):
 
     async def columns(self, schema_name: str, table_name: str) -> list[dict]:
         return await asyncio.to_thread(self._sync_columns, schema_name, table_name)
+
+    async def schema_columns(self, schema_name: str) -> dict[str, list[dict]]:
+        return await asyncio.to_thread(self._sync_schema_columns, schema_name)
 
     async def key_columns(self, schema_name: str) -> dict[tuple[str, str], tuple[bool, bool]]:
         return await asyncio.to_thread(self._sync_key_columns, schema_name)
@@ -1241,6 +1364,44 @@ class MSSQLDriver(EngineDriver):
         finally:
             conn.close()
 
+    def _sync_schema_columns(self, schema_name: str) -> dict[str, list[dict]]:
+        conn = self._connect()
+        try:
+            cursor = conn.cursor()
+            try:
+                # See PostgresDriver.schema_columns — same shape, T-SQL dialect.
+                # The `type` CASE is a verbatim copy of _sync_columns().
+                cursor.execute("""
+                    SELECT
+                        t.TABLE_NAME AS table_name,
+                        c.COLUMN_NAME AS name,
+                        CASE
+                            WHEN c.DATA_TYPE IN ('numeric','decimal')
+                                THEN UPPER(c.DATA_TYPE) + '('
+                                  + CAST(c.NUMERIC_PRECISION AS VARCHAR)
+                                  + ',' + CAST(ISNULL(c.NUMERIC_SCALE, 0) AS VARCHAR)
+                                  + ')'
+                            WHEN c.DATA_TYPE IN ('nvarchar','varchar','char','nchar','binary','varbinary')
+                                THEN UPPER(c.DATA_TYPE) + '('
+                                  + CASE WHEN c.CHARACTER_MAXIMUM_LENGTH = -1 THEN 'MAX'
+                                         ELSE CAST(c.CHARACTER_MAXIMUM_LENGTH AS VARCHAR) END
+                                  + ')'
+                            ELSE UPPER(c.DATA_TYPE)
+                        END AS type
+                    FROM INFORMATION_SCHEMA.TABLES t
+                    LEFT JOIN INFORMATION_SCHEMA.COLUMNS c
+                           ON c.TABLE_SCHEMA = t.TABLE_SCHEMA
+                          AND c.TABLE_NAME   = t.TABLE_NAME
+                    WHERE t.TABLE_SCHEMA = ?
+                    ORDER BY t.TABLE_NAME, c.ORDINAL_POSITION
+                """, schema_name)
+                rows = cursor.fetchall()
+            finally:
+                cursor.close()
+            return _group_schema_columns((r[0], r[1], r[2]) for r in rows)
+        finally:
+            conn.close()
+
     def _sync_key_columns(self, schema_name: str) -> dict[tuple[str, str], tuple[bool, bool]]:
         conn = self._connect()
         try:
@@ -1398,6 +1559,41 @@ async def inspect_table_columns(
     )
 
 
+# Ceiling for the one-query schema snapshot used by drift detection. Deliberately
+# BELOW the browser's 20s request ceiling (web/lib/utils/auth-fetch.utils.ts,
+# REQUEST_TIMEOUT_MS) rather than at _SCHEMA_TIMEOUT: if the database is slow,
+# the server must answer with a readable error first. Letting the browser abort
+# instead gives the user "signal is aborted without reason", leaves the backend
+# working on a request nobody is waiting for, and holds a connection from the
+# browser's small per-origin pool — the exact starvation that ceiling exists to
+# bound. That ceiling therefore stays at 20s; this is what keeps us under it.
+_SCHEMA_SNAPSHOT_TIMEOUT = 15
+
+
+async def discover_schema_columns(
+    config: dict,
+    schema_name: str,
+) -> dict[str, list[dict]]:
+    """
+    Every table/view in one schema with its columns, in ONE database query —
+    see EngineDriver.schema_columns() for the contract. Replaces the
+    discover_schema() + inspect_table_columns()-per-table pattern in drift
+    detection, which cost one round trip per table.
+    """
+    driver = _get_driver(config)
+    try:
+        return await asyncio.wait_for(
+            driver.schema_columns(schema_name),
+            timeout=_SCHEMA_SNAPSHOT_TIMEOUT,
+        )
+    except asyncio.TimeoutError:
+        raise TimeoutError(
+            f"Reading the column metadata for schema '{schema_name}' took longer "
+            f"than {_SCHEMA_SNAPSHOT_TIMEOUT}s. The database is reachable but its "
+            f"data-dictionary views are responding slowly; try again shortly."
+        ) from None
+
+
 async def discover_key_columns(
     config: dict,
     schema_name: str,
@@ -1481,6 +1677,26 @@ def _row_get(row: Any, key: str, default: Any = None) -> Any:
 #
 # This ensures the frontend receives identical JSON
 # regardless of database engine.
+
+def _group_schema_columns(rows) -> dict[str, list[dict]]:
+    """
+    Fold flat `(table_name, column_name, type)` rows — as produced by the
+    tables-LEFT-JOIN-columns queries behind `EngineDriver.schema_columns()` —
+    into `{table_name: [{"name", "type"}, ...]}`.
+
+    A table with no visible columns arrives as one row whose column_name is
+    NULL; it is kept as an empty list rather than dropped, so the caller can
+    distinguish "exists, columns not visible" from "does not exist". Row order
+    is preserved, which is the ordinal order the queries sort by.
+    """
+    grouped: dict[str, list[dict]] = {}
+    for table_name, column_name, col_type in rows:
+        cols = grouped.setdefault(str(table_name), [])
+        if column_name is None:
+            continue
+        cols.append({"name": str(column_name), "type": str(col_type)})
+    return grouped
+
 
 def _build_result(rows: list, *, schema_col: str, name_col: str, type_col: str, count_col: str) -> dict:
     namespaces: dict[str, dict] = {}

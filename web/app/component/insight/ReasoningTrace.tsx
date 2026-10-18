@@ -59,6 +59,7 @@ const NEXT_STEP: Record<string, string> = {
   intent_classifier: "Opening the datasource",
   context_loader:    "Searching the schema for relevant tables",
   table_selector:    "Working out the SQL",
+  retrieval_sufficiency: "Working out the SQL",
   sql_generator:     "Making sure it only reads data",
   safety_validator:  "Checking the columns and syntax exist",
   syntax_validator:  "Re-reading it against what you asked",

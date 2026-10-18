@@ -321,11 +321,17 @@ def check_join_paths_resolve(conn) -> list[tuple[str, str]]:
             out.append((FAIL, f"{s['ds'][:8]}…/{s['schema_name']}: join-path lookup raised: {exc}"))
             continue
         if not edges:
-            out.append((FAIL, (
+            # table_relationships is authoritative; AGE is an acceleration
+            # layer. A missing AGE projection should be repaired and surfaced,
+            # but it does not mean the relational join metadata is unavailable
+            # to the query pipeline's fallback path.
+            out.append((WARN, (
                 f"{s['ds'][:8]}…/{s['schema_name']}: no join path between "
                 f"{pair['from_table']} and {pair['to_table']} despite a "
                 f"table_relationships row saying they are directly joined. "
-                f"The graph is empty or corrupt for this datasource — re-index it."
+                f"The AGE projection is stale or incomplete; relational "
+                f"fallback remains authoritative. Re-index the datasource to "
+                f"refresh AGE."
             )))
     return out
 

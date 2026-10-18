@@ -55,6 +55,8 @@ Services flush(), never commit() — get_db() auto-commits on clean return.
 """
 from __future__ import annotations
 
+from app.modules.annotations.normalized import TABLE_FIELDS, COLUMN_FIELDS, metadata_values, has_metadata, apply_metadata
+
 import json
 import logging
 from datetime import datetime, timezone
@@ -76,8 +78,16 @@ from app.modules.annotations.schemas import (
     ExportCounts,
     ExportSource,
     ExportedColumn,
+    ExportedQueryRule,
     ExportedRelationship,
     ExportedTable,
+)
+from app.db.models.query_rule import QueryRule
+from app.modules.query_rules.rendering import (
+    QueryRuleInvalid,
+    UnknownTriggerTables,
+    resolve_trigger_tables,
+    validate_rule_fields,
 )
 from app.modules.annotations.service import (
     _parse_uuid,
@@ -136,7 +146,11 @@ def build_export_filename(datasource_name: Optional[str], schema_name: str) -> s
 
 
 def column_has_content(
-    annotation: Optional[str], pii_flag: bool, sensitivity_tag: Optional[str]
+    annotation: Optional[str],
+    pii_flag: bool,
+    sensitivity_tag: Optional[str],
+    data_quality_flag: Optional[str] = None,
+    coverage_note: Optional[str] = None,
 ) -> bool:
     """
     Is there anything a human wrote here?
@@ -147,7 +161,12 @@ def column_has_content(
     118-table schema this is the difference between exporting 2,095 columns and
     a few hundred.
     """
-    return bool((annotation or "").strip() or pii_flag or sensitivity_tag)
+    # Format v2: a data-quality flag or note is human-authored content too — a
+    # column whose ONLY annotation is "masked, not real data" must travel.
+    return bool(
+        (annotation or "").strip() or pii_flag or sensitivity_tag
+        or data_quality_flag or (coverage_note or "").strip()
+    )
 
 
 def merge_field(existing: Any, incoming: Any) -> Any:
@@ -294,6 +313,117 @@ def plan_relationship_inserts(
     )
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Datasource query rules (format v5) — pure helpers
+# ─────────────────────────────────────────────────────────────────────────────
+
+def rule_visible_to(trigger_tables: Optional[list[str]], allowed_tables: Optional[set[str]],
+                    required_tables: Optional[list[str]] = None) -> bool:
+    """
+    May a caller with these table grants export / import / replace this rule?
+
+    'always' rules (no triggers) are visible to anyone who may touch the
+    schema. A 'tables' rule is visible only if EVERY trigger is permitted:
+    exporting it would otherwise reveal an ungranted table's name, the same
+    reason a relationship needs both endpoints permitted. The rule's
+    required_tables (2026-10-18) name tables just the same, so they count too.
+    """
+    if allowed_tables is None:
+        return True
+    return all(t in allowed_tables for t in [*(trigger_tables or []), *(required_tables or [])])
+
+
+def plan_rule_import(
+    rules: list[ExportedQueryRule],
+    known_tables: set[str],
+    allowed_tables: Optional[set[str]] = None,
+) -> tuple[list[dict], list[str], list[str]]:
+    """
+    Validate every rule of a file against the TARGET and split them into
+    (clean rule dicts to write, "Title (reason)" strings for skipped ones,
+    "Title: T1, T2" strings for required tables removed from kept rules).
+
+    Uses the API's own validator (query_rules.rendering), so a rule the API
+    would reject is never written by import either. A rule whose trigger
+    tables do not exist in the target — `known_tables` is the target's
+    current_tables(), the same set the API checks against — is DROPPED and
+    reported rather than failing the whole file: a dictionary import must not
+    be blocked by one rule about a table this database does not have.
+
+    REQUIRED TABLES (format v6, 2026-10-18) are softer: an unknown name is
+    REMOVED from that rule's list and reported, the rule itself is kept — a
+    rule's text is still useful guidance without one of its tables, whereas a
+    rule whose TRIGGER does not exist could never apply. A file without the
+    key (v1-v5) is marked `_required_present=False`, so merge keeps the
+    target's stored list and create stores none.
+    """
+    clean_rules: list[dict] = []
+    skipped: list[str] = []
+    removed_required: list[str] = []
+    seen_titles: set[str] = set()
+    canonical = {t.casefold(): t for t in known_tables}
+    for rule in rules:
+        title = (rule.title or "").strip() or "(untitled)"
+        try:
+            clean = validate_rule_fields(rule.model_dump())
+            if clean["scope"] == "tables":
+                clean["trigger_tables"] = resolve_trigger_tables(clean["trigger_tables"], known_tables)
+            kept, unknown = [], []
+            for name in clean.get("required_tables") or []:
+                match = canonical.get(name.casefold())
+                if match is None:
+                    unknown.append(name)
+                elif match not in kept:
+                    kept.append(match)
+            clean["required_tables"] = kept or None
+            clean["_required_present"] = "required_tables" in rule.model_fields_set
+            if unknown:
+                removed_required.append(f"{title}: {', '.join(unknown)}")
+        except UnknownTriggerTables as exc:
+            skipped.append(f"{title} (trigger table(s) not in this database: {', '.join(exc.names)})")
+            continue
+        except QueryRuleInvalid as exc:
+            skipped.append(f"{title} (invalid: {exc})")
+            continue
+        if not rule_visible_to(clean["trigger_tables"], allowed_tables, clean["required_tables"]):
+            skipped.append(f"{title} (a trigger or required table is outside your table permissions)")
+            continue
+        if clean["title"] in seen_titles:
+            skipped.append(f"{title} (duplicate title in the file)")
+            continue
+        seen_titles.add(clean["title"])
+        clean_rules.append(clean)
+    return clean_rules, skipped, removed_required
+
+
+def merge_rule_into(row: Any, clean: dict) -> bool:
+    """
+    MERGE one validated file rule onto an existing row with the same title.
+    Returns True when anything changed.
+
+    "Never blank a field": text fields go through merge_field, so an absent
+    example_sql in the file keeps the target's. scope + trigger_tables move
+    TOGETHER (they are one decision — validate_rule_fields guarantees they are
+    consistent), and enabled / priority take the file's values, which are
+    always stated (they are not blanks). required_tables changes only when the
+    file states the key (`_required_present`); a v1-v5 file keeps the stored
+    list.
+    """
+    def snapshot():
+        return (row.rule_text, row.example_sql, row.scope, list(row.trigger_tables or []),
+                row.enabled, row.priority, list(getattr(row, "required_tables", None) or []))
+    before = snapshot()
+    row.rule_text = merge_field(row.rule_text, clean["rule_text"])
+    row.example_sql = merge_field(row.example_sql, clean["example_sql"])
+    row.scope = clean["scope"]
+    row.trigger_tables = clean["trigger_tables"]
+    row.enabled = clean["enabled"]
+    row.priority = clean["priority"]
+    if clean.get("_required_present", True):
+        row.required_tables = clean.get("required_tables")
+    return snapshot() != before
+
+
 def build_export_envelope(
     *,
     tables: list[TableAnnotation],
@@ -302,6 +432,7 @@ def build_export_envelope(
     datasource_name: Optional[str],
     engine: Optional[str],
     schema_name: str,
+    query_rules: Optional[list[Any]] = None,
 ) -> dict:
     """
     Assemble the file from already-loaded rows. Pure, so the format is testable
@@ -314,7 +445,8 @@ def build_export_envelope(
     """
     cols_by_table: dict[str, list[ExportedColumn]] = {}
     for col in columns:
-        if not column_has_content(col.annotation, col.pii_flag, col.sensitivity_tag):
+        if not column_has_content(col.annotation, col.pii_flag, col.sensitivity_tag,
+                                  col.data_quality_flag, col.coverage_note) and not has_metadata(col, COLUMN_FIELDS):
             continue
         cols_by_table.setdefault(col.table_name, []).append(
             ExportedColumn(
@@ -322,10 +454,20 @@ def build_export_envelope(
                 annotation=col.annotation,
                 pii_flag=bool(col.pii_flag),
                 sensitivity_tag=col.sensitivity_tag,
+                data_quality_flag=col.data_quality_flag,
+                coverage_note=col.coverage_note,
+                **metadata_values(col, COLUMN_FIELDS),
             )
         )
 
     described = {t.table_name: t.description for t in tables}
+    normalized = {t.table_name: metadata_values(t, TABLE_FIELDS) for t in tables}
+    # Format v2 — table-level data-quality flags travel with the description.
+    table_dq = {
+        t.table_name: (t.data_quality_flag, t.coverage_note)
+        for t in tables
+        if t.data_quality_flag or (t.coverage_note or "").strip()
+    }
     # Union: tables with a description, plus tables that only have column work.
     all_names = sorted(set(described) | set(cols_by_table))
 
@@ -333,13 +475,15 @@ def build_export_envelope(
     for name in all_names:
         description = described.get(name)
         cols = cols_by_table.get(name, [])
-        if not (description or "").strip() and not cols:
+        dq_flag, dq_note = table_dq.get(name, (None, None))
+        if not (description or "").strip() and not cols and not dq_flag and not (dq_note or "").strip() and not any(normalized.get(name, {}).values()):
             # Nothing a human wrote. Exporting it would create a content-free
             # stub on the target, which is exactly what is_indexable_table
             # exists to keep out of the retrieval index.
             continue
         out_tables.append(
-            ExportedTable(table_name=name, description=description, columns=cols)
+            ExportedTable(table_name=name, description=description, columns=cols,
+                          data_quality_flag=dq_flag, coverage_note=dq_note, **normalized.get(name, {}))
         )
 
     out_rels = [
@@ -350,8 +494,27 @@ def build_export_envelope(
             to_column=r.to_column,
             relationship_type=r.relationship_type,
             discovery_method=r.discovery_method or "manual",
+            join_condition=r.join_condition,
         )
         for r in relationships
+    ]
+
+    # Format v5 — every rule of the scope, disabled ones included (a disabled
+    # rule is still curated content), ordered as they render. `query_rules is
+    # None` (rules could not be read) stays None in the file.
+    out_rules = None if query_rules is None else [
+        ExportedQueryRule(
+            title=r.title,
+            rule_text=r.rule_text,
+            example_sql=r.example_sql,
+            scope=r.scope,
+            trigger_tables=list(r.trigger_tables) if r.trigger_tables else None,
+            # Format v6 (2026-10-18). getattr: rows from a DB without 0025.
+            required_tables=list(getattr(r, "required_tables", None) or []) or None,
+            enabled=bool(r.enabled),
+            priority=int(r.priority),
+        )
+        for r in sorted(query_rules, key=lambda r: (int(r.priority), r.title))
     ]
 
     envelope = AnnotationExport(
@@ -369,9 +532,13 @@ def build_export_envelope(
             tables=len(out_tables),
             columns=sum(len(t.columns) for t in out_tables),
             relationships=len(out_rels),
+            query_rules=len(out_rules or []),
         ),
         tables=out_tables,
         relationships=out_rels,
+        # [] states "the source had no rules", which `replace` honours by
+        # clearing the target's; None (unreadable) says nothing.
+        query_rules=out_rules,
     )
     return envelope.model_dump(mode="json")
 
@@ -447,6 +614,24 @@ async def export_schema_annotations(
         )
     )).scalars().all()
 
+    # Format v5 — the schema's query rules, limited to those the caller may
+    # see (rule_visible_to): a 'tables' rule names its trigger tables.
+    # Savepointed and fail-soft: on a database that has not run migration 0024
+    # yet the export still succeeds, WITHOUT a rules array (None — "this file
+    # says nothing about rules"), so a later `replace` import cannot mistake
+    # the failure for "the source had no rules" and wipe the target's.
+    rule_rows: Optional[list[QueryRule]]
+    try:
+        async with db.begin_nested():
+            rule_rows = list((await db.execute(
+                select(QueryRule).where(*scope(QueryRule)).order_by(QueryRule.priority, QueryRule.title)
+            )).scalars().all())
+        rule_rows = [r for r in rule_rows
+                     if rule_visible_to(r.trigger_tables, allowed_tables, getattr(r, "required_tables", None))]
+    except Exception as exc:  # noqa: BLE001 — rules are optional in an export
+        logger.warning("Annotation export: query rules could not be read (%s); exported without them.", exc)
+        rule_rows = None
+
     envelope = build_export_envelope(
         tables=list(tbl_rows),
         columns=list(col_rows),
@@ -454,6 +639,7 @@ async def export_schema_annotations(
         datasource_name=datasource_name,
         engine=engine,
         schema_name=schema_name,
+        query_rules=rule_rows,
     )
 
     # Pretty-printed: the whole deployment's annotation text is ~180 KB, so
@@ -475,6 +661,75 @@ async def export_schema_annotations(
 # ─────────────────────────────────────────────────────────────────────────────
 # Import
 # ─────────────────────────────────────────────────────────────────────────────
+
+async def _import_query_rules(
+    *,
+    ds_uuid,
+    datasource_id: str,
+    schema_name: str,
+    tenant_id: str,
+    rules: Optional[list[ExportedQueryRule]],
+    replace: bool,
+    allowed_tables: Optional[set[str]],
+    db: AsyncSession,
+) -> tuple[dict, list[str], list[str]]:
+    """
+    Write a file's query rules (format v5; required_tables since v6). Runs LAST, after the annotation
+    phases have flushed, so a trigger table whose annotation arrives in this
+    same file already counts as a current table of the target.
+
+      * `rules is None` (a v1-v4 file, or an export that could not read rules)
+        -> nothing at all happens, even in `replace`: the file says nothing
+        about rules, so it must not wipe them.
+      * replace -> the schema's rules the caller may see are deleted first.
+      * merge   -> upsert by title (exact — the same key as the unique
+        constraint); a field the file leaves blank never erases the target's.
+      * a rule whose trigger tables do not exist in the target is skipped and
+        reported (plan_rule_import), never written.
+    """
+    counts = {"query_rules_created": 0, "query_rules_updated": 0, "query_rules_deleted": 0}
+    if rules is None:
+        return counts, [], []
+
+    def visible(row) -> bool:
+        return rule_visible_to(row.trigger_tables, allowed_tables, getattr(row, "required_tables", None))
+
+    scope = (QueryRule.datasource_id == ds_uuid, QueryRule.tenant_id == tenant_id,
+             QueryRule.schema_name == schema_name)
+    existing = list((await db.execute(select(QueryRule).where(*scope))).scalars().all())
+
+    if replace:
+        for row in existing:
+            # A restricted caller cannot delete a rule it could not see.
+            if visible(row):
+                await db.delete(row)
+                counts["query_rules_deleted"] += 1
+        await db.flush()
+        existing = [r for r in existing if not visible(r)]
+
+    # Lazy import, as in query_rules.service: current_tables lives in the
+    # retrieval stack, which this module must not load at import time.
+    from app.modules.nl_query.hierarchical_retrieval import current_tables
+    known = await current_tables(str(datasource_id), schema_name, tenant_id, db)
+    clean_rules, skipped, removed_required = plan_rule_import(rules, known, allowed_tables)
+
+    by_title = {r.title: r for r in existing}
+    for clean in clean_rules:
+        row = by_title.get(clean["title"])
+        if row is None:
+            clean = {k: v for k, v in clean.items() if not k.startswith("_")}
+            db.add(QueryRule(datasource_id=ds_uuid, tenant_id=tenant_id, schema_name=schema_name,
+                             created_by="annotation-import", updated_by="annotation-import", **clean))
+            counts["query_rules_created"] += 1
+        elif not visible(row):
+            # Same title exists but names a table the caller may not see.
+            skipped.append(f"{clean['title']} (an existing rule with this title is outside your permissions)")
+        elif merge_rule_into(row, clean):
+            row.updated_by = "annotation-import"
+            counts["query_rules_updated"] += 1
+    await db.flush()
+    return counts, skipped, removed_required
+
 
 async def import_schema_annotations(
     *,
@@ -632,7 +887,9 @@ async def import_schema_annotations(
             # mirroring put_table_annotations. A column-only table legitimately
             # has no parent, and inventing an empty one would produce exactly
             # the content-free stub is_indexable_table exists to exclude.
-            if not (tbl.description or "").strip():
+            # (Format v2: a data-quality flag is also content worth a row.)
+            if not (tbl.description or "").strip() and not tbl.data_quality_flag \
+                    and not (tbl.coverage_note or "").strip() and not has_metadata(tbl, TABLE_FIELDS):
                 continue
             new_row = TableAnnotation(
                 datasource_id=ds_uuid,
@@ -640,14 +897,20 @@ async def import_schema_annotations(
                 schema_name=schema_name,
                 table_name=tbl.table_name,
                 description=tbl.description,
+                data_quality_flag=tbl.data_quality_flag,
+                coverage_note=tbl.coverage_note,
+                **metadata_values(tbl, TABLE_FIELDS),
             )
             db.add(new_row)
             existing_tables[tbl.table_name] = new_row
             counts["tables_created"] += 1
         else:
-            merged = merge_field(row.description, tbl.description)
-            if merged != row.description:
-                row.description = merged
+            before_t = (row.description, row.data_quality_flag, row.coverage_note)
+            row.description = merge_field(row.description, tbl.description)
+            row.data_quality_flag = merge_field(row.data_quality_flag, tbl.data_quality_flag)
+            row.coverage_note = merge_field(row.coverage_note, tbl.coverage_note)
+            normalized_changed = apply_metadata(row, tbl, TABLE_FIELDS, merge=True)
+            if normalized_changed or (row.description, row.data_quality_flag, row.coverage_note) != before_t:
                 counts["tables_updated"] += 1
 
     # Flush so freshly-created rows have ids for the soft links below.
@@ -690,13 +953,17 @@ async def import_schema_annotations(
                     annotation=col.annotation,
                     pii_flag=bool(col.pii_flag),
                     sensitivity_tag=col.sensitivity_tag,
+                    data_quality_flag=col.data_quality_flag,
+                    coverage_note=col.coverage_note,
+                    **metadata_values(col, COLUMN_FIELDS),
                     # .get(), never [] — a miss means leave NULL, which is a
                     # documented legitimate state for this soft link.
                     table_annotation_id=ids_by_name.get(tbl.table_name),
                 ))
                 counts["columns_created"] += 1
             else:
-                before = (row.annotation, row.pii_flag, row.sensitivity_tag)
+                before = (row.annotation, row.pii_flag, row.sensitivity_tag,
+                          row.data_quality_flag, row.coverage_note)
                 row.annotation = merge_field(row.annotation, col.annotation)
                 # A False pii_flag in the file is "not stated", not "revoke it":
                 # merge never takes something away. Clearing a PII flag is a
@@ -704,14 +971,18 @@ async def import_schema_annotations(
                 if col.pii_flag:
                     row.pii_flag = True
                 row.sensitivity_tag = merge_field(row.sensitivity_tag, col.sensitivity_tag)
+                row.data_quality_flag = merge_field(row.data_quality_flag, col.data_quality_flag)
+                row.coverage_note = merge_field(row.coverage_note, col.coverage_note)
                 if row.table_annotation_id is None:
                     row.table_annotation_id = ids_by_name.get(tbl.table_name)
-                if (row.annotation, row.pii_flag, row.sensitivity_tag) != before:
+                normalized_changed = apply_metadata(row, col, COLUMN_FIELDS, merge=True)
+                if normalized_changed or (row.annotation, row.pii_flag, row.sensitivity_tag,
+                        row.data_quality_flag, row.coverage_note) != before:
                     counts["columns_updated"] += 1
 
     # ── Phase 4 — relationships ──────────────────────────────────────────────
-    existing_keys = {
-        relationship_key(r.from_table, r.from_column, r.to_table, r.to_column)
+    existing_rels = {
+        relationship_key(r.from_table, r.from_column, r.to_table, r.to_column): r
         for r in (await db.execute(
             select(TableRelationship).where(
                 TableRelationship.datasource_id == ds_uuid,
@@ -720,6 +991,21 @@ async def import_schema_annotations(
             )
         )).scalars().all()
     }
+    existing_keys = set(existing_rels)
+
+    # Format v2 — a join condition in the file is MERGED onto an already-
+    # existing relationship that has none (field-level merge: never overwrite
+    # a condition the target already has). Such an edge is otherwise skipped
+    # as a duplicate.
+    for rel in document.relationships:
+        rule = (rel.join_condition or "").strip()
+        if not rule:
+            continue
+        existing_row = existing_rels.get(
+            relationship_key(rel.from_table, rel.from_column, rel.to_table, rel.to_column)
+        )
+        if existing_row is not None and not (existing_row.join_condition or "").strip():
+            existing_row.join_condition = rule
 
     # Which tables may a relationship REFERENCE? Deliberately NOT `targets`.
     #
@@ -765,6 +1051,7 @@ async def import_schema_annotations(
             to_column=rel.to_column,
             relationship_type=rel.relationship_type,
             discovery_method=rel.discovery_method,
+            join_condition=(rel.join_condition or "").strip() or None,
             # Derived, never carried: one source of truth beats two that can
             # disagree. Only a 'manual' edge is not machine-discovered.
             is_discovered=(rel.discovery_method != "manual"),
@@ -774,6 +1061,17 @@ async def import_schema_annotations(
         counts["relationships_created"] += 1
 
     await db.flush()
+
+    # ── Phase 5 — datasource query rules (format v5) ─────────────────────────
+    rule_counts, skipped_rules, removed_required = await _import_query_rules(
+        ds_uuid=ds_uuid, datasource_id=datasource_id, schema_name=schema_name,
+        tenant_id=tenant_id, rules=document.query_rules, replace=replace,
+        allowed_tables=allowed_tables, db=db,
+    )
+    if skipped_rules:
+        warnings.append(
+            f"{len(skipped_rules)} query rule(s) were not imported — see skipped_query_rules."
+        )
 
     unknown_names, unknown_trunc = _cap(skipped_unknown_tables)
     unauth_names, unauth_trunc = _cap(skipped_unauthorized)
@@ -811,6 +1109,11 @@ async def import_schema_annotations(
         "skipped_relationships_unresolved": unresolved_names,
         "skipped_relationships_unauthorized": rel_unauth_names,
         "imported_unverified_relationships": unverified_names,
+        **rule_counts,
+        "skipped_query_rules": skipped_rules[:MAX_REPORTED_NAMES],
+        # "Title: T1, T2" — rule-required tables not in this database, removed
+        # from that rule's list (the rule itself was kept). Format v6.
+        "skipped_rule_required_tables": removed_required[:MAX_REPORTED_NAMES],
         "skipped_truncated": (
             unknown_trunc or unauth_trunc or unresolved_trunc
             or rel_unauth_trunc or unverified_trunc

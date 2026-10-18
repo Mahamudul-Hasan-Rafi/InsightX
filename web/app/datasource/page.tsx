@@ -16,7 +16,11 @@ import Spinner from "@/app/component/common/Spinner";
 import DBLogo from "@/app/component/datasource/DBLogo";
 import SchemaDiscoveryTab from "@/app/component/datasource/SchemaDiscoveryTab";
 import SchemaDriftTab from "@/app/component/datasource/SchemaDriftTab";
+import CodeDomainsTab from "@/app/component/datasource/CodeDomainsTab";
+import QueryRulesTab from "@/app/component/datasource/QueryRulesTab";
 import ConnectionModal from "@/app/component/datasource/ConnectionModal";
+import StructuredAnnotationEditor from "@/app/component/datasource/StructuredAnnotationEditor";
+import { annotationMetadataDraft, annotationMetadataPatch, type MetadataDraft } from "@/lib/utils/annotation-metadata.utils";
 import { useAuth } from "@/app/component/auth/AuthProvider";
 import {
   getAllowedTableNames,
@@ -37,6 +41,7 @@ import {
   getSchemaRelationships,
   postSchemaRelationship,
   deleteSchemaRelationship,
+  patchSchemaRelationshipJoinRule,
   postSyncRelationships,
   postGenerateAnnotations,
   getDriftSummary,
@@ -59,6 +64,8 @@ import type {
   RelationshipListResult,
   RelationshipType,
   SensitivityTag,
+  DataQualityFlag,
+  RelationshipJoinRulePatch,
   DriftSummaryResult,
   AnnotationImportResult,
   DriftSummaryTable,
@@ -290,6 +297,41 @@ function TableCard({
 
 /* ─── Table Browser — Card Grid with Pagination & Search ─── */
 
+/**
+ * The peer tabs of the table browser. Stored in the `tab` query param (see the
+ * page's setNav) so refresh/Back land on the same sub-view. "codes" is the
+ * value-grounding Code Domains tab (ORBHRM accuracy plan, Phase B1); "rules"
+ * is the datasource Query Rules tab (curated conventions rendered into the
+ * SQL prompt — see QueryRulesTab.tsx).
+ */
+type BrowserTab = "tables" | "discovery" | "drift" | "codes" | "rules";
+
+/**
+ * Per-column governance draft in the annotation editor: PII + sensitivity,
+ * plus the data-quality flag and its note (ORBHRM accuracy plan, Phase C1).
+ * All four are loaded together and saved together via "Save annotations".
+ */
+type GovernanceDraft = {
+  pii_flag: boolean;
+  sensitivity_tag: SensitivityTag | null;
+  data_quality_flag: DataQualityFlag | null;
+  coverage_note: string;
+};
+
+const EMPTY_GOVERNANCE: GovernanceDraft = {
+  pii_flag: false,
+  sensitivity_tag: null,
+  data_quality_flag: null,
+  coverage_note: "",
+};
+
+/** Labels for the data-quality select (Phase C1). */
+const DATA_QUALITY_OPTIONS: { value: DataQualityFlag; label: string }[] = [
+  { value: "masked_constant", label: "Masked (constant)" },
+  { value: "stale", label: "Stale" },
+  { value: "deprecated", label: "Deprecated" },
+];
+
 function TableBrowserView({
   source,
   onBack,
@@ -307,8 +349,8 @@ function TableBrowserView({
   /** Controlled by the page, which stores it in the `tab` query param so a
    *  refresh or a Back press lands on the same sub-view. Also what the
    *  schema_drift notification deep link targets. */
-  tab: "tables" | "discovery" | "drift";
-  onTabChange: (next: "tables" | "discovery" | "drift") => void;
+  tab: BrowserTab;
+  onTabChange: (next: BrowserTab) => void;
   /** Controlled by the page via the `page` query param — same reasoning as
    *  `tab` above: this component unmounts whenever a table is opened (the
    *  parent swaps in TableAnnotationView) and remounts fresh on Back, so a
@@ -897,6 +939,8 @@ function TableBrowserView({
           importResult.skipped_relationships_unresolved.length > 0 ||
           importResult.skipped_relationships_unauthorized.length > 0 ||
           importResult.imported_unverified_relationships.length > 0 ||
+          importResult.skipped_query_rules.length > 0 ||
+          (importResult.skipped_rule_required_tables ?? []).length > 0 ||
           importResult.skipped_relationships_duplicate > 0) && (
           <div
             className="card card-pad"
@@ -1027,6 +1071,29 @@ function TableBrowserView({
               </div>
             )}
 
+            {/* Query rules (export format v5) whose trigger tables are not in
+                this database are dropped rather than written — a rule that
+                could never fire. Named, like skipped tables. */}
+            {/* Rule-required tables this database lacks were removed from
+                their rule's list (format v6); the rules themselves were kept. */}
+            {(importResult.skipped_rule_required_tables ?? []).length > 0 && (
+              <div style={{ fontSize: 12.5, marginBottom: 6 }}>
+                <strong>Required tables removed from {importResult.skipped_rule_required_tables.length} rule(s)</strong>
+                {" "}— not present in this database:{" "}
+                <span className="mono">{importResult.skipped_rule_required_tables.slice(0, 6).join("; ")}</span>
+              </div>
+            )}
+
+            {importResult.skipped_query_rules.length > 0 && (
+              <div style={{ fontSize: 12.5, marginBottom: 6 }}>
+                <strong>{importResult.skipped_query_rules.length} query rule(s) skipped</strong>
+                {" "}— <span className="mono">
+                  {importResult.skipped_query_rules.slice(0, 6).join("; ")}
+                  {importResult.skipped_query_rules.length > 6 ? " …" : ""}
+                </span>
+              </div>
+            )}
+
             {importResult.skipped_relationships_duplicate > 0 && (
               <div style={{ fontSize: 12.5, marginBottom: 6 }}>
                 {importResult.skipped_relationships_duplicate} relationship(s) already
@@ -1072,6 +1139,22 @@ function TableBrowserView({
             </span>
           )}
         </button>
+        {/* Value grounding (ORBHRM accuracy plan, B1): declared code-lookup
+            tables and their domain catalog. */}
+        <button
+          className={`tab${tab === "codes" ? " active" : ""}`}
+          onClick={() => setTab("codes")}
+        >
+          Code Domains
+        </button>
+        {/* Datasource query rules: short conventions the data team writes
+            once and every SQL prompt for this schema then reads. */}
+        <button
+          className={`tab${tab === "rules" ? " active" : ""}`}
+          onClick={() => setTab("rules")}
+        >
+          Query Rules
+        </button>
       </div>
 
       {/* Page-level drift banner (US 116892). The per-table banner inside
@@ -1115,6 +1198,10 @@ function TableBrowserView({
 
       {tab === "discovery" ? (
         <SchemaDiscoveryTab source={source} schema={schema} />
+      ) : tab === "codes" ? (
+        <CodeDomainsTab source={source} schema={schema} />
+      ) : tab === "rules" ? (
+        <QueryRulesTab source={source} schema={schema} canEdit={canEdit} />
       ) : tab === "drift" ? (
         <SchemaDriftTab
           source={source}
@@ -1408,12 +1495,17 @@ function TableAnnotationView({
   // shape/lifecycle exactly (loaded together, saved together via the same
   // "Save annotations" button and PUT endpoint) so the two stay in sync.
   const [governanceDrafts, setGovernanceDrafts] = useState<
-    Record<
-      string,
-      { pii_flag: boolean; sensitivity_tag: SensitivityTag | null }
-    >
+    Record<string, GovernanceDraft>
   >({});
   const [tableDesc, setTableDesc] = useState("");
+  const [tableMetadataDraft, setTableMetadataDraft] = useState<MetadataDraft>(() => annotationMetadataDraft());
+  const [columnMetadataDrafts, setColumnMetadataDrafts] = useState<Record<string, MetadataDraft>>({});
+  // Table-level data-quality flag + note (Phase C1) — e.g. a table that stopped
+  // receiving data. Saved with the description.
+  const [tableDqFlag, setTableDqFlag] = useState<DataQualityFlag | null>(null);
+  const [tableDqNote, setTableDqNote] = useState("");
+  // Join rule being edited on an EXISTING relationship (Phase C2): id -> draft.
+  const [editingRule, setEditingRule] = useState<{ id: string; text: string } | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
@@ -1467,6 +1559,8 @@ function TableAnnotationView({
   } = useSWR<TableAnnotationResult>(
     getTableAnnotations(source.id, schema, table.name),
     get,
+    // Switching to reference material and back must not reseed unsaved edits.
+    { revalidateOnFocus: false, revalidateOnReconnect: false },
   );
   const {
     data: relData,
@@ -1522,20 +1616,25 @@ function TableAnnotationView({
   useEffect(() => {
     if (!annotData) return;
     setTableDesc(annotData.description ?? "");
+    setTableMetadataDraft(annotationMetadataDraft(annotData));
+    setTableDqFlag(annotData.data_quality_flag ?? null);
+    setTableDqNote(annotData.coverage_note ?? "");
     const drafts: Record<string, string> = {};
-    const governance: Record<
-      string,
-      { pii_flag: boolean; sensitivity_tag: SensitivityTag | null }
-    > = {};
+    const governance: Record<string, GovernanceDraft> = {};
+    const structured: Record<string, MetadataDraft> = {};
     annotData.column_annotations.forEach((a) => {
+      structured[a.column_name] = annotationMetadataDraft(a);
       drafts[a.column_name] = a.annotation ?? "";
       governance[a.column_name] = {
         pii_flag: a.pii_flag ?? false,
         sensitivity_tag: a.sensitivity_tag ?? null,
+        data_quality_flag: a.data_quality_flag ?? null,
+        coverage_note: a.coverage_note ?? "",
       };
     });
     setAnnotationDrafts(drafts);
     setGovernanceDrafts(governance);
+    setColumnMetadataDrafts(structured);
   }, [annotData]);
 
   const { trigger: triggerSaveAnnotations, isMutating: saving } =
@@ -1614,13 +1713,30 @@ function TableAnnotationView({
     setSavedOk(false);
     try {
       const payload: TableAnnotationPutPayload = {
-        description: tableDesc.trim() || null,
-        annotations: columnMeta.map((col) => ({
-          column_name: col.name,
-          annotation: annotationDrafts[col.name]?.trim() || null,
-          pii_flag: governanceDrafts[col.name]?.pii_flag ?? false,
-          sensitivity_tag: governanceDrafts[col.name]?.sensitivity_tag ?? null,
-        })),
+        ...annotationMetadataPatch(tableMetadataDraft, annotData, "table"),
+        ...(tableDesc !== (annotData?.description ?? "") ? { description: tableDesc.trim() || null } : {}),
+        ...(tableDqFlag !== (annotData?.data_quality_flag ?? null) ? { data_quality_flag: tableDqFlag } : {}),
+        ...(tableDqNote !== (annotData?.coverage_note ?? "") ? { coverage_note: tableDqNote.trim() || null } : {}),
+        annotations: columnMeta.flatMap((col) => {
+          const stored = annotationByColumn[col.name];
+          const governance = governanceDrafts[col.name] ?? EMPTY_GOVERNANCE;
+          let structured;
+          try {
+            structured = annotationMetadataPatch(columnMetadataDrafts[col.name] ?? annotationMetadataDraft(), stored, "column");
+          } catch (error) {
+            throw new Error(`${col.name}: ${error instanceof Error ? error.message : "Invalid metadata"}`);
+          }
+          const annotation = annotationDrafts[col.name] ?? "";
+          const patch = {
+            ...structured,
+            ...(annotation !== (stored?.annotation ?? "") ? { annotation: annotation.trim() || null } : {}),
+            ...(governance.pii_flag !== (stored?.pii_flag ?? false) ? { pii_flag: governance.pii_flag } : {}),
+            ...(governance.sensitivity_tag !== (stored?.sensitivity_tag ?? null) ? { sensitivity_tag: governance.sensitivity_tag } : {}),
+            ...(governance.data_quality_flag !== (stored?.data_quality_flag ?? null) ? { data_quality_flag: governance.data_quality_flag } : {}),
+            ...(governance.coverage_note !== (stored?.coverage_note ?? "") ? { coverage_note: governance.coverage_note.trim() || null } : {}),
+          };
+          return Object.keys(patch).length ? [{ column_name: col.name, ...patch }] : [];
+        }),
       };
       const saved = await triggerSaveAnnotations(payload);
       if (saved) mutateAnnotations(saved, { revalidate: false });
@@ -1716,13 +1832,21 @@ function TableAnnotationView({
       return;
     setRelSaving(true);
     try {
-      const created = await triggerAddRelationship(newRel);
+      const created = await triggerAddRelationship({
+        ...newRel,
+        join_condition: newRel.join_condition?.trim() || null,
+      });
       if (created) {
+        // The backend is idempotent: re-adding an existing relationship (e.g.
+        // to attach a join rule) returns THAT row, so replace rather than
+        // append or the list shows a duplicate.
         mutateRelationships(
           (prev) =>
             prev && {
               ...prev,
-              relationships: [...prev.relationships, created],
+              relationships: prev.relationships.some((r) => r.id === created.id)
+                ? prev.relationships.map((r) => (r.id === created.id ? created : r))
+                : [...prev.relationships, created],
             },
           { revalidate: false },
         );
@@ -1734,6 +1858,7 @@ function TableAnnotationView({
         to_table: "",
         to_column: "",
         relationship_type: "many-to-one",
+        join_condition: "",
       });
     } catch (err) {
       const msg =
@@ -1765,19 +1890,41 @@ function TableAnnotationView({
     }
   }
 
-  /** Patches one column's PII flag / sensitivity tag in local draft state (not yet saved). */
+  /**
+   * Phase C2 — save (or clear, when blank) one relationship's join rule. Takes
+   * effect immediately; it is not part of "Save annotations".
+   */
+  async function saveJoinRule(relId: string, text: string) {
+    try {
+      const updated = await patch<Relationship, RelationshipJoinRulePatch>(
+        patchSchemaRelationshipJoinRule(source.id, schema, relId),
+        { join_condition: text.trim() || null },
+      );
+      mutateRelationships(
+        (prev) =>
+          prev && {
+            ...prev,
+            relationships: prev.relationships.map((r) => (r.id === relId ? updated : r)),
+          },
+        { revalidate: false },
+      );
+      setEditingRule(null);
+      toast.success(text.trim() ? "Join rule saved." : "Join rule cleared.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to save join rule");
+    }
+  }
+
+  /** Patches one column's governance draft (PII, sensitivity, data quality) — not yet saved. */
   function updateGovernance(
     columnName: string,
-    patch: Partial<{
-      pii_flag: boolean;
-      sensitivity_tag: SensitivityTag | null;
-    }>,
+    patch: Partial<GovernanceDraft>,
   ) {
     setGovernanceDrafts((prev) => ({
       ...prev,
       [columnName]: {
-        pii_flag: prev[columnName]?.pii_flag ?? false,
-        sensitivity_tag: prev[columnName]?.sensitivity_tag ?? null,
+        ...EMPTY_GOVERNANCE,
+        ...prev[columnName],
         ...patch,
       },
     }));
@@ -1933,6 +2080,40 @@ function TableAnnotationView({
             disabled={!canEdit}
             style={{ width: "100%", resize: "vertical", fontSize: 13 }}
           />
+          {/* Phase C1 — table-level data quality. A stale or deprecated table
+              gets a warning in the SQL prompt and a caveat on any answer
+              computed from it. */}
+          <div className="row" style={{ gap: 8, marginTop: 10, alignItems: "center" }}>
+            <span className="faint" style={{ fontSize: 12 }}>Data quality</span>
+            <select
+              className="select"
+              style={{ fontSize: 12, padding: "4px 8px" }}
+              value={tableDqFlag ?? ""}
+              onChange={(e) => setTableDqFlag((e.target.value || null) as DataQualityFlag | null)}
+              disabled={!canEdit}
+            >
+              <option value="">No known issue</option>
+              {DATA_QUALITY_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>{o.label}</option>
+              ))}
+            </select>
+            {tableDqFlag && (
+              <input
+                className="input"
+                style={{ flex: 1, minWidth: 220, fontSize: 12, padding: "4px 8px" }}
+                placeholder="e.g. No data after 2023-11 — use PYATNYER instead"
+                value={tableDqNote}
+                onChange={(e) => setTableDqNote(e.target.value)}
+                disabled={!canEdit}
+              />
+            )}
+          </div>
+          {!metaLoading && !metaError && <details style={{ marginTop: 16 }}>
+            <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 13 }}>Structured table metadata</summary>
+            <StructuredAnnotationEditor kind="table" draft={tableMetadataDraft}
+              disabled={!canEdit || tableIsStale || saving}
+              onChange={patch => setTableMetadataDraft(prev => ({ ...prev, ...patch }))} />
+          </details>}
         </div>
       </div>
 
@@ -2001,7 +2182,7 @@ function TableAnnotationView({
                   overflow:hidden the Sensitivity/Status columns were simply
                   clipped away with no way to reach them. */}
                 <div className="card table-scroll">
-                  <table className="annot-table" style={{ minWidth: 720 }}>
+                  <table className="annot-table" style={{ minWidth: 900 }}>
                     <thead>
                       <tr>
                         <th style={{ width: "22%", minWidth: 140 }}>Column</th>
@@ -2016,6 +2197,12 @@ function TableAnnotationView({
                         <th style={{ width: 150, minWidth: 130 }}>
                           Sensitivity
                         </th>
+                        <th
+                          style={{ width: 180, minWidth: 160 }}
+                          title="Masked / stale / deprecated data — warns the SQL model and caveats answers"
+                        >
+                          Data quality
+                        </th>
                         <th style={{ width: 80, textAlign: "center" }}>
                           Status
                         </th>
@@ -2024,10 +2211,8 @@ function TableAnnotationView({
                     <tbody>
                       {columnMeta.map((col) => {
                         const val = annotationDrafts[col.name] ?? "";
-                        const governance = governanceDrafts[col.name] ?? {
-                          pii_flag: false,
-                          sensitivity_tag: null as SensitivityTag | null,
-                        };
+                        const governance: GovernanceDraft =
+                          governanceDrafts[col.name] ?? EMPTY_GOVERNANCE;
                         // Schema deviation tracking (US 116892) — read straight
                         // from the fetched annotation row, not the editable drafts.
                         const rowNeedsReview =
@@ -2156,6 +2341,16 @@ function TableAnnotationView({
                                   </button>
                                 )}
                               </div>
+                              <details style={{ marginTop: 8, minWidth: 260 }}>
+                                <summary style={{ cursor: "pointer", fontSize: 12, color: "var(--text-secondary)" }}>
+                                  Structured metadata
+                                </summary>
+                                <StructuredAnnotationEditor kind="column" draft={columnMetadataDrafts[col.name] ?? annotationMetadataDraft()}
+                                  disabled={!canEdit || saving}
+                                  onChange={patch => setColumnMetadataDrafts(prev => ({ ...prev,
+                                    [col.name]: { ...(prev[col.name] ?? annotationMetadataDraft()), ...patch },
+                                  }))} />
+                              </details>
                             </td>
                             <td style={{ textAlign: "center" }}>
                               {/* PII flag toggle — persisted via the same "Save annotations"
@@ -2199,8 +2394,40 @@ function TableAnnotationView({
                                 <option value="restricted">Restricted</option>
                               </select>
                             </td>
+                            <td>
+                              {/* Phase C1 — data-quality flag + note, saved with
+                                the rest of the row via "Save annotations". */}
+                              <select
+                                className="select"
+                                style={{ fontSize: 12, padding: "4px 8px", width: "100%" }}
+                                value={governance.data_quality_flag ?? ""}
+                                onChange={(e) =>
+                                  updateGovernance(col.name, {
+                                    data_quality_flag: (e.target.value || null) as DataQualityFlag | null,
+                                  })
+                                }
+                                disabled={!canEdit}
+                              >
+                                <option value="">No known issue</option>
+                                {DATA_QUALITY_OPTIONS.map((o) => (
+                                  <option key={o.value} value={o.value}>{o.label}</option>
+                                ))}
+                              </select>
+                              {governance.data_quality_flag && (
+                                <input
+                                  className="input"
+                                  style={{ fontSize: 11.5, padding: "3px 6px", width: "100%", marginTop: 4 }}
+                                  placeholder="Note, e.g. constant 1 for every row"
+                                  value={governance.coverage_note}
+                                  onChange={(e) =>
+                                    updateGovernance(col.name, { coverage_note: e.target.value })
+                                  }
+                                  disabled={!canEdit}
+                                />
+                              )}
+                            </td>
                             <td style={{ textAlign: "center" }}>
-                              {val.trim() ? (
+                              {val.trim() || Object.values(columnMetadataDrafts[col.name] ?? {}).some(value => value.trim()) ? (
                                 <Icon
                                   name="check"
                                   size={15}
@@ -2302,6 +2529,12 @@ function TableAnnotationView({
                           >
                             {a.sensitivity_tag ?? "Unclassified"}
                           </td>
+                          <td
+                            className="mono"
+                            style={{ fontSize: 12, color: "var(--text-faint)" }}
+                          >
+                            {a.data_quality_flag ?? "—"}
+                          </td>
                           <td style={{ textAlign: "center" }}>
                             <div
                               className="row"
@@ -2382,7 +2615,8 @@ function TableAnnotationView({
           )}
 
           {tableRelationships.map((r) => (
-            <div key={r.id} className="rel-row">
+            <div key={r.id}>
+            <div className="rel-row">
               <span className="mono" style={{ flex: 1 }}>
                 {r.from_table}
                 <span style={{ color: "var(--text-faint)" }}>.</span>
@@ -2429,6 +2663,43 @@ function TableAnnotationView({
                   <Icon name="x" size={13} />
                 </button>
               )}
+              {/* Phase C2 — attach / edit a transformed-join rule. */}
+              <button
+                className="icon-btn"
+                title={r.join_condition ? "Edit join rule" : "Add a join rule (for transformed joins)"}
+                onClick={() => setEditingRule({ id: r.id, text: r.join_condition ?? "" })}
+                disabled={!canEdit}
+                style={{ color: "var(--text-faint)", background: "none", border: "none", padding: "3px 6px" }}
+              >
+                <Icon name="edit" size={13} />
+              </button>
+            </div>
+            {editingRule?.id === r.id ? (
+              <div style={{ margin: "4px 0 10px" }}>
+                <textarea
+                  className="input mono"
+                  rows={3}
+                  style={{ width: "100%", fontSize: 12 }}
+                  placeholder="e.g. PYCODMAS.PYHDRCDE || PYCODMAS.PYSOFCDE = PYEMPMAS.PYCATCDE AND PYCODMAS.PYHDRCDE = 'CT'"
+                  value={editingRule.text}
+                  onChange={(e) => setEditingRule({ id: r.id, text: e.target.value })}
+                />
+                <div className="row" style={{ gap: 8, justifyContent: "flex-end", marginTop: 6 }}>
+                  <button className="btn btn-ghost btn-sm" onClick={() => setEditingRule(null)}>Cancel</button>
+                  <button className="btn btn-primary btn-sm" onClick={() => saveJoinRule(r.id, editingRule.text)}>
+                    Save rule
+                  </button>
+                </div>
+              </div>
+            ) : r.join_condition ? (
+              <div
+                className="mono faint"
+                style={{ fontSize: 11.5, margin: "0 0 8px 4px", whiteSpace: "pre-wrap" }}
+                title="Shown to the SQL model instead of the plain column equality"
+              >
+                join rule: {r.join_condition}
+              </div>
+            ) : null}
             </div>
           ))}
 
@@ -2518,6 +2789,19 @@ function TableAnnotationView({
                     />
                   </div>
                 </div>
+              </div>
+              <div className="field" style={{ margin: "0 0 12px" }}>
+                <label style={{ fontSize: 11.5 }}>
+                  Join rule (optional) — for joins that are not a plain column equality
+                </label>
+                <textarea
+                  className="input mono"
+                  rows={2}
+                  style={{ width: "100%", fontSize: 12 }}
+                  placeholder="e.g. PYCODMAS.PYHDRCDE || PYCODMAS.PYSOFCDE = PYEMPMAS.PYCATCDE AND PYCODMAS.PYHDRCDE = 'CT'"
+                  value={newRel.join_condition ?? ""}
+                  onChange={(e) => setNewRel((p) => ({ ...p, join_condition: e.target.value }))}
+                />
               </div>
               <div className="between">
                 <div className="field" style={{ margin: 0 }}>
@@ -2717,8 +3001,10 @@ function DataSourcePageInner() {
   const deepLinkDsId = searchParams.get("ds");
   const tableParam = searchParams.get("table");
   const tabParam = searchParams.get("tab");
-  const activeTab: "tables" | "discovery" | "drift" =
-    tabParam === "drift" || tabParam === "discovery" ? tabParam : "tables";
+  const activeTab: BrowserTab =
+    tabParam === "drift" || tabParam === "discovery" || tabParam === "codes" || tabParam === "rules"
+      ? tabParam
+      : "tables";
   // Columns/Relationships inside the annotation view. Its own param so it
   // can't collide with the browser's `tab`.
   const subParam = searchParams.get("sub");

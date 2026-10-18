@@ -92,10 +92,14 @@ def test_the_two_callers_make_the_same_retry_decision():
     """sql_generator and syntax_validator must prune on the same attempts, or
     the two sets diverge exactly when a retry is in flight."""
     from app.modules.nl_query.agent.nodes import sql_generator, syntax_validator
-    gen = inspect.getsource(sql_generator)
-    val = inspect.getsource(syntax_validator)
-    assert 'state.get("retry_count")' in gen
-    assert 'state.get("retry_count")' in val
+    import ast
+    # Both callers share the broader retry policy, including execution/critic
+    # recovery. Checking the call avoids depending on whitespace or a local
+    # retry_count expression that no longer covers every regeneration path.
+    for module in (sql_generator, syntax_validator):
+        calls = [node for node in ast.walk(ast.parse(inspect.getsource(module)))
+                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)]
+        assert any(call.func.id == "any_generation_retry" for call in calls)
 
 
 # ── the matcher ──────────────────────────────────────────────────────────────
@@ -165,11 +169,15 @@ def test_the_generator_actually_calls_build_schema_context_correctly():
     import inspect
     from app.modules.nl_query.agent.nodes import sql_generator
 
-    src = inspect.getsource(sql_generator)
-    assert "clearance=Clearance.from_state(state),\n        question=_prune_question,\n    )" in src, (
-        "question must be an argument of build_schema_context, not of "
-        "Clearance.from_state"
-    )
+    import ast
+    src = ast.parse(inspect.getsource(sql_generator))
+    call = next(node for node in ast.walk(src) if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute) and node.func.attr == "build_schema_context")
+    keywords = {keyword.arg: keyword.value for keyword in call.keywords}
+    assert isinstance(keywords["question"], ast.Name) and keywords["question"].id == "_prune_question"
+    clearance_call = keywords["clearance"]
+    assert isinstance(clearance_call, ast.Call) and clearance_call.func.attr == "from_state"
+    assert not clearance_call.keywords and len(clearance_call.args) == 1
     # And prove it against the real signature rather than the text.
     from app.modules.nl_query.context_builder import build_schema_context
     from app.core.clearance import Clearance

@@ -52,6 +52,7 @@ from app.modules.nl_query.sql_validator import (
     _DIALECT_MAP,
     find_unauthorized_tables,
     map_output_columns,
+    map_output_origins,
 )
 
 logger = logging.getLogger(__name__)
@@ -103,7 +104,8 @@ async def load_previous_result_meta(conversation_id: str, db: AsyncSession) -> P
     return PreviousResultMeta(True, int(msg.row_count or 0), tuple(msg.columns))
 
 
-def tables_permitted(sql: str, allowed_tables: Optional[set[str]], engine: str) -> bool:
+def tables_permitted(sql: str, allowed_tables: Optional[set[str]], engine: str,
+                     schema_name: Optional[str] = None) -> bool:
     """Current table grants still cover every table the stored SQL reads."""
     if allowed_tables is None:
         return True                                  # unrestricted (admin)
@@ -114,7 +116,8 @@ def tables_permitted(sql: str, allowed_tables: Optional[set[str]], engine: str) 
             return False
     except Exception:
         return False                                 # fail closed — see module docstring
-    return not find_unauthorized_tables(sql, allowed_tables, engine=engine)
+    # schema_name: <schema>.DUAL is Oracle's dummy table (2026-10-18).
+    return not find_unauthorized_tables(sql, allowed_tables, engine=engine, schema_name=schema_name)
 
 
 def choose_visualization(
@@ -173,7 +176,7 @@ async def load_reusable_result(
         )
     )).scalar_one_or_none() or "postgresql"
 
-    if not tables_permitted(source.sql or "", allowed_tables, engine):
+    if not tables_permitted(source.sql or "", allowed_tables, engine, schema_name):
         logger.warning(
             "Previous result %s not reused: its tables are no longer all permitted for this user.", source.id,
         )
@@ -185,7 +188,9 @@ async def load_reusable_result(
     columns = list(source.columns or [])
     if not governance.is_empty:
         col_sources, query_tables, _ = map_output_columns(source.sql or "", engine=engine)
-        rows, _ = mask_rows(columns, rows, governance, column_sources=col_sources, query_tables=query_tables)
+        # column_origins: a renamed value is masked by its source column (2026-10-18).
+        rows, _ = mask_rows(columns, rows, governance, column_sources=col_sources, query_tables=query_tables,
+                            column_origins=map_output_origins(source.sql or "", engine=engine))
 
     latest = (await db.execute(
         select(ChatMessage)

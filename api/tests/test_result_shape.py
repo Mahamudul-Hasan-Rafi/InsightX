@@ -227,7 +227,8 @@ def test_v1_runs_before_the_llm_critic():
     from pathlib import Path
     src = (Path(__file__).resolve().parents[1] / "app" / "modules" / "nl_query"
            / "agent" / "nodes" / "semantic_critic.py").read_text(encoding="utf8")
-    assert src.index("check_cartesian_join(sql)") < src.index("if not is_hard_query(sql)")
+    # The call now also passes primary keys and the engine (2026-10-18).
+    assert src.index("cartesian = check_cartesian_join(") < src.index("if not is_hard_query(sql)")
 
 
 # ── Few-shot sizing (example-query context lever) ────────────────────────────

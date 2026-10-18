@@ -3,8 +3,9 @@ agent/nodes/table_selector.py
 ──────────────────────────────
 Selects which tables are relevant to the user question.
 
-A thin LangGraph adapter around context_builder.select_relevant_tables() —
-and, as of this change, genuinely one.
+A LangGraph adapter around the shared hierarchical retrieval service. Its
+flag-off path retains context_builder.select_relevant_tables() and the existing
+reranker; enabled experiments add bounded column, graph and planner evidence.
 
 HISTORY, because this docstring asserted the opposite for a long time while
 the code did something else. The node used to run a SECOND copy of table
@@ -17,7 +18,7 @@ Every retrieval number in CLAUDE.md had been measured by calling
 select_relevant_tables() directly: against code no user executed.
 
 What this node still owns, and why it is not zero code:
-  * translating NLQueryState into that function's arguments;
+  * translating NLQueryState into the shared service's scoped arguments;
   * turning an empty result into _no_tables_message(), which distinguishes
     "nothing is annotated here" from "annotated, but none permitted" — two
     states with completely different fixes;
@@ -115,6 +116,15 @@ MAX_TABLES_IN_CONTEXT = 12
 # there, applied to the FUSED ranking, not to one channel's raw cosine scores.
 MIN_TABLES_IN_CONTEXT = MAX_TABLES_IN_CONTEXT
 SIMILARITY_RATIO = 0.75
+
+# ── A4 — retrieval tracing depth ─────────────────────────────────────────────
+# Originally: the pgvector query read this many ranked rows so the eval
+# harness could measure Recall@K and MRR PAST the MAX_TABLES_IN_CONTEXT cut (a
+# gold table ranked 15th is a very different failure from one not ranked at
+# all). Channel depths stay unchanged; shared-selector diagnostics now expose
+# channel/fused ranks and this node adds the final selection rank. This older
+# constant remains unused rather than changing candidate depths in Phase D.
+TRACE_DEPTH = 40
 
 
 def _adaptive_cut(rows: list) -> list[str]:
@@ -216,8 +226,25 @@ async def table_selector_node(
     """
     LangGraph node — returns selected_tables: list[str].
 
-    Uses LangChain OllamaEmbeddings (replaces the custom httpx embed call)
-    so the embedding model is configured in one place via LangChain.
+    Uses the shared request-scoped service with centrally configured embedding
+    provenance and reusable vectors. New stages are independently guarded.
+
+    Also (ORBHRM accuracy plan):
+      * A4 / Phase D — returns additive `retrieval_trace` channel/view ranks,
+        column-parent support, graph/protection evidence and final ranks.
+        `_hybrid_trace()` remains a compatibility fallback for older providers
+        that return no ranked diagnostics.
+      * B1/B2 — VALUE GROUNDING, via `_with_value_grounding`: retrieves code
+        domains for the question (reusing the question vector
+        select_relevant_tables() already computed — never embedding twice),
+        matches glossary terms that carry a structured code binding, and
+        appends any lookup table those need that is not already selected.
+        Nothing is evicted. For a datasource with no declared lookup sources
+        and no bound glossary terms this is a no-op and `selected_tables` is
+        exactly what it was before.
+
+    This node runs strictly AFTER intent classification, which is why value
+    grounding lives here rather than anywhere the classifier can observe.
     """
     db: AsyncSession   = config["configurable"]["db"]
     datasource_id      = state["datasource_id"]
@@ -279,51 +306,308 @@ async def table_selector_node(
     enrichment    = await enrich_question(retrieval_question, tenant_id, db)
     retrieval_text = build_embedding_text(retrieval_question, enrichment)
 
-    # When the re-ranker is on, retrieve WIDER than the prompt can hold: its
-    # whole purpose is to rescue a table ranked below the cut (H17's PYEMPMAS
-    # and P07's applicant both sat outside the top 12 but inside the top 30
-    # rank_fusion had already scored). With it off this is exactly
-    # MAX_TABLES_IN_CONTEXT, so the call is unchanged.
-    wide_k = (table_reranker._CANDIDATE_DEPTH
-              if settings.retrieval_llm_rerank_enabled
-              else MAX_TABLES_IN_CONTEXT)
+    # One request-scoped service supplies ranking to every public entrypoint.
+    # The tuple-returning table selector remains its unchanged channel provider.
+    from app.core.clearance import Clearance
+    from app.modules.nl_query.hierarchical_retrieval import retrieve_hierarchical
 
-    ranked = await context_builder.select_relevant_tables(
-        datasource_id=datasource_id,
-        schema_name=schema_name,
-        tenant_id=tenant_id,
-        question=retrieval_text,
-        db=db,
-        top_k=wide_k,
-        allowed_tables=allowed,
+    options = config["configurable"].get("retrieval_options", state.get("retrieval_options"))
+    result = await retrieve_hierarchical(
+        datasource_id, schema_name, tenant_id, question, db,
+        topic_question=retrieval_text, topic_source_question=retrieval_question, allowed_tables=allowed,
+        clearance=Clearance.from_state(state), options=options,
+        previous=state, retry=bool(state.get("retrieval_retry_count")),
+        glossary_term_ids=state.get("glossary_term_ids") or [],
     )
+    if not result.get("selected_tables"):
+        if not result.get("error_message"):
+            result["error_message"] = await _no_tables_message(db, ds_uuid, tenant_id, schema_name)
+        return result
+    if not result.get("retrieval_trace"):
+        result["retrieval_trace"] = _hybrid_trace(result["selected_tables"])
+    result = await _with_value_grounding(state, db, result, q_vec_str=result.get("q_vec_str"))
+    # Datasource query rules: chosen from the FINAL selection (after value
+    # grounding's appends), so a rule triggered by an appended lookup table
+    # applies too. Rules add guidance text and — since 2026-10-18 — the
+    # tables an APPLIED rule declares in required_tables (capped, permission-
+    # filtered, appended after everything else): measured, a rule whose table
+    # was not in the prompt was followed in 1 of 15 cases. Never rewrites SQL.
+    result = await _with_query_rules(state, db, result)
+    opts = result.get("retrieval_options") or {}
+    if result.get("retrieval_plan") and opts.get("plan_mode") == "active" and (
+            opts.get("plan_critic") or opts.get("sufficiency")):
+        # Existing value grounding supplies code facts only after retrieval.
+        # Resolve the plan against those authorized facts and the final lookup
+        # appends; never let a generated plan manufacture a code binding.
+        from app.modules.nl_query.retrieval_semantics import resolve_semantic_requirements
+        from app.modules.nl_query.retrieval_errors import metadata_savepoint, RetrievalIndexUnavailable
+        try:
+            async with metadata_savepoint(db):
+                result["grounded_semantic_contract"] = await resolve_semantic_requirements(
+                    result["retrieval_plan"], question, datasource_id, schema_name, tenant_id, db,
+                    allowed_tables=allowed, clearance=Clearance.from_state(state),
+                    selected_tables=result["selected_tables"], resolved_terms=result.get("resolved_terms") or [])
+        except RetrievalIndexUnavailable as exc:
+            result.update(retrieval_status="index_unavailable", error_message=str(exc))
+            result.setdefault("retrieval_diagnostics", []).append({"stage":"semantic_binding","error":"metadata_unavailable"})
+        except Exception as exc:
+            # The optional contract must not invent constraints on resolution
+            # failure. Ordinary retrieval remains available with diagnostics.
+            # Returned fields merge into agent state. Omission would retain a
+            # prior retry's bindings even though this resolution failed.
+            result["grounded_semantic_contract"] = {"bindings": [], "unresolved": []}
+            result.setdefault("retrieval_diagnostics", []).append({"stage":"semantic_binding","error":type(exc).__name__})
+    return result
 
-    # Reorders `ranked`; never selects. Disabled, failing, or naming nothing in
-    # the candidate list it returns ranked[:MAX_TABLES_IN_CONTEXT] byte for
-    # byte, so the flag off IS the pre-re-ranker pipeline.
-    selected, _rr = await table_reranker.rerank_tables(
-        datasource_id=datasource_id,
-        schema_name=schema_name,
-        tenant_id=tenant_id,
-        question=retrieval_text,
-        fused=ranked,
-        top_k=MAX_TABLES_IN_CONTEXT,
-        db=db,
+
+# ─────────────────────────────────────────────────────────────────────────────
+# A4 — retrieval trace builders (pure; unit-tested)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _ranked_trace(ranked: list, selected: list[str]) -> list[dict[str, Any]]:
+    """
+    One entry per pgvector candidate, in rank order, recording whether it was
+    selected and why not:
+      top_k        — kept (inside the ceiling and not trimmed)
+      adaptive_cut — inside the ceiling but trimmed by _adaptive_cut (currently
+                     unreachable: the cut is disabled, see MIN_TABLES_IN_CONTEXT)
+      below_k      — ranked past MAX_TABLES_IN_CONTEXT; never eligible
+
+    Not called from table_selector_node any more — select_relevant_tables()
+    does its own fusion internally now and doesn't surface a single ranked
+    pgvector candidate list at this layer. Kept because test_data_quality_
+    caveats.py tests its shape directly, and because it documents what a
+    real A4 trace over the hybrid pipeline would need to reconstruct.
+    """
+    kept = set(selected)
+    trace: list[dict[str, Any]] = []
+    for i, r in enumerate(ranked):
+        name = r["table_name"]
+        sim = r["similarity"]
+        if name in kept:
+            reason = "top_k"
+        elif i < MAX_TABLES_IN_CONTEXT:
+            reason = "adaptive_cut"
+        else:
+            reason = "below_k"
+        trace.append({
+            "table": name,
+            "dense_rank": i + 1,
+            "similarity": round(float(sim), 4) if sim is not None else None,
+            "included": name in kept,
+            "reason": reason,
+        })
+    return trace
+
+
+def _alpha_trace(tables: list[str]) -> list[dict[str, Any]]:
+    """
+    Trace for the no-embedding alphabetical fallback — there is no rank.
+    Not called from table_selector_node any more (see _ranked_trace's
+    docstring); kept for test_data_quality_caveats.py.
+    """
+    return [
+        {"table": t, "dense_rank": None, "similarity": None,
+         "included": True, "reason": "fallback_alpha"}
+        for t in tables
+    ]
+
+
+def _hybrid_trace(tables: list[str]) -> list[dict[str, Any]]:
+    """
+    Best-effort trace for a selection made by the fused + reranked hybrid
+    pipeline (select_relevant_tables + table_reranker.rerank_tables), which
+    exposes no per-candidate rank or similarity at this layer. Same shape as
+    _alpha_trace (dense_rank/similarity both None), distinct `reason` so a
+    scorecard can tell "no embeddings existed" apart from "embeddings existed
+    but the fused rank wasn't surfaced here".
+    """
+    return [
+        {"table": t, "dense_rank": None, "similarity": None,
+         "included": True, "reason": "hybrid_retrieval"}
+        for t in tables
+    ]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# B1/B2 — value grounding hook
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _without_grounding(result: dict[str, Any]) -> dict[str, Any]:
+    """
+    The result with every value-grounding key reset to empty.
+
+    Returned keys merge into graph state, so OMITTING them keeps whatever an
+    earlier pass wrote. This used to return `result` unchanged on the empty /
+    failure path, so after a retrieval retry (retrieval_sufficiency ->
+    table_selector) the FIRST pass's code-domain block and resolved terms
+    could survive into a turn whose selection no longer warranted them — the
+    same reason _with_query_rules always returns its keys. (2026-10-18.)
+    """
+    out = dict(result)
+    out.update(code_domain_context="", code_domain_hits=[],
+               resolved_terms_context="", resolved_terms=[])
+    return out
+
+
+async def _with_value_grounding(
+    state: NLQueryState,
+    db: AsyncSession,
+    result: dict[str, Any],
+    q_vec_str: str | None,
+) -> dict[str, Any]:
+    """
+    Attach code-domain and resolved-business-term context to a table-selection
+    result, appending any lookup table they need.
+
+    Best-effort by construction: value grounding only ADDS information, so if
+    it fails for any reason the turn proceeds with exactly the pre-grounding
+    selection rather than failing a question that would otherwise have been
+    answered. The failure is logged at WARNING so it cannot stay broken
+    silently.
+    """
+    # Imported lazily: code_domains imports from nl_query, and a module-level
+    # import here would create a cycle when the graph is compiled.
+    from app.modules.code_domains.retrieval import ground_question
+
+    try:
+        grounding = await ground_question(
+            question=state["question"],
+            q_vec_str=q_vec_str,
+            datasource_id=state["datasource_id"],
+            schema_name=state["schema_name"],
+            tenant_id=state["tenant_id"],
+            allowed_tables=state.get("allowed_tables"),
+            glossary_term_ids=state.get("glossary_term_ids") or [],
+            selected_tables=list(result.get("selected_tables") or []),
+            db=db,
+        )
+    except Exception as exc:  # noqa: BLE001 — additive feature, never fatal
+        logger.warning("Value grounding failed (%s) — continuing without it.", exc)
+        return _without_grounding(result)
+
+    if grounding.is_empty():
+        # The common case for every datasource without grounding metadata.
+        return _without_grounding(result)
+
+    selected = list(result.get("selected_tables") or [])
+    trace = list(result.get("retrieval_trace") or [])
+    for t in grounding.appended_tables:
+        if t not in selected:
+            # Appended AFTER the semantic top-k — a ranked table is never evicted.
+            selected.append(t)
+            trace.append({"table": t, "dense_rank": None, "final_rank":len(selected), "similarity": None,
+                          "included": True, "reason": "code_domain_append"})
+
+    out = dict(result)
+    out.update({
+        "selected_tables":        selected,
+        "retrieval_trace":        trace,
+        "code_domain_context":    grounding.code_domain_context,
+        "code_domain_hits":       grounding.code_domain_hits,
+        "resolved_terms_context": grounding.resolved_terms_context,
+        "resolved_terms":         grounding.resolved_terms,
+    })
+    return out
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Datasource query rules hook
+# ─────────────────────────────────────────────────────────────────────────────
+
+async def _with_query_rules(
+    state: NLQueryState,
+    db: AsyncSession,
+    result: dict[str, Any],
+) -> dict[str, Any]:
+    """
+    Attach the applicable datasource query rules (app/modules/query_rules/)
+    to a table-selection result as the pre-rendered `query_rules_context`
+    block, plus `query_rules_applied` / `query_rules_dropped` for tracing —
+    and APPEND the tables an applied rule's conditions need.
+
+    Deterministic: every enabled 'always' rule, plus every 'tables' rule whose
+    trigger tables intersect the FINAL `selected_tables` (case-insensitive),
+    ordered by priority then title, whole rules only under
+    settings.query_rules_max_chars. No similarity search, no model call.
+
+    RULE-REQUIRED TABLES (2026-10-18). This used to add text only — "a rule
+    never pulls a table into the context". Measured on six attendance
+    questions: when a rule's table was listed in the prompt the model applied
+    the rule's clause every time; when it was NOT listed, in 1 of 15 cases.
+    The holiday and movement tables the rules name with full conditions were
+    never selected by retrieval and never used in 6 of 6 runs, because the
+    manifest ("ONLY use these") and rules 2/3 forbid unlisted tables. A rule
+    can now declare `required_tables`; when the rule APPLIES they are appended
+    after the existing selection (the same append pattern value grounding
+    uses), so the model may use them and the validators know their columns.
+
+    Not the withdrawn companion-tables feature, and the difference is why it
+    is safe: it is tied to a curated definition the data team wrote, applies
+    only when that rule applies, is visible in the rule itself, is capped
+    (settings.query_rules_max_required_tables, 0 = off) and only adds tables
+    the caller may read (state["allowed_tables"], None = unrestricted).
+    Rules dropped over the character budget contribute nothing. After the
+    append, the applicable rules are recomputed ONCE on the extended selection
+    (one bounded pass — see query_rules.service.compose_rules_for_selection).
+
+    Fails OPEN: the read runs in one savepoint (so a failure cannot poison the
+    request transaction), and any error — including a database that has not
+    run migration 0024/0025 yet — logs a warning and yields no rules and no
+    appended tables. The keys are ALWAYS returned, so a retrieval retry that
+    selects different tables can never keep a previous attempt's rules.
+    """
+    out = dict(result)
+    out.update(query_rules_context="", query_rules_applied=[], query_rules_dropped=[],
+               rule_required_tables=[])
+    if db is None:
+        return out  # pure callers (tests) without a session
+    # Lazy imports: query_rules imports nothing from the agent, but keeping the
+    # graph's import surface unchanged avoids any future cycle.
+    from app.modules.nl_query.retrieval_errors import metadata_savepoint
+    from app.modules.query_rules.service import compose_rules_for_selection, load_enabled_rules
+    try:
+        async with metadata_savepoint(db):
+            rules = await load_enabled_rules(state["datasource_id"], state["tenant_id"],
+                                             state["schema_name"], db)
+    except Exception as exc:  # noqa: BLE001 — additive feature, never fatal
+        logger.warning("Query rules could not be loaded (%s) — continuing without them.", exc)
+        return out
+    if not rules:
+        return out  # the common case: a datasource with no rules
+
+    selected = list(out.get("selected_tables") or [])
+    built = compose_rules_for_selection(
+        rules, selected, state.get("allowed_tables"),
+        settings.query_rules_max_chars, settings.query_rules_max_required_tables,
     )
-
-    if not selected:
-        return {
-            "selected_tables": [],
-            "error_message": await _no_tables_message(
-                db, ds_uuid, tenant_id, schema_name
-            ),
-        }
-
-    logger.info(
-        "Table selection: %d table(s) via hybrid retrieval for: %.80s",
-        len(selected), question,
-    )
-    return {"selected_tables": selected}
+    appended = built["rule_required_tables"]
+    if appended:
+        # Same shape as value grounding's appends: AFTER the semantic top-k,
+        # never evicting, each traced with its real final rank.
+        trace = list(out.get("retrieval_trace") or [])
+        for offset, table in enumerate(appended, start=1):
+            trace.append({"table": table, "dense_rank": None, "final_rank": len(selected) + offset,
+                          "similarity": None, "included": True, "reason": "rule_required_append"})
+        out.update(selected_tables=built["selected_tables"], retrieval_trace=trace)
+        logger.info("Rule-required tables added: %s (by rule: %s)", appended,
+                    ", ".join(f"'{title}'" for title in built["by_rule"]))
+    if built["skipped_permission"] or built["skipped_cap"]:
+        logger.warning("Rule-required tables NOT added — no read permission: %s; over the cap of %d: %s",
+                       built["skipped_permission"], settings.query_rules_max_required_tables,
+                       built["skipped_cap"])
+    if built["added_in_second_pass"]:
+        logger.info("Query rules newly applying on the extended selection: %s",
+                    built["added_in_second_pass"])
+    if built["dropped"]:
+        logger.warning("Query rules over the %d-char budget were dropped: %s",
+                       settings.query_rules_max_chars, [r["title"] for r in built["dropped"]])
+    if built["applied"]:
+        logger.info("Applied %d query rule(s): %s", len(built["applied"]),
+                    [r["title"] for r in built["applied"]])
+    out.update(query_rules_context=built["block"], query_rules_applied=built["applied"],
+               query_rules_dropped=built["dropped"], rule_required_tables=appended)
+    return out
 
 
 async def _no_tables_message(

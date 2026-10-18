@@ -41,7 +41,11 @@ async def _get_datasource(datasource_id: str, tenant_id: str, db: AsyncSession) 
     return ds
 
 
-def _to_response_dict(term: GlossaryTerm, datasource: Optional[Datasource]) -> dict:
+def _to_response_dict(
+    term: GlossaryTerm,
+    datasource: Optional[Datasource],
+    resolves_to_warnings: Optional[list[str]] = None,
+) -> dict:
     return {
         "id":               str(term.id),
         "keyword":          term.keyword,
@@ -53,6 +57,8 @@ def _to_response_dict(term: GlossaryTerm, datasource: Optional[Datasource]) -> d
         "schema_name":      datasource.default_schema if datasource else None,
         "applied_in_chat":  term.last_applied_at is not None,
         "last_applied_at":  term.last_applied_at.isoformat() if term.last_applied_at else None,
+        "resolves_to":      term.resolves_to,
+        "resolves_to_warnings": list(resolves_to_warnings or []),
         "created_at":       term.created_at.isoformat(),
         "updated_at":       term.updated_at.isoformat(),
     }
@@ -68,6 +74,7 @@ async def create_term(payload, tenant_id: str, user_id: str, db: AsyncSession) -
         long_form=(payload.long_form or "").strip() or None,
         description=payload.description.strip(),
         category=(payload.category or "").strip() or None,
+        resolves_to=payload.resolves_to.model_dump() if payload.resolves_to else None,
         created_by=user_id,
     )
     db.add(term)
@@ -78,7 +85,11 @@ async def create_term(payload, tenant_id: str, user_id: str, db: AsyncSession) -
         raise ValueError(
             f"A glossary term for '{payload.keyword.strip()}' already exists for this datasource."
         ) from exc
-    return _to_response_dict(term, datasource)
+    # created_at/updated_at are server defaults — reload before serialising.
+    await db.refresh(term)
+    warnings = await check_resolves_to_codes(term.resolves_to, term.datasource_id, tenant_id, db)
+    await _invalidate_grounding_cache(term.datasource_id, term.resolves_to, db)
+    return _to_response_dict(term, datasource, warnings)
 
 
 async def list_terms(
@@ -126,6 +137,13 @@ async def update_term(term_id: str, payload, tenant_id: str, db: AsyncSession) -
     if payload.datasource_id is not None:
         ds = await _get_datasource(payload.datasource_id, tenant_id, db)
         term.datasource_id = ds.id
+    # Phase B2 — `resolves_to` is the one field where an explicit null is a
+    # real instruction (clear the binding), so key PRESENCE decides, not
+    # value-is-not-None like the fields above.
+    binding_sent = "resolves_to" in payload.model_fields_set
+    had_binding = term.resolves_to is not None
+    if binding_sent:
+        term.resolves_to = payload.resolves_to.model_dump() if payload.resolves_to else None
 
     try:
         await db.flush()
@@ -148,7 +166,73 @@ async def update_term(term_id: str, payload, tenant_id: str, db: AsyncSession) -
     # MissingGreenlet. await db.refresh() reloads it safely here instead —
     # same fix already applied to datasources/service.py::deactivate_datasource().
     await db.refresh(term)
-    return _to_response_dict(term, ds)
+    warnings = await check_resolves_to_codes(term.resolves_to, term.datasource_id, tenant_id, db)
+    # Any edit touching a bound term (the binding itself, or the keyword that
+    # triggers it) changes future prompts, so cached answers are stale.
+    await _invalidate_grounding_cache(term.datasource_id, binding_sent or had_binding, db)
+    return _to_response_dict(term, ds, warnings)
+
+
+async def check_resolves_to_codes(
+    resolves_to: Optional[dict],
+    datasource_id: uuid.UUID,
+    tenant_id: str,
+    db: AsyncSession,
+) -> list[str]:
+    """
+    Phase B2 — ADVISORY validation of a code binding against the indexed code
+    catalog. Returns human-readable warnings; never raises and never blocks the
+    save, because the catalog may legitimately not be indexed yet while an HR
+    reviewer is recording the organisation's convention.
+    """
+    if not resolves_to:
+        return []
+    from sqlalchemy import func as sa_func
+    from app.db.models.code_domain import CodeDomain
+
+    try:
+        row = (
+            await db.execute(
+                select(CodeDomain.values_json).where(
+                    CodeDomain.datasource_id == datasource_id,
+                    CodeDomain.tenant_id == tenant_id,
+                    sa_func.upper(CodeDomain.table_name) == str(resolves_to.get("table", "")).upper(),
+                    sa_func.upper(CodeDomain.discriminator_column) == str(resolves_to.get("discriminator", "")).upper(),
+                    CodeDomain.discriminator_value == str(resolves_to.get("discriminator_value", "")),
+                )
+            )
+        ).first()
+    except Exception as exc:  # noqa: BLE001 — advisory only
+        logger.warning("resolves_to catalog check failed: %s", exc)
+        return []
+
+    if row is None:
+        return [
+            "This code domain is not in the indexed code catalog — index code "
+            "domains for this datasource to verify the codes."
+        ]
+    known = {str(v.get("code")) for v in (row[0] or [])}
+    return [
+        f"Code '{c}' does not exist in this domain."
+        for c in resolves_to.get("codes") or [] if str(c) not in known
+    ]
+
+
+async def _invalidate_grounding_cache(datasource_id: uuid.UUID, relevant: object, db: AsyncSession) -> None:
+    """
+    A bound glossary term changes the SQL prompt for every matching question,
+    so a cached answer computed before the change must not be served after it.
+    Same two-step invalidation POST /nl-query/{id}/index performs. Best-effort.
+    """
+    if not relevant:
+        return
+    try:
+        from app.modules.nl_query.result_cache import bump_context_version
+        from app.modules.nl_query.result_cache import get_cache
+        get_cache().invalidate_datasource(str(datasource_id))
+        await bump_context_version(str(datasource_id), db)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Result-cache invalidation after glossary change failed: %s", exc)
 
 
 async def delete_term(term_id: str, tenant_id: str, db: AsyncSession) -> bool:

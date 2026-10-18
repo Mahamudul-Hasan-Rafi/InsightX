@@ -61,6 +61,12 @@ excel" follow-up) the previous turn's stored result.
 
 The graph is compiled once at module import and cached as _COMPILED_GRAPH.
 Call get_graph() to retrieve the compiled instance.
+
+Phase D inserts retrieval_sufficiency after table_selector and before SQL.
+Its flag-off path preserves the old has/no-table decision. When enabled, one
+concrete schema retry returns to table_selector; genuine ambiguity reuses
+chat_node; operational errors terminate. It never cycles through classification
+or consumes the separate SQL syntax/execution/critic retry budgets.
 """
 
 from __future__ import annotations
@@ -72,6 +78,7 @@ from langgraph.graph import END, START, StateGraph
 
 from app.modules.nl_query.agent.edges import (
     route_after_turn_detection,
+    route_after_retrieval_sufficiency,
     route_execution,
     route_export,
     route_critic,
@@ -79,7 +86,6 @@ from app.modules.nl_query.agent.edges import (
     route_previous_result,
     route_safety,
     route_syntax,
-    route_table_selection,
 )
 from app.modules.nl_query.agent.nodes.chat_node import chat_node
 from app.modules.nl_query.agent.nodes.context_loader import context_loader_node
@@ -88,6 +94,7 @@ from app.modules.nl_query.agent.nodes.export_tool_node import export_tool_node
 from app.modules.nl_query.agent.nodes.intent_classifier import intent_classifier_node
 from app.modules.nl_query.agent.nodes.previous_result_node import previous_result_node
 from app.modules.nl_query.agent.nodes.result_analyzer import result_analyzer_node
+from app.modules.nl_query.agent.nodes.retrieval_sufficiency import retrieval_sufficiency_node
 from app.modules.nl_query.agent.nodes.safety_validator import safety_validator_node
 from app.modules.nl_query.agent.nodes.semantic_critic import semantic_critic_node
 from app.modules.nl_query.agent.nodes.sql_executor import sql_executor_node
@@ -228,6 +235,7 @@ def _build_graph():
     builder.add_node("export_detector",   _traced("export_detector",   export_detector_node))
     builder.add_node("context_loader",    _traced("context_loader",    context_loader_node))
     builder.add_node("table_selector",    _traced("table_selector",    table_selector_node))
+    builder.add_node("retrieval_sufficiency", _traced("retrieval_sufficiency", retrieval_sufficiency_node))
     builder.add_node("sql_generator",     _traced("sql_generator",     sql_generator_node))
     builder.add_node("safety_validator",  _traced("safety_validator",  safety_validator_node))
     builder.add_node("syntax_validator",  _traced("syntax_validator",  syntax_validator_node))
@@ -282,14 +290,9 @@ def _build_graph():
     # ── SQL pipeline edges ────────────────────────────────────────────────────
     builder.add_edge("context_loader", "table_selector")
 
-    builder.add_conditional_edges(
-        "table_selector",
-        route_table_selection,
-        {
-            "has_tables": "sql_generator",
-            "no_tables":  END,
-        },
-    )
+    builder.add_edge("table_selector", "retrieval_sufficiency")
+    builder.add_conditional_edges("retrieval_sufficiency", route_after_retrieval_sufficiency,
+        {"ready":"sql_generator", "retry":"table_selector", "clarify":"chat_node", "failed":END})
 
     builder.add_edge("sql_generator", "safety_validator")
 
@@ -319,13 +322,16 @@ def _build_graph():
 
     # Critic outcome: revise once, or proceed. See route_critic()'s docstring
     # for why every non-"fail" state (including all three skip reasons) routes
-    # to execution — the critic must never be able to block a query.
+    # to execution — the critic must never block a query by accident. The one
+    # exception is the explicit opt-in critic_fail_final_action="block", whose
+    # "blocked" outcome ends the turn with the concerns as its error message.
     builder.add_conditional_edges(
         "semantic_critic",
         route_critic,
         {
             "execute": "sql_executor",
             "revise":  "sql_generator",   # bounded by MAX_CRITIC_RETRIES=1
+            "blocked": END,               # opt-in only (critic_fail_final_action="block")
         },
     )
 

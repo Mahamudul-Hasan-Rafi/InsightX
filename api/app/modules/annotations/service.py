@@ -23,6 +23,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.llm_factory import get_chat
 from app.db.models.annotation import ColumnAnnotation, TableAnnotation, TableRelationship
+from app.modules.annotations.normalized import (
+    TABLE_FIELDS, COLUMN_FIELDS, metadata_values, metadata_patch, apply_metadata,
+)
 from app.db.session import AsyncSessionLocal
 from app.modules.annotations.schemas import (
     ColumnAnnotationItem,
@@ -83,14 +86,20 @@ async def get_table_annotations(
         "schema_name":        schema_name,
         "table_name":         table_name,
         "description":        tbl_row.description if tbl_row else None,
+        **metadata_values(tbl_row, TABLE_FIELDS),
         "needs_review":       bool(tbl_row.needs_review) if tbl_row else False,
         "is_stale":           bool(tbl_row.is_stale) if tbl_row else False,
+        "data_quality_flag":  tbl_row.data_quality_flag if tbl_row else None,
+        "coverage_note":      tbl_row.coverage_note if tbl_row else None,
         "column_annotations": [
             {
                 "column_name":      r.column_name,
                 "annotation":       r.annotation,
+                **metadata_values(r, COLUMN_FIELDS),
                 "pii_flag":         bool(r.pii_flag),
                 "sensitivity_tag":  r.sensitivity_tag,
+                "data_quality_flag": r.data_quality_flag,
+                "coverage_note":    r.coverage_note,
                 # Schema deviation tracking (US 116892) — deliberately NOT
                 # filtered by is_stale here: stale rows must keep appearing
                 # so the UI can render them greyed out/struck through
@@ -350,24 +359,43 @@ async def put_table_annotations(
     )
     tbl_row = (await db.execute(tbl_stmt)).scalar_one_or_none()
 
-    desc = payload.description.strip() if payload.description else None
+    desc = ((payload.description or "").strip() or None) if "description" in payload.model_fields_set else (tbl_row.description if tbl_row else None)
+    table_metadata = metadata_patch(payload, TABLE_FIELDS)
+
+    # Phase C1 — table-level data-quality flag, PRESENCE-AWARE: only a payload
+    # that actually carries the key changes it (see TableAnnotationPutPayload).
+    table_dq_sent = "data_quality_flag" in payload.model_fields_set
+    table_note_sent = "coverage_note" in payload.model_fields_set
+    table_dq = payload.data_quality_flag if table_dq_sent else None
+    table_note = (payload.coverage_note or "").strip() or None if table_note_sent else None
 
     if tbl_row is None:
-        if desc is not None:
+        # A flag alone is reason enough to create the row: "this table is
+        # stale" is worth recording before anyone writes a description.
+        if desc is not None or table_dq or table_note or any(table_metadata.values()):
             tbl_row = TableAnnotation(
                 datasource_id=ds_uuid,
                 tenant_id=tenant_id,
                 schema_name=schema_name,
                 table_name=table_name,
                 description=desc,
+                data_quality_flag=table_dq,
+                coverage_note=table_note,
+                **table_metadata,
             )
             db.add(tbl_row)
     else:
+        if table_dq_sent:
+            tbl_row.data_quality_flag = table_dq
+        if table_note_sent:
+            tbl_row.coverage_note = table_note
         tbl_row.description = desc
-        # Hitting "Save annotations" is the admin's "I reviewed this" signal
-        # (US 116892) — is_stale is NEVER cleared here, only reconciliation
-        # reviving a live table does that.
-        tbl_row.needs_review = False
+        apply_metadata(tbl_row, payload, TABLE_FIELDS)
+        # A legacy/quality edit retains the existing review acknowledgement.
+        # Structured curation alone preserves drift tracking (US 116892).
+        # is_stale is only cleared by reconciliation reviving a live table.
+        if payload.model_fields_set & {"description", "data_quality_flag", "coverage_note"}:
+            tbl_row.needs_review = False
 
     # Flush here (not just at the end) so a freshly-created tbl_row's
     # id (a client-side Python default, only assigned back onto the
@@ -385,23 +413,36 @@ async def put_table_annotations(
             ColumnAnnotation.tenant_id     == tenant_id,
         )
         col_row = (await db.execute(col_stmt)).scalar_one_or_none()
-        text            = item.annotation.strip() if item.annotation else None
-        pii_flag        = bool(item.pii_flag)
-        sensitivity_tag = item.sensitivity_tag or None
+        text = ((item.annotation or "").strip() or None) if "annotation" in item.model_fields_set else (col_row.annotation if col_row else None)
+        pii_flag = bool(item.pii_flag) if "pii_flag" in item.model_fields_set else bool(col_row.pii_flag if col_row else False)
+        sensitivity_tag = item.sensitivity_tag if "sensitivity_tag" in item.model_fields_set else (col_row.sensitivity_tag if col_row else None)
+        col_metadata = {**metadata_values(col_row, COLUMN_FIELDS), **metadata_patch(item, COLUMN_FIELDS)}
+
+        # Phase C1 — data-quality fields are PRESENCE-AWARE: when the payload
+        # omits them, the EFFECTIVE value is whatever is already stored, so a
+        # client that does not know about these fields neither clears a flag
+        # nor lets has_content (below) delete a flag-only row.
+        dq_sent   = "data_quality_flag" in item.model_fields_set
+        note_sent = "coverage_note" in item.model_fields_set
+        dq_flag = item.data_quality_flag if dq_sent else (col_row.data_quality_flag if col_row else None)
+        cov_note = (
+            ((item.coverage_note or "").strip() or None) if note_sent
+            else (col_row.coverage_note if col_row else None)
+        )
 
         # A row is worth keeping if it carries ANY content — free-text
-        # description, PII flag, or sensitivity classification. The frontend
-        # sends one row per column on every save, even for columns whose
-        # textarea is empty but whose PII checkbox is ticked — under a
+        # description, PII flag, or sensitivity classification. Older clients
+        # send one row per column, even for columns whose textarea is empty
+        # but whose PII checkbox is ticked — under a
         # text-only rule that row would be silently deleted, wiping out the
         # compliance tag along with it.
-        has_content = bool(text) or pii_flag or bool(sensitivity_tag)
+        has_content = bool(text) or pii_flag or bool(sensitivity_tag) or bool(dq_flag) or bool(cov_note) or any(col_metadata.values())
 
         # US 116892 — a row can ALSO be worth keeping purely for deviation
         # tracking, with no human content at all: the deviation detector
         # stubs in empty ColumnAnnotation rows (data_type + needs_review/
-        # is_stale set) for new/retyped/dropped columns. The frontend always
-        # resends every visible column on every save, even ones whose text
+        # is_stale set) for new/retyped/dropped columns. Older clients
+        # resend every visible column on every save, even ones whose text
         # is still empty — without this check, the very next manual save
         # would silently delete that stub via the has_content branch below
         # and destroy the tracking data. Checking all three tracking signals
@@ -424,6 +465,9 @@ async def put_table_annotations(
                     annotation=text,
                     pii_flag=pii_flag,
                     sensitivity_tag=sensitivity_tag,
+                    data_quality_flag=dq_flag,
+                    coverage_note=cov_note,
+                    **col_metadata,
                     # Soft link — tbl_row may be None (no table-level
                     # description was ever given) or freshly constructed
                     # just above in this same call; either way its .id is
@@ -435,10 +479,14 @@ async def put_table_annotations(
                 col_row.annotation      = text
                 col_row.pii_flag        = pii_flag
                 col_row.sensitivity_tag = sensitivity_tag
-                # Manual save = "admin reviewed this" (US 116892). Never
-                # touch is_stale/data_type/last_verified_at here — those are
-                # owned exclusively by the deviation detector/reconcile flow.
-                col_row.needs_review    = False
+                col_row.data_quality_flag = dq_flag
+                col_row.coverage_note     = cov_note
+                apply_metadata(col_row, item, COLUMN_FIELDS)
+                # Legacy/governance/quality edits acknowledge review as before.
+                # Structured-only saves preserve needs_review. Structural facts
+                # remain exclusively owned by deviation detection/reconcile.
+                if item.model_fields_set & {"annotation", "pii_flag", "sensitivity_tag", "data_quality_flag", "coverage_note"}:
+                    col_row.needs_review = False
                 # Self-heal the soft link: this save may be the one that
                 # first supplies a table-level description for a column
                 # that was previously tracked with no parent row.
@@ -795,7 +843,15 @@ async def create_relationship(
             TableRelationship.to_column     == payload.to_column,
         )
     )).scalars().first()
+    join_condition = (payload.join_condition or "").strip() or None
     if existing is not None:
+        # Phase C2 — re-submitting an existing relationship WITH a join
+        # condition is how the UI attaches one to it, so honour it rather than
+        # silently returning the unchanged row.
+        if "join_condition" in payload.model_fields_set and existing.join_condition != join_condition:
+            existing.join_condition = join_condition
+            await db.flush()
+            await db.refresh(existing)
         return _rel_to_dict(existing)
 
     ids_by_name = await _table_annotation_ids_by_name(
@@ -817,11 +873,44 @@ async def create_relationship(
         # hand-created relationship silently claimed to have come from a
         # foreign key — the migration that added the column says as much.
         discovery_method="manual",
+        join_condition=join_condition,
         from_table_annotation_id=ids_by_name.get(payload.from_table),
         to_table_annotation_id=ids_by_name.get(payload.to_table),
     )
     db.add(row)
     await db.flush()
+    return _rel_to_dict(row)
+
+
+async def update_relationship_join_rule(
+    datasource_id:   str,
+    schema_name:     str,
+    relationship_id: str,
+    tenant_id:       str,
+    join_condition:  str | None,
+    db:              AsyncSession,
+) -> dict:
+    """
+    Phase C2 — set or clear the human-authored join condition on one
+    relationship.
+
+    Deliberately limited to the condition: the join COLUMNS are what Apache
+    AGE and FK sync reason about, and changing them in place would
+    desynchronise the graph. A blank value clears it. Flushes only.
+    """
+    ds_uuid  = _parse_uuid(datasource_id)
+    rel_uuid = _parse_uuid(relationship_id)
+    row = (await db.execute(select(TableRelationship).where(
+        TableRelationship.id            == rel_uuid,
+        TableRelationship.datasource_id == ds_uuid,
+        TableRelationship.schema_name   == schema_name,
+        TableRelationship.tenant_id     == tenant_id,
+    ))).scalar_one_or_none()
+    if row is None:
+        raise ValueError(f"Relationship {relationship_id!r} not found")
+    row.join_condition = (join_condition or "").strip() or None
+    await db.flush()
+    await db.refresh(row)
     return _rel_to_dict(row)
 
 
@@ -1098,6 +1187,7 @@ def _rel_to_dict(row: TableRelationship) -> dict:
         "to_column":         row.to_column,
         "relationship_type": row.relationship_type,
         "is_discovered":     bool(row.is_discovered),
+        "join_condition":    row.join_condition,
         "created_at":        row.created_at.isoformat(),
         "updated_at":        row.updated_at.isoformat(),
     }

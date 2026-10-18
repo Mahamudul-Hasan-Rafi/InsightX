@@ -26,7 +26,7 @@ from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import DateTime, ForeignKey, Index, String, Text, UniqueConstraint
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
@@ -91,6 +91,20 @@ class GlossaryTerm(Base):
     # then rejects the aware value with "can't subtract offset-naive and
     # offset-aware datetimes".
     last_applied_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # ── Structured code binding (Phase B2, migration 0014) ─────────────────
+    # Optional. When set, this term is matched AUTOMATICALLY against every
+    # question for its datasource (app/modules/glossary/resolution.py) and
+    # injected into SQL generation as a hard constraint, e.g.
+    #   {"table": "PYCODMAS", "discriminator": "PYHDRCDE",
+    #    "discriminator_value": "LV", "code_column": "PYSOFCDE",
+    #    "codes": ["003"],
+    #    "note": "Org convention: sick leave means Medical Leave (003)."}
+    # Shape is validated by glossary/schemas.py::ResolvesTo. This exists
+    # because WHICH code a business phrase means is organisational convention
+    # that no amount of retrieval can recover. Terms WITHOUT a binding keep
+    # their original behaviour (explicit "@" attachment only).
+    resolves_to: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
 
     created_by: Mapped[str] = mapped_column(String(100), nullable=False,
                                              comment="User ID of the admin who created this term.")

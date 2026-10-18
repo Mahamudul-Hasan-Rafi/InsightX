@@ -15,6 +15,20 @@ Prompt strategy
 - Shows first 5 rows as a sample (avoids huge context for large result sets)
 - Intent-aware: adjusts focus based on the classified intent
   (aggregation → highlight totals; trend → highlight change over time; etc.)
+
+Data-quality caveats (ORBHRM accuracy plan, Phase C1)
+─────────────────────────────────────────────────────
+Before anything else, the EXECUTED SQL is checked against human-set
+data-quality flags (masked / stale / deprecated tables and columns — see
+nl_query/data_quality.py). If it touched a flagged object, a caveat is:
+  * published structurally as `data_quality_caveats` (graders and the UI never
+    parse prose),
+  * streamed as the FIRST narrative chunk and prepended to `narrative` — on
+    every exit path, including the empty-result and LLM-failure paths, since
+    "no rows from a stale table" needs the caveat most of all,
+  * given to the narrative model, so it does not describe a masked "average
+    base pay of 1" as a real figure.
+No flag touched -> no caveat -> behaviour identical to before.
 """
 
 from __future__ import annotations
@@ -35,6 +49,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.llm_factory import get_chat
 from app.modules.nl_query.agent.state import NLQueryState
+from app.modules.nl_query.agent.nodes.semantic_critic import render_review_caveat_text
+from app.modules.nl_query.data_quality import compute_caveats, render_caveat_text
 from app.modules.nl_query.executor import execute_sql
 from app.modules.nl_query.sql_validator import _DIALECT_MAP
 
@@ -109,9 +125,36 @@ async def result_analyzer_node(
     tenant_id = state["tenant_id"]
     db: AsyncSession = config["configurable"]["db"]
 
+    # ── Phase C1 — data-quality caveats for the SQL that actually ran ──────
+    caveats = await compute_caveats(
+        sql=sql,
+        engine=(state.get("db_config") or {}).get("engine", "postgresql"),
+        datasource_id=state["datasource_id"],
+        tenant_id=tenant_id,
+        schema_name=state.get("schema_name", ""),
+        db=db,
+    )
+    # Unresolved reviewer concerns (semantic critic, critic_fail_final_action=
+    # "warn") are folded into the SAME prefix, after the data-quality caveat,
+    # so they inherit its every-exit-path guarantee below. The structured copy
+    # stays in state["review_caveats"], as data_quality_caveats does.
+    caveat_text = render_caveat_text(caveats) + render_review_caveat_text(state.get("review_caveats"))
+    writer = get_stream_writer()
+    if caveat_text:
+        # First chunk, so the warning reaches the user BEFORE any number does.
+        writer({"chunk": caveat_text})
+
     if row_count == 0:
+        # empty_result_message (main) gives an LLM-aware, question-specific
+        # explanation instead of a static line; the caveat prefix and
+        # structured data_quality_caveats field (Phase C1) are still applied
+        # here, matching every other exit path in this function.
         empty = await empty_result_message(question, sql, tenant_id=tenant_id, db=db)
-        return {"narrative": empty, "narrative_summary": empty}
+        return {
+            "narrative": caveat_text + empty,
+            "narrative_summary": empty,
+            "data_quality_caveats": caveats,
+        }
 
     # A zero aggregate is not an answer until we know the period HAS data —
     # see no_data_for_period() below.
@@ -119,7 +162,15 @@ async def result_analyzer_node(
         missing = await no_data_for_period(sql, state.get("db_config") or {})
         if missing:
             get_stream_writer()({"chunk": missing})
-            return {"narrative": missing, "narrative_summary": missing}
+            # The caveat prefix (data-quality + reviewer concerns) applies here
+            # too: this exit used to drop it, contradicting this module's
+            # "every exit path" contract — and the final `narrative` event
+            # replaces the streamed text, so the streamed caveat was lost.
+            return {
+                "narrative": caveat_text + missing,
+                "narrative_summary": missing,
+                "data_quality_caveats": caveats,
+            }
 
     focus = _INTENT_FOCUS.get(intent, _INTENT_FOCUS["data_retrieval"])
 
@@ -128,10 +179,16 @@ async def result_analyzer_node(
         f"SQL: {sql}\n"
         f"{format_result_preview(columns, rows, row_count)}\n\n"
         f"Analysis focus: {focus}\n"
-        f"Summary:"
+        + (
+            # Tell the narrative model too, so its prose does not contradict
+            # the caveat shown directly above it.
+            "DATA-QUALITY WARNING (already shown to the user above your text): "
+            + "; ".join(f"{c['object']} is {c['flag'].replace('_', ' ')}" for c in caveats)
+            + ". Do NOT present values from these objects as real facts.\n"
+            if caveats else ""
+        )
+        + "Summary:"
     )
-
-    writer = get_stream_writer()
 
     try:
         narrative_llm = await get_chat(
@@ -167,7 +224,11 @@ async def result_analyzer_node(
             raise ValueError(f"Model returned a degenerate narrative: {narrative[:40]!r}")
 
         summary = await _generate_summary(narrative, tenant_id=tenant_id, db=db)
-        return {"narrative": narrative, "narrative_summary": summary}
+        return {
+            "narrative": caveat_text + narrative,
+            "narrative_summary": summary,
+            "data_quality_caveats": caveats,
+        }
 
     except Exception as exc:
         logger.warning("Narrative generation failed: %s", exc)
@@ -183,7 +244,11 @@ async def result_analyzer_node(
         except Exception:
             pass
         writer({"chunk": fallback})
-        return {"narrative": fallback, "narrative_summary": fallback}
+        return {
+            "narrative": caveat_text + fallback,
+            "narrative_summary": fallback,
+            "data_quality_caveats": caveats,
+        }
 
 
 # ── The result, written so a small model cannot misread it ────────────────────

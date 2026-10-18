@@ -1,0 +1,383 @@
+{
+  "suite": "orbhrm",
+  "generated_at": "2026-10-04T08:08:27.975667+00:00",
+  "note": "Fingerprints only \u2014 no result values are stored. Regenerate with `python -m eval.verify_golden --suite orbhrm`.",
+  "cases": {
+    "H01": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=t9NTkCSKR4tNKctY0Zxxgw==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H02": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=8zbIne9gTmnlnCqa6Nivsw==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H03": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=jnyT15WtnmN07egfIQdQNA==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H04": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=mT2LhVKvGWOM2/FoPKZkoQ==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H05": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=r0eLXD0jSWsKzYrVmvCDcQ==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H06": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=Cl1TzoUnjvllamf9FQfNVg==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H07": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=temzxTs0f3JDx6sb5AJNvQ==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H08": {
+      "status": "pending",
+      "row_count": 1,
+      "col_count": 1,
+      "note": "Reference rewritten to PYACSLOG on 2026-10-14; expected shape from Golden_Queries_PYACSLOG_Rewrite.md. Re-fingerprint with `python -m eval.verify_golden --suite orbhrm --case H08,H13,H17,H19,H24,H29`."
+    },
+    "H09": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=i+PVd5RBdSzDf1ZW8sp2CQ==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H10": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=r9rD8Th3P6Zvzah4OmXPfw==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H11": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=Y06PJnib890P+mGzhE63Jg==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H12": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=VU57/jbym3RNmd24RU4dKQ==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H13": {
+      "status": "pending",
+      "row_count": 1,
+      "col_count": 2,
+      "note": "Reference replaced 2026-10-18 with Q13 of Attendance_Queries_Verified_Against_Excel.md (adds the employment window). Re-fingerprint with `python -m eval.verify_golden --suite orbhrm --case H13,H17,H69,H70,H71,H72,H73,H74,H75,H76`."
+    },
+    "H14": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=QdlREMcJlpKuyDeBg0vcRQ==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H15": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=RWEJXtEgX32g44BOuVH6Rg==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H16": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=6P4wVPDFGmACjRgXy6/4MQ==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H17": {
+      "status": "pending",
+      "note": "Reference replaced 2026-10-18 with Q17 of Attendance_Queries_Verified_Against_Excel.md (designation = NVL(FUN_DESIG_NAME, DG name)); shape not yet measured. Re-fingerprint with `python -m eval.verify_golden --suite orbhrm --case H13,H17,H69,H70,H71,H72,H73,H74,H75,H76`."
+    },
+    "H18": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=BlpUOS0K+2sWnEqKxsvBFQ==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H19": {
+      "status": "pending",
+      "row_count": 1,
+      "col_count": 1,
+      "note": "Reference rewritten to PYACSLOG on 2026-10-14; expected shape from Golden_Queries_PYACSLOG_Rewrite.md. Re-fingerprint with `python -m eval.verify_golden --suite orbhrm --case H08,H13,H17,H19,H24,H29`."
+    },
+    "H20": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=5y8rM7gDwmPUdD+9ewIsuQ==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H21": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=D2vVRZILagKxdJM64/lePg==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H22": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=0sCnrMtWYMG+an+1a4Vbhg==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H23": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=nRqtUsbNqWeZMh/g7V4uTA==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H24": {
+      "status": "pending",
+      "row_count": 2,
+      "col_count": 3,
+      "note": "Reference rewritten to PYACSLOG on 2026-10-14; expected shape from Golden_Queries_PYACSLOG_Rewrite.md. Re-fingerprint with `python -m eval.verify_golden --suite orbhrm --case H08,H13,H17,H19,H24,H29`."
+    },
+    "H25": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=vRfdUp72Cwp72HKLY8bhMw==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H26": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=VCH1GAvaMAFIj6tYUuJebg==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H27": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=kUSNAIEN7xkSWwiwyulxJg==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H28": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=BoYLE1/kXlev1KVWp4GMxw==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H29": {
+      "status": "pending",
+      "row_count": 36,
+      "col_count": 2,
+      "note": "Reference rewritten to PYACSLOG on 2026-10-14; expected shape from Golden_Queries_PYACSLOG_Rewrite.md. Re-fingerprint with `python -m eval.verify_golden --suite orbhrm --case H08,H13,H17,H19,H24,H29`."
+    },
+    "H30": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=+aWmqJOO0za6PSSbUJoJ7g==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H31": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=EhzX6sGRxmxGZeIKjBbeVQ==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H32": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=PsbeUKVEr5CAb2bonAqqVA==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H33": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=gKwsGzR8sCXrqrnCqax44Q==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H34": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=Yr/5/w7lsPSvhWnNwc+b9g==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H35": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=CIw8u0ksXlVxLVPFwhSGXQ==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H36": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=aBfP5e9ukULUeU5s3nkGrg==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H37": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=CafsPUUwTANJ1PB2CXoocw==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H38": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=W/KNE7KuN+TVKxEeF1AjpA==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H39": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=8f/3FwxNHyrn8iIWxkYXOw==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H40": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=kkVyPURA39J5yaz66XKe5g==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H41": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=463B/2F3OR8D8Pz8rK3EUA==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H42": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=PDLp6sR+vcHSl8zaz45wUw==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H43": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=diuv9+01TYiO1mCjWcvl5Q==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H44": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=4/GvVC1/tuHQGLtmslhIIw==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H45": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=CsWEEf5mxJZfR8ClAfTsKQ==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H46": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=V6Nqk60kWOOSEM4Di5GfdA==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H47": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=/gcVleJd9PueagNKB/E02A==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H48": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=7QVjbTCzP9IoJzYivxgHfA==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H49": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=OMcqGUMA0QGhVYwM0xnLpw==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H50": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=1cwCZuWIN3rIeUyOxVE9FQ==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H51": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=qC6rLqj4Nu3UL466HFwDgA==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H52": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=KieDumJv6Kygp+e6iV2yiw==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H53": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=NQJXsLEKmgHrXF3UhxWtqg==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H54": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=zaWinCdomVFyZKKqiZVh9w==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H55": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=9Thu2cWHnv8IYShqOI3KSQ==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H56": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=dCoPUxikEoXdhi+fJ3/ESw==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H57": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=NRufEPM1qTAxoJYeQY9HrA==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H58": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=isEC8il3WoepR3RxLIu9uw==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H59": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=NSPGxkxuPN6/vcx95zNV6g==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H60": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=ETbhjWcy6FBje+Mi4V0LaQ==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H61": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=XHAKIgba1OvP1KNvt9Ltvg==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H62": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=BxsAMaliyLiY21ley4MaEg==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H63": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=xs3VBN03CC9gKupyre00Ig==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H64": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=i+dUo9zfk/Ax4f1N0bFiew==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H65": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=wY+v3xN7jqIf3h51uvR3Gg==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H66": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=CkAicitz+ueJ3lKSEbmd8Q==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H67": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=IoQl67QhYZF1fg44CDokbg==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H68": {
+      "status": "error",
+      "error": "RuntimeError: Oracle connection/execution error: DPY-6005: cannot connect to database (CONNECTION_ID=qkpllfVFkO4WiRqYE8NYig==).\nDPY-6001: Service \"orbhrm\" is not registered with the listener at host \"10.11.204.76\" port 1525. (Similar to ORA-12514)",
+      "verified_at": "2026-10-04T08:04:57.129359+00:00"
+    },
+    "H69": {
+      "status": "pending",
+      "note": "Added 2026-10-18 from Attendance_Queries_Verified_Against_Excel.md (verification-run values: 245 / 180). Re-fingerprint with `python -m eval.verify_golden --suite orbhrm --case H13,H17,H69,H70,H71,H72,H73,H74,H75,H76`."
+    },
+    "H70": {
+      "status": "pending",
+      "note": "Added 2026-10-18 from Attendance_Queries_Verified_Against_Excel.md (verification-run values: 84 / 83.76). Re-fingerprint with `python -m eval.verify_golden --suite orbhrm --case H13,H17,H69,H70,H71,H72,H73,H74,H75,H76`."
+    },
+    "H71": {
+      "status": "pending",
+      "note": "Added 2026-10-18 from Attendance_Queries_Verified_Against_Excel.md (verification-run values: 154 / 18 / 323). Re-fingerprint with `python -m eval.verify_golden --suite orbhrm --case H13,H17,H69,H70,H71,H72,H73,H74,H75,H76`."
+    },
+    "H72": {
+      "status": "pending",
+      "note": "Added 2026-10-18 from Attendance_Queries_Verified_Against_Excel.md (verification-run values: 22 rows). Re-fingerprint with `python -m eval.verify_golden --suite orbhrm --case H13,H17,H69,H70,H71,H72,H73,H74,H75,H76`."
+    },
+    "H73": {
+      "status": "pending",
+      "note": "Added 2026-10-18 from Attendance_Queries_Verified_Against_Excel.md (verification-run values: 10 rows, first 000203 = 154). Re-fingerprint with `python -m eval.verify_golden --suite orbhrm --case H13,H17,H69,H70,H71,H72,H73,H74,H75,H76`."
+    },
+    "H74": {
+      "status": "pending",
+      "note": "Added 2026-10-18 from Attendance_Queries_Verified_Against_Excel.md (verification-run values: 52). Re-fingerprint with `python -m eval.verify_golden --suite orbhrm --case H13,H17,H69,H70,H71,H72,H73,H74,H75,H76`."
+    },
+    "H75": {
+      "status": "pending",
+      "note": "Added 2026-10-18 from Attendance_Queries_Verified_Against_Excel.md (verification-run values: 65 / 87). Re-fingerprint with `python -m eval.verify_golden --suite orbhrm --case H13,H17,H69,H70,H71,H72,H73,H74,H75,H76`."
+    },
+    "H76": {
+      "status": "pending",
+      "note": "Added 2026-10-18 from Attendance_Queries_Verified_Against_Excel.md (verification-run values: 7, 0, 14, 0, 21, 47.73). Re-fingerprint with `python -m eval.verify_golden --suite orbhrm --case H13,H17,H69,H70,H71,H72,H73,H74,H75,H76`."
+    }
+  }
+}

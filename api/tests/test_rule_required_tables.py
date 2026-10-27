@@ -181,10 +181,11 @@ def _prompt(model, engine="oracle", rules=""):
 @pytest.mark.parametrize("model", _MODELS)
 def test_rule3_and_requirement_sentence_only_with_rules(model):
     plain = _prompt(model)
-    assert _OLD_RULE3 in plain
+    assert "or an explicit JOIN PATTERN documented on a schema column." in plain
+    assert _OLD_RULE3 not in plain
     assert "DATA SOURCE RULE below" not in plain and "all of its conditions are required" not in plain
     ruled = _prompt(model, rules=_BLOCK)
-    assert "or with a condition a DATA SOURCE RULE below gives (for example EXISTS / NOT EXISTS" in ruled
+    assert "or with a condition an applicable datasource query rule gives (for example EXISTS / NOT EXISTS" in ruled
     assert ruled.index(QUERY_RULES_HEADING) < ruled.index(
         "Every table a rule needs is listed in the schema above. When a rule bears on the "
         "question, all of its conditions are required, not optional.")

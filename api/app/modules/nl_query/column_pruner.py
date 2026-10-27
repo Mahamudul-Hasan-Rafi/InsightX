@@ -138,7 +138,9 @@ async def select_ddl_columns(
     try:
         cols = (await db.execute(
             text("""
-                SELECT table_name, column_name, coalesce(annotation, ''),
+                SELECT table_name, column_name,
+                       coalesce(annotation, '') || ' ' || coalesce(business_description, '') || ' ' ||
+                       coalesce(synonyms::text, '') || ' ' || coalesce(extended_annotation, ''),
                        is_primary_key, is_foreign_key, coalesce(data_type, '')
                 FROM column_annotations
                 WHERE datasource_id = CAST(:ds AS uuid) AND tenant_id = :tid
@@ -193,6 +195,67 @@ async def select_ddl_columns(
             "pk": bool(pk), "fk": bool(fk), "dt": (dt or "").upper(),
         })
 
+    # ── Rule-named columns ──────────────────────────────────────────────────
+    #
+    # Columns a curated RULE or the datasource dialect names, kept on every
+    # table that has them. This is what makes aggressive pruning safe here, and
+    # it was found by measurement rather than reasoning: scoring the previous
+    # selection rule against reference SQL showed its misses were not random but
+    # systematically PYCOMCDE / COMPANY_CODE / COMPCODE plus the validity- and
+    # employment-window columns (PYSTRDTE, PYENDDTE, ABSENT_FROM, ABSENT_TO,
+    # PYVLDFLG, PYJOINDT, PYSTDATE).
+    #
+    # Those are required by business convention, and the user's QUESTION never
+    # names them — so no question-driven selector can recover them, by string
+    # match or by embedding. Published schema-linking methods do not hit this
+    # because their benchmarks have no convention layer; a deployment with a
+    # curated rule set does.
+    #
+    # Read inside a SAVEPOINT: a failing statement aborts the whole asyncpg
+    # transaction, so an optional read that errors would poison the caller's
+    # session rather than merely returning nothing.
+    rule_columns: set[str] = set()
+    all_known = {c.upper() for _t, c, *_ in cols}
+    blob: list[str] = []
+    for sql_text, params in (
+        ("""SELECT coalesce(rule_text,'') || ' ' || coalesce(example_sql,'')
+            FROM m3_query_rules
+            WHERE datasource_id = CAST(:ds AS uuid) AND tenant_id = :tid
+              AND schema_name = :schema AND enabled""",
+         {"ds": datasource_id, "tid": tenant_id, "schema": schema_name}),
+        ("""SELECT coalesce(syntax_notes,'') || ' ' || coalesce(business_rules,'')
+            FROM datasource_dialects
+            WHERE datasource_id = CAST(:ds AS uuid) AND tenant_id = :tid
+              AND COALESCE(is_active, true)""",
+         {"ds": datasource_id, "tid": tenant_id}),
+        # Curated few-shot example SQL. A verified example teaches a PATTERN,
+        # so every column that pattern uses must stay visible — otherwise the
+        # prompt shows the model an example referencing a column the DDL has
+        # hidden, which is worse than showing neither.
+        #
+        # Found by measurement: PYATTSDL.TIMSTAMP is the deterministic
+        # tie-breaker in the attendance ledger's shift-row selection
+        # (ROW_NUMBER() ... ORDER BY TIMSTAMP DESC). It appears in a curated
+        # example but in no rule and no dialect note, so it was dropped and
+        # H45 regressed. Reading the examples is the general fix; adding
+        # TIMSTAMP by name would have been a one-case patch.
+        ("""SELECT coalesce(example_sql,'')
+            FROM nl_query_examples
+            WHERE datasource_id = CAST(:ds AS uuid) AND tenant_id = :tid
+              AND schema_name = :schema""",
+         {"ds": datasource_id, "tid": tenant_id, "schema": schema_name}),
+    ):
+        try:
+            async with db.begin_nested():
+                blob.extend((await db.execute(text(sql_text), params)).scalars().all())
+        except Exception:  # noqa: BLE001 — advisory context, never fatal
+            continue
+    if blob:
+        rule_columns = {
+            tok for tok in re.findall(r"[A-Z][A-Z0-9_]{2,}", " ".join(blob).upper())
+            if tok in all_known
+        }
+
     structural: dict[str, set[str]] = {}
     for ft, fc, tt, tc in joins:
         structural.setdefault(ft.upper(), set()).add(fc.upper())
@@ -209,24 +272,60 @@ async def select_ddl_columns(
     resolved: dict[str, set[str]] = {}
     dropped_total = kept_total = 0
 
+    budget = settings.ddl_column_match_budget
+    min_cols = settings.ddl_column_min_table_columns
+
     for table, items in by_table.items():
-        if len(items) < _MIN_COLUMNS_TO_PRUNE:
+        if len(items) < min_cols:
             resolved[table] = {i["col"] for i in items}
             kept_total += len(items)
             continue
 
+        # The floor. Note what is NOT here any more: an unconditional
+        # "keep every DATE/TIMESTAMP column" rule. Measured on this schema it
+        # was expensive — the attendance and payroll tables carry many dated
+        # audit columns no question touches — and it is now redundant, because
+        # the date columns that actually matter (employment and validity
+        # windows) are named by the rules and arrive through `rule_columns`.
+        # Dropping the blanket rule took the mean DDL from 241 columns to 155
+        # at identical needed-column recall.
+        # Validity-RANGE columns, by NAME. Measured: PYWKNMAS.EFFDTFROM and
+        # EFFDTTO were dropped by every question-driven budget for the same
+        # reason the company-scope columns were — they bound a row's period of
+        # validity and no question names them. The rules name PYSTRDTE/PYENDDTE
+        # for PYATTSDL so those arrive via rule_columns, but the equivalent pair
+        # on other tables does not.
+        #
+        # Keyed on the name, not the type, because data_type is NULL for every
+        # column on several tables (migration 019 added it with no backfill) —
+        # PYWKNMAS among them, which is precisely where the miss was. Requiring
+        # BOTH a date token and a range token keeps EFFDTFROM/EFFDTTO while
+        # still excluding the audit columns CREATEDT/UPDATEDT. This is far
+        # narrower than the blanket "keep every DATE column" rule it replaces,
+        # which cost ~86 columns a case.
+        range_cols = {
+            i["col"] for i in items
+            if ("DT" in i["col"] or "DATE" in i["col"])
+            and re.search(r"(FROM|FRM|_TO|DTTO|STR|START|END|EFF)", i["col"])
+        }
         keep = {
             i["col"] for i in items
             if i["pk"] or i["fk"]
             or i["col"] in structural.get(table, set())
-            or "DATE" in i["dt"] or "TIMESTAMP" in i["dt"]
-        }
+            or i["col"] in rule_columns
+        } | range_cols
         scored = sorted(
             ((sum(1 for w in terms if _matches(w, i["col"].lower() + " " + i["ann"])), i["col"])
              for i in items if i["col"] not in keep),
             reverse=True,
         )
-        keep |= {c for s, c in scored[:_MATCH_BUDGET] if s > 0}
+        keep |= {c for s, c in scored[:budget] if s > 0}
+
+        # Never emit a table with no columns: a CREATE TABLE with an empty body
+        # is worse than the full one, because the model cannot even see what it
+        # is missing and will invent column names against it.
+        if not keep:
+            keep = {i["col"] for i in items[:3]}
 
         resolved[table] = keep
         kept_total += len(keep)

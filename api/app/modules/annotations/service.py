@@ -21,6 +21,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import langfuse_tracing
 from app.core.config import settings
 from app.core.llm_factory import get_chat
 from app.db.models.annotation import ColumnAnnotation, TableAnnotation, TableRelationship
@@ -29,7 +30,6 @@ from app.modules.annotations.normalized import (
 )
 from app.db.session import AsyncSessionLocal
 from app.modules.annotations.schemas import (
-    ColumnAnnotationItem,
     MarkReviewedPayload,
     RelationshipCreatePayload,
     TableAnnotationPutPayload,
@@ -833,7 +833,7 @@ async def generate_annotations(
             governed, name_only = set(profile.governed), set(profile.name_only)
 
             llm = await get_chat(purpose="annotation", tenant_id=tenant_id, db=db,
-                                 temperature=0.3, format="json", timeout=180)
+                                 temperature=0.3, format="json", timeout_seconds=180)
             system = _ANNOTATION_SYSTEM_PROMPT.format(
                 table_roles=", ".join(_TABLE_ROLES), column_roles=", ".join(_COLUMN_ROLES),
             )
@@ -850,7 +850,20 @@ async def generate_annotations(
                     table_fields=batch_table_fields, batch=batch, profile=profile.columns,
                     governed=governed, name_only=name_only,
                 )
-                parsed = await _ask_model(llm, system, prompt)
+                # One trace per model batch, including its bounded JSON repair.
+                # No SSE yield occurs inside the trace scope.
+                with langfuse_tracing.trace_operation(
+                    "annotation-generation",
+                    tags=(f"schema:{schema_name}", f"table:{table_name}",
+                          "scope:column" if column_name else "scope:table"),
+                    input={"table": table_name, "schema": schema_name,
+                           "overwrite": overwrite, "batch": index + 1,
+                           "columns_needed": [c["name"] for c in batch],
+                           "table_fields": batch_table_fields},
+                    metadata={"tenant_id": tenant_id, "datasource_id": datasource_id},
+                ) as lf_op:
+                    parsed = await _ask_model(llm, system, prompt)
+                    lf_op.set_output(parsed)
 
                 if batch_table_fields:
                     raw_table = parsed.get("table")

@@ -1,0 +1,932 @@
+[
+ {
+  "cid": "H03",
+  "q": "How many employees joined the company in 2020?",
+  "hits": [
+   [
+    "ST",
+    0.2532,
+    "Employment status"
+   ],
+   [
+    "CT",
+    0.2493,
+    "Employee categories (executive, officer, support staff)"
+   ],
+   [
+    "AL",
+    0.2215,
+    "Appraisal statements: attendance and attitude"
+   ],
+   [
+    "OF",
+    0.1963,
+    "Appraisal statements: on-the-job performance"
+   ],
+   [
+    "PR",
+    0.1932,
+    "Appraisal forms by employee level"
+   ]
+  ]
+ },
+ {
+  "cid": "H04",
+  "q": "List all leave types and their yearly day entitlement.",
+  "hits": [
+   [
+    "LT",
+    0.5152,
+    "Leave types (policy vocabulary)"
+   ],
+   [
+    "LV",
+    0.4936,
+    "Leave types as recorded on leave applications"
+   ],
+   [
+    "OT",
+    0.3862,
+    "Overtime types"
+   ],
+   [
+    "ER",
+    0.3693,
+    "Earning components (payroll)"
+   ],
+   [
+    "TY",
+    0.3484,
+    "Employment type (regular or contract)"
+   ]
+  ]
+ },
+ {
+  "cid": "H06",
+  "q": "What is the late-arrival cutoff time for the SC001 schedule as of March 2024?",
+  "hits": [
+   [
+    "SC",
+    0.3247,
+    "Attendance schedules and shifts"
+   ],
+   [
+    "LV",
+    0.2695,
+    "Leave types as recorded on leave applications"
+   ],
+   [
+    "DD",
+    0.2561,
+    "Deduction components (payroll)"
+   ],
+   [
+    "DS",
+    0.2539,
+    "Travel and duty-station routes"
+   ],
+   [
+    "CL",
+    0.2533,
+    "Course completion and examination levels"
+   ]
+  ]
+ },
+ {
+  "cid": "H08",
+  "q": "What is the total number of late arrivals recorded across all employees in 2023?",
+  "hits": [
+   [
+    "LV",
+    0.2757,
+    "Leave types as recorded on leave applications"
+   ],
+   [
+    "XL",
+    0.2623,
+    "Attendance exception reasons"
+   ],
+   [
+    "DD",
+    0.2524,
+    "Deduction components (payroll)"
+   ],
+   [
+    "SC",
+    0.2462,
+    "Attendance schedules and shifts"
+   ],
+   [
+    "ER",
+    0.2401,
+    "Earning components (payroll)"
+   ]
+  ]
+ },
+ {
+  "cid": "H09",
+  "q": "Which employee had the most approved leave applications in 2022?",
+  "hits": [
+   [
+    "LV",
+    0.3269,
+    "Leave types as recorded on leave applications"
+   ],
+   [
+    "LT",
+    0.2976,
+    "Leave types (policy vocabulary)"
+   ],
+   [
+    "ST",
+    0.2396,
+    "Employment status"
+   ],
+   [
+    "XL",
+    0.2108,
+    "Attendance exception reasons"
+   ],
+   [
+    "CT",
+    0.2092,
+    "Employee categories (executive, officer, support staff)"
+   ]
+  ]
+ },
+ {
+  "cid": "H13",
+  "q": "How many days was employee 000241 late in 2023, and how many days was he absent?",
+  "hits": [
+   [
+    "LV",
+    0.3511,
+    "Leave types as recorded on leave applications"
+   ],
+   [
+    "LT",
+    0.3131,
+    "Leave types (policy vocabulary)"
+   ],
+   [
+    "XL",
+    0.312,
+    "Attendance exception reasons"
+   ],
+   [
+    "DD",
+    0.2728,
+    "Deduction components (payroll)"
+   ],
+   [
+    "SC",
+    0.2615,
+    "Attendance schedules and shifts"
+   ]
+  ]
+ },
+ {
+  "cid": "H14",
+  "q": "Which employees have never been assigned a bank account number on file?",
+  "hits": [
+   [
+    "AE",
+    0.3536,
+    "Bank account and advance types"
+   ],
+   [
+    "BN",
+    0.3255,
+    "Bank branches"
+   ],
+   [
+    "CM",
+    0.299,
+    "Banks and financial companies"
+   ],
+   [
+    "JB",
+    0.2982,
+    "Job titles (alternate designation vocabulary)"
+   ],
+   [
+    "DG",
+    0.2671,
+    "Designations (job titles)"
+   ]
+  ]
+ },
+ {
+  "cid": "H17",
+  "q": "For every employee absent at least once in 2023, show their designation and division.",
+  "hits": [
+   [
+    "XL",
+    0.4039,
+    "Attendance exception reasons"
+   ],
+   [
+    "ST",
+    0.3569,
+    "Employment status"
+   ],
+   [
+    "AT",
+    0.3536,
+    "Attendance type"
+   ],
+   [
+    "CT",
+    0.3526,
+    "Employee categories (executive, officer, support staff)"
+   ],
+   [
+    "LV",
+    0.3463,
+    "Leave types as recorded on leave applications"
+   ]
+  ]
+ },
+ {
+  "cid": "H29",
+  "q": "What is the average number of late arrivals in 2023, broken down by employee home district?",
+  "hits": [
+   [
+    "LV",
+    0.2981,
+    "Leave types as recorded on leave applications"
+   ],
+   [
+    "ER",
+    0.2888,
+    "Earning components (payroll)"
+   ],
+   [
+    "SC",
+    0.2827,
+    "Attendance schedules and shifts"
+   ],
+   [
+    "XL",
+    0.2816,
+    "Attendance exception reasons"
+   ],
+   [
+    "LT",
+    0.2813,
+    "Leave types (policy vocabulary)"
+   ]
+  ]
+ },
+ {
+  "cid": "H31",
+  "q": "Compare full-day out-of-station duty applications against partial-day absence approvals per employee for 2022 \u2014 which employees used both?",
+  "hits": [
+   [
+    "LV",
+    0.3367,
+    "Leave types as recorded on leave applications"
+   ],
+   [
+    "XL",
+    0.3343,
+    "Attendance exception reasons"
+   ],
+   [
+    "SC",
+    0.2858,
+    "Attendance schedules and shifts"
+   ],
+   [
+    "LT",
+    0.2846,
+    "Leave types (policy vocabulary)"
+   ],
+   [
+    "OT",
+    0.276,
+    "Overtime types"
+   ]
+  ]
+ },
+ {
+  "cid": "H36",
+  "q": "How many leave days did Mohammad Nazim Ullah take between 01-01-2024 and 31-12-2024?",
+  "hits": [
+   [
+    "LT",
+    0.2844,
+    "Leave types (policy vocabulary)"
+   ],
+   [
+    "LV",
+    0.2776,
+    "Leave types as recorded on leave applications"
+   ],
+   [
+    "CM",
+    0.199,
+    "Banks and financial companies"
+   ],
+   [
+    "OT",
+    0.1792,
+    "Overtime types"
+   ],
+   [
+    "DS",
+    0.1714,
+    "Travel and duty-station routes"
+   ]
+  ]
+ },
+ {
+  "cid": "H37",
+  "q": "How many scheduled working hours are there between 01-01-2023 and 31-12-2023?",
+  "hits": [
+   [
+    "SC",
+    0.2323,
+    "Attendance schedules and shifts"
+   ],
+   [
+    "OT",
+    0.2193,
+    "Overtime types"
+   ],
+   [
+    "DS",
+    0.2045,
+    "Travel and duty-station routes"
+   ],
+   [
+    "LV",
+    0.1844,
+    "Leave types as recorded on leave applications"
+   ],
+   [
+    "TY",
+    0.1688,
+    "Employment type (regular or contract)"
+   ]
+  ]
+ },
+ {
+  "cid": "H38",
+  "q": "Break down ERA's current employees by gender \u2014 how many are male and how many are female?",
+  "hits": [
+   [
+    "SX",
+    0.2783,
+    "Gender"
+   ],
+   [
+    "XX",
+    0.2629,
+    "Header-code catalogue (meta: the names of the other code domains)"
+   ],
+   [
+    "CT",
+    0.2554,
+    "Employee categories (executive, officer, support staff)"
+   ],
+   [
+    "TY",
+    0.2157,
+    "Employment type (regular or contract)"
+   ],
+   [
+    "AD",
+    0.2109,
+    "Advance and loan types"
+   ]
+  ]
+ },
+ {
+  "cid": "H40",
+  "q": "How many distinct types of leave did Rahat Ahmed take between 01-01-2024 and 31-12-2024?",
+  "hits": [
+   [
+    "LV",
+    0.3465,
+    "Leave types as recorded on leave applications"
+   ],
+   [
+    "LT",
+    0.3433,
+    "Leave types (policy vocabulary)"
+   ],
+   [
+    "ES",
+    0.2151,
+    "Separation reasons by tenure"
+   ],
+   [
+    "DS",
+    0.2066,
+    "Travel and duty-station routes"
+   ],
+   [
+    "OT",
+    0.2028,
+    "Overtime types"
+   ]
+  ]
+ },
+ {
+  "cid": "H41",
+  "q": "For employee 000030 in 2024, how many overtime days were there \u2014 split by days they stayed past 6:30 pm and past 9 pm?",
+  "hits": [
+   [
+    "OT",
+    0.4229,
+    "Overtime types"
+   ],
+   [
+    "SC",
+    0.3009,
+    "Attendance schedules and shifts"
+   ],
+   [
+    "LV",
+    0.265,
+    "Leave types as recorded on leave applications"
+   ],
+   [
+    "ER",
+    0.254,
+    "Earning components (payroll)"
+   ],
+   [
+    "CT",
+    0.2515,
+    "Employee categories (executive, officer, support staff)"
+   ]
+  ]
+ },
+ {
+  "cid": "H43",
+  "q": "Give me the attendance details of everyone for 2024 \u2014 scheduled days, present days, absences, late count, worked hours, overtime and leave by category, exactly like the yearly attendance report.",
+  "hits": [
+   [
+    "LV",
+    0.3851,
+    "Leave types as recorded on leave applications"
+   ],
+   [
+    "SC",
+    0.3808,
+    "Attendance schedules and shifts"
+   ],
+   [
+    "XL",
+    0.3789,
+    "Attendance exception reasons"
+   ],
+   [
+    "AL",
+    0.3711,
+    "Appraisal statements: attendance and attitude"
+   ],
+   [
+    "ER",
+    0.3574,
+    "Earning components (payroll)"
+   ]
+  ]
+ },
+ {
+  "cid": "H44",
+  "q": "How many times was Mohammad Nazim Ullah late in 2024, and what were his total late hours?",
+  "hits": [
+   [
+    "CM",
+    0.1842,
+    "Banks and financial companies"
+   ],
+   [
+    "IN",
+    0.1646,
+    "Educational institutions (schools, colleges, madrasas)"
+   ],
+   [
+    "SL",
+    0.1512,
+    "Districts in the Sylhet region"
+   ],
+   [
+    "BN",
+    0.1489,
+    "Bank branches"
+   ],
+   [
+    "DS",
+    0.1369,
+    "Travel and duty-station routes"
+   ]
+  ]
+ },
+ {
+  "cid": "H45",
+  "q": "How many days was Mohammad Nazim Ullah absent in 2024, and on which dates?",
+  "hits": [
+   [
+    "SL",
+    0.1892,
+    "Districts in the Sylhet region"
+   ],
+   [
+    "CM",
+    0.187,
+    "Banks and financial companies"
+   ],
+   [
+    "LT",
+    0.1869,
+    "Leave types (policy vocabulary)"
+   ],
+   [
+    "XL",
+    0.1861,
+    "Attendance exception reasons"
+   ],
+   [
+    "IN",
+    0.1814,
+    "Educational institutions (schools, colleges, madrasas)"
+   ]
+  ]
+ },
+ {
+  "cid": "H46",
+  "q": "Who was late the most in 2024? Give me the top 10.",
+  "hits": [
+   [
+    "LV",
+    0.1725,
+    "Leave types as recorded on leave applications"
+   ],
+   [
+    "LT",
+    0.1625,
+    "Leave types (policy vocabulary)"
+   ],
+   [
+    "XL",
+    0.1353,
+    "Attendance exception reasons"
+   ],
+   [
+    "JB",
+    0.1307,
+    "Job titles (alternate designation vocabulary)"
+   ],
+   [
+    "NT",
+    0.1302,
+    "Nationalities"
+   ]
+  ]
+ },
+ {
+  "cid": "H47",
+  "q": "Which employees had at least one absence in 2024?",
+  "hits": [
+   [
+    "XL",
+    0.3083,
+    "Attendance exception reasons"
+   ],
+   [
+    "LV",
+    0.2842,
+    "Leave types as recorded on leave applications"
+   ],
+   [
+    "LT",
+    0.2691,
+    "Leave types (policy vocabulary)"
+   ],
+   [
+    "DD",
+    0.2415,
+    "Deduction components (payroll)"
+   ],
+   [
+    "AT",
+    0.2406,
+    "Attendance type"
+   ]
+  ]
+ },
+ {
+  "cid": "H51",
+  "q": "How many employees took more than 15 days of leave in 2024?",
+  "hits": [
+   [
+    "LT",
+    0.2789,
+    "Leave types (policy vocabulary)"
+   ],
+   [
+    "LV",
+    0.2754,
+    "Leave types as recorded on leave applications"
+   ],
+   [
+    "ES",
+    0.1659,
+    "Separation reasons by tenure"
+   ],
+   [
+    "OT",
+    0.1611,
+    "Overtime types"
+   ],
+   [
+    "DD",
+    0.1572,
+    "Deduction components (payroll)"
+   ]
+  ]
+ },
+ {
+  "cid": "H52",
+  "q": "Who took the most leave in 2023, and who took the least?",
+  "hits": [
+   [
+    "LT",
+    0.3026,
+    "Leave types (policy vocabulary)"
+   ],
+   [
+    "LV",
+    0.299,
+    "Leave types as recorded on leave applications"
+   ],
+   [
+    "ES",
+    0.1713,
+    "Separation reasons by tenure"
+   ],
+   [
+    "XL",
+    0.1685,
+    "Attendance exception reasons"
+   ],
+   [
+    "ST",
+    0.1666,
+    "Employment status"
+   ]
+  ]
+ },
+ {
+  "cid": "H55",
+  "q": "How many employees are there in the HR department?",
+  "hits": [
+   [
+    "CT",
+    0.29,
+    "Employee categories (executive, officer, support staff)"
+   ],
+   [
+    "TT",
+    0.2744,
+    "Training topics"
+   ],
+   [
+    "PR",
+    0.2595,
+    "Appraisal forms by employee level"
+   ],
+   [
+    "XX",
+    0.243,
+    "Header-code catalogue (meta: the names of the other code domains)"
+   ],
+   [
+    "DD",
+    0.23,
+    "Deduction components (payroll)"
+   ]
+  ]
+ },
+ {
+  "cid": "H56",
+  "q": "How many employees got a promotion in July 2024, and who were they?",
+  "hits": [
+   [
+    "AP",
+    0.277,
+    "Increment and promotion actions"
+   ],
+   [
+    "JB",
+    0.213,
+    "Job titles (alternate designation vocabulary)"
+   ],
+   [
+    "DG",
+    0.2051,
+    "Designations (job titles)"
+   ],
+   [
+    "CT",
+    0.1981,
+    "Employee categories (executive, officer, support staff)"
+   ],
+   [
+    "XX",
+    0.1967,
+    "Header-code catalogue (meta: the names of the other code domains)"
+   ]
+  ]
+ },
+ {
+  "cid": "H62",
+  "q": "What training has Mohammad Nazim Ullah done, and has he been sent abroad for anything?",
+  "hits": [
+   [
+    "CM",
+    0.2551,
+    "Banks and financial companies"
+   ],
+   [
+    "TS",
+    0.2201,
+    "Training courses and programmes"
+   ],
+   [
+    "DB",
+    0.2095,
+    "Universities and degree-awarding bodies"
+   ],
+   [
+    "TT",
+    0.1866,
+    "Training topics"
+   ],
+   [
+    "MG",
+    0.1857,
+    "Appraisal statements: managerial competencies"
+   ]
+  ]
+ },
+ {
+  "cid": "H64",
+  "q": "Is Mohammad Nazim Ullah's salary currently on hold, and since when?",
+  "hits": [
+   [
+    "CM",
+    0.2549,
+    "Banks and financial companies"
+   ],
+   [
+    "BN",
+    0.2135,
+    "Bank branches"
+   ],
+   [
+    "IN",
+    0.1836,
+    "Educational institutions (schools, colleges, madrasas)"
+   ],
+   [
+    "SL",
+    0.1744,
+    "Districts in the Sylhet region"
+   ],
+   [
+    "DG",
+    0.1741,
+    "Designations (job titles)"
+   ]
+  ]
+ },
+ {
+  "cid": "H68",
+  "q": "What leave types is Mohammad Nazim Ullah even eligible to apply for, under their assigned leave rule?",
+  "hits": [
+   [
+    "LT",
+    0.3746,
+    "Leave types (policy vocabulary)"
+   ],
+   [
+    "LV",
+    0.3606,
+    "Leave types as recorded on leave applications"
+   ],
+   [
+    "CM",
+    0.2426,
+    "Banks and financial companies"
+   ],
+   [
+    "DS",
+    0.2337,
+    "Travel and duty-station routes"
+   ],
+   [
+    "LC",
+    0.2309,
+    "Operational zones"
+   ]
+  ]
+ },
+ {
+  "cid": "H72",
+  "q": "List all employees who stayed after 9 PM on more than 5 days in 2023.",
+  "hits": [
+   [
+    "SC",
+    0.3207,
+    "Attendance schedules and shifts"
+   ],
+   [
+    "OT",
+    0.3014,
+    "Overtime types"
+   ],
+   [
+    "XL",
+    0.2852,
+    "Attendance exception reasons"
+   ],
+   [
+    "LV",
+    0.2774,
+    "Leave types as recorded on leave applications"
+   ],
+   [
+    "LT",
+    0.2721,
+    "Leave types (policy vocabulary)"
+   ]
+  ]
+ },
+ {
+  "cid": "H73",
+  "q": "Who were the 10 employees most often late in 2023?",
+  "hits": [
+   [
+    "LV",
+    0.2195,
+    "Leave types as recorded on leave applications"
+   ],
+   [
+    "DD",
+    0.2177,
+    "Deduction components (payroll)"
+   ],
+   [
+    "CT",
+    0.2104,
+    "Employee categories (executive, officer, support staff)"
+   ],
+   [
+    "SC",
+    0.208,
+    "Attendance schedules and shifts"
+   ],
+   [
+    "XL",
+    0.2071,
+    "Attendance exception reasons"
+   ]
+  ]
+ },
+ {
+  "cid": "H76",
+  "q": "How many days of annual, medical, casual and special leave did employee 000161 take in 2023, and what is her leave utilisation?",
+  "hits": [
+   [
+    "LV",
+    0.4193,
+    "Leave types as recorded on leave applications"
+   ],
+   [
+    "LT",
+    0.4056,
+    "Leave types (policy vocabulary)"
+   ],
+   [
+    "ST",
+    0.2642,
+    "Employment status"
+   ],
+   [
+    "ER",
+    0.2593,
+    "Earning components (payroll)"
+   ],
+   [
+    "OT",
+    0.2435,
+    "Overtime types"
+   ]
+  ]
+ }
+]

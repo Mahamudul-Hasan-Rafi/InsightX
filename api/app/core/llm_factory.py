@@ -104,6 +104,106 @@ except Exception as exc:  # pragma: no cover — surfaces at runtime if triggere
 logger = logging.getLogger(__name__)
 
 
+def _reasoning_text(payload: Any) -> str:
+    """The reasoning text in one OpenRouter message/delta dict, or "".
+
+    OpenRouter returns a reasoning model's chain of thought beside `content`:
+    as a `reasoning` string, as `reasoning_content` on some upstreams, and/or
+    as a structured `reasoning_details` list. The plain string is preferred
+    because the details list repeats the same text in another shape.
+    """
+    if not isinstance(payload, dict):
+        return ""
+    for key in ("reasoning", "reasoning_content"):
+        value = payload.get(key)
+        if isinstance(value, str) and value:
+            return value
+    details = payload.get("reasoning_details")
+    if isinstance(details, list):
+        parts = [d.get("text") or d.get("summary") or "" for d in details if isinstance(d, dict)]
+        return "".join(p for p in parts if isinstance(p, str))
+    return ""
+
+
+class _ReasoningMixin:
+    """Mixed into ChatOpenAI: KEEPS the reasoning text OpenRouter returns.
+
+    WHY THIS EXISTS. langchain-openai 1.1.0 builds each message's
+    additional_kwargs from `function_call` only (see its
+    `_convert_delta_to_message_chunk` / `_convert_dict_to_message`), so the
+    `reasoning` field OpenRouter sends beside `content` was discarded before
+    any callback could see it. Two consequences: the model's chain of
+    thought was invisible to Langfuse, and sql_generator's
+    `reasoning_chars` empty-output diagnostic (which reads
+    `additional_kwargs["reasoning"]`) could only ever report 0.
+
+    The text is copied to `additional_kwargs["reasoning"]` on both the
+    streamed path (each delta; LangChain concatenates string values when it
+    merges chunks) and the non-streamed path. langchain-openai never sends
+    that key back to a provider — `_convert_message_to_dict` reads only
+    name / tool_calls / function_call / audio from additional_kwargs — so
+    a message that is replayed (the export ReAct agent) is unchanged on
+    the wire. Any failure here leaves the stock result untouched.
+    """
+
+    def _convert_chunk_to_generation_chunk(self, chunk, default_chunk_class,
+                                           base_generation_info):
+        generation = super()._convert_chunk_to_generation_chunk(
+            chunk, default_chunk_class, base_generation_info)
+        try:
+            choices = chunk.get("choices") or chunk.get("chunk", {}).get("choices") or []
+            if generation is not None and choices:
+                text = _reasoning_text(choices[0].get("delta") or {})
+                if text:
+                    generation.message.additional_kwargs["reasoning"] = text
+            # The final usage-only chunk of a stream carries OpenRouter's own
+            # billed `cost`; stock langchain-openai keeps only the token counts
+            # (usage_metadata). Kept under a key of its own so nothing that
+            # already reads `token_usage` changes behaviour; the Langfuse
+            # handler reads it to show the real cost of streamed calls.
+            usage = chunk.get("usage")
+            if generation is not None and isinstance(usage, dict) and usage.get("cost") is not None:
+                generation.message.response_metadata["openrouter_usage"] = dict(usage)
+        except Exception:
+            pass
+        return generation
+
+    def _create_chat_result(self, response, generation_info=None):
+        result = super()._create_chat_result(response, generation_info)
+        try:
+            body = response if isinstance(response, dict) else response.model_dump()
+            for generation, choice in zip(result.generations, body.get("choices") or []):
+                text = _reasoning_text((choice or {}).get("message") or {})
+                if text:
+                    generation.message.additional_kwargs["reasoning"] = text
+        except Exception:
+            pass
+        return result
+
+
+# One subclass per ChatOpenAI base, built from the module-level name AT CALL
+# TIME. Binding it at import would bypass tests (and any caller) that
+# substitute `llm_factory.ChatOpenAI` — tests/test_critic_correctness.py
+# patches it with a capture class to assert the exact constructor kwargs.
+_REASONING_CLASSES: dict[Any, Any] = {}
+
+
+def _reasoning_chat_class() -> Any:
+    base = ChatOpenAI
+    cls = _REASONING_CLASSES.get(base)
+    if cls is None:
+        try:
+            cls = type("_ReasoningAwareChatOpenAI", (_ReasoningMixin, base), {})
+        except TypeError:  # pragma: no cover — base cannot be subclassed
+            cls = base
+        _REASONING_CLASSES[base] = cls
+    return cls
+
+
+# The real-ChatOpenAI subclass, for direct use and tests.
+_ReasoningAwareChatOpenAI = _reasoning_chat_class() if ChatOpenAI is not None else None
+
+
 Purpose = Literal["sql", "narrative", "annotation"]
 
 # Extra max_tokens granted to OpenRouter calls so a reasoning model's hidden
@@ -189,8 +289,15 @@ async def get_chat(
     # Falls back to the tenant's configured provider if no local base URL is
     # available, so a cloud-only deployment still works.
     prefer_local: bool = False,
-    # Pin a specific LOCAL model name, ignoring the tenant's configured pick for
-    # `purpose`. Only meaningful together with prefer_local.
+    # Pin a specific model name, ignoring the tenant's configured pick for
+    # `purpose`. Honoured on BOTH providers.
+    #
+    # It used to apply only to the Ollama path, which made a cloud switch a silent
+    # downgrade: a caller that pinned a small model and then stopped forcing local
+    # got the tenant's full-size `openrouter_{purpose}_model` instead, with no
+    # error and no log line. For the intent layer that is not merely expensive —
+    # the lightweight classifier would become the SAME model as the verifier, so
+    # escalating to a "second opinion" would re-ask the identical model.
     #
     # Exists because "the tenant's narrative model" is the wrong axis for a
     # cheap sub-task: that model is chosen for answer QUALITY (here it is an 8B
@@ -209,7 +316,15 @@ async def get_chat(
     # None (the default) leaves every existing caller exactly as before. The
     # Ollama path ignores it: its client already carries
     # settings.ollama_timeout_seconds via client_kwargs.
-    timeout: Optional[float] = None,
+    #
+    # NAMED timeout_seconds, not timeout. Every call site in the codebase
+    # (intent/classifier.py, agent/nodes/question_resolver.py,
+    # intent/diagnostics.py) and tests/test_intent_timeouts.py all pass
+    # `timeout_seconds=`. This parameter was added as `timeout`, so each of
+    # those calls raised TypeError: get_chat() got an unexpected keyword
+    # argument 'timeout_seconds' — fatal for EVERY intent classification, which
+    # then fell back to clarification_required on every question.
+    timeout_seconds: Optional[float] = None,
 ) -> BaseChatModel:
     """
     Return the LangChain chat model this tenant has picked for `purpose`.
@@ -243,11 +358,39 @@ async def get_chat(
     # the exact model string — matches what the frontend's per-model
     # breakdown would want to group by.
     use_openrouter = (provider == "openrouter" and cfg.use_cloud and not prefer_local)
+    # A dedicated override can outlive a provider change in .env. Reject a
+    # stale Ollama tag before metering/network rather than issuing repeated 400s.
+    if use_openrouter and model_override and ":" in model_override and "/" not in model_override:
+        raise ValueError("An Ollama model tag cannot be used with OpenRouter. "
+                         "Set a provider-qualified OpenRouter model ID or prefer_local=True.")
+    # Per-call deadline, delivered ONCE, through extra_kwargs on both paths.
+    #
+    # The nesting differs because the two clients take it differently:
+    #   OpenRouter -> ChatOpenAI(timeout=...), a constructor kwarg
+    #   Ollama     -> client_kwargs={"timeout": ...}, replacing that client's
+    #                 default settings.ollama_timeout_seconds for THIS call
+    #
+    # It used to be set here for Ollama only, with OpenRouter receiving it
+    # separately as _build_openrouter_chat(timeout=...). That is the "twice
+    # through two routes" the previous comment warned about, and it left the
+    # cloud deadline invisible to anything that inspects extra_kwargs —
+    # including tests/test_intent_timeouts.py, which asserts exactly this.
+    if timeout_seconds is not None:
+        if use_openrouter:
+            kwargs["timeout"] = timeout_seconds
+        else:
+            kwargs["client_kwargs"] = {
+                **kwargs.get("client_kwargs", {}), "timeout": timeout_seconds,
+            }
     if use_openrouter:
-        logged_model = getattr(cfg, f"openrouter_{purpose}_model") or ""
+        # model_override included, or the cost dashboard and the latency
+        # histogram would both attribute a pinned small model's calls to the
+        # tenant's full-size pick — the per-model breakdown would be wrong in
+        # exactly the place it is used to spot an expensive call site.
+        logged_model = model_override or getattr(cfg, f"openrouter_{purpose}_model") or ""
         logged_provider = "openrouter"
     else:
-        logged_model = getattr(cfg, f"ollama_{purpose}_model")
+        logged_model = model_override or getattr(cfg, f"ollama_{purpose}_model")
         logged_provider = "ollama"
 
     tap = TokenUsageTap(
@@ -272,19 +415,43 @@ async def get_chat(
     # LangChain's chat models accept `callbacks=[handler]` at construction.
     # Merge with anything the caller passed rather than overwrite.
     existing_callbacks = list(kwargs.get("callbacks") or [])
-    kwargs["callbacks"] = existing_callbacks + [tap, span_tap]
+    # Langfuse prompt-quality tracing (app/core/langfuse_tracing.py). Returns
+    # [] when tracing is off, AND inside a traced graph run — there the
+    # run-level handler already records this call with its stage context, so
+    # a second handler here would double-record it. Outside a graph run it
+    # returns a handler that records the call under the active operation or
+    # as its own trace. Never raises.
+    from app.core import langfuse_tracing, prompt_archive
+    kwargs["callbacks"] = (existing_callbacks + [tap, span_tap]
+                           + langfuse_tracing.model_callbacks(purpose=purpose)
+                           # Elasticsearch full-text archive of every prompt
+                           # and reply (app/core/prompt_archive.py). Attached
+                           # here, the one seam every call passes through, so
+                           # each call is archived exactly once. [] when off.
+                           + prompt_archive.model_callbacks(purpose=purpose))
+    # Runnable metadata reaches every callback's on_*_start. The Langfuse
+    # handler uses it to name a call that has no enclosing pipeline stage and
+    # to show provider/model/purpose on each generation.
+    kwargs["metadata"] = {
+        **(kwargs.get("metadata") or {}),
+        "insightx_purpose": purpose,
+        "insightx_provider": logged_provider,
+        "insightx_model": logged_model,
+        "insightx_reasoning_effort": reasoning_effort if use_openrouter else None,
+        "insightx_prefer_local": prefer_local,
+    }
 
     if use_openrouter:
         return _build_openrouter_chat(
             reasoning_effort=reasoning_effort,
             cfg=cfg,
             purpose=purpose,
+            model_override=model_override,
             temperature=temperature,
             num_predict=num_predict,
             stop=stop,
             format=format,
             extra_kwargs=kwargs,
-            timeout=timeout,
         )
 
     # Fallthrough — always safe. Includes:
@@ -462,6 +629,29 @@ def _build_ollama_chat(
     return ChatOllama(**kwargs)
 
 
+def pin_applies_to(model_name: str) -> bool:
+    """Does the OpenRouter provider pin apply to this model?
+
+    The pin is `order` + allow_fallbacks=false — a DIRECT provider choice. A
+    model the pinned provider does not serve therefore has zero candidate
+    endpoints and OpenRouter returns 404 rather than falling back.
+
+    settings.openrouter_pinned_models names the models the pin was validated
+    against. Empty keeps the original behaviour (pin everything), which is what
+    produced the incident: Parasail was pinned for the generator and critic,
+    the gates and intent classifier run google/gemini-2.5-flash, and every one
+    of those calls 404'd.
+    """
+    if not settings.openrouter_pinned_provider:
+        return False
+    allowed = {
+        m.strip().lower()
+        for m in (settings.openrouter_pinned_models or "").split(",")
+        if m.strip()
+    }
+    return not allowed or (model_name or "").strip().lower() in allowed
+
+
 def _build_openrouter_chat(  # noqa: PLR0913
     *,
     # See get_chat(): "low" suits generation, higher suits review/judgement.
@@ -472,6 +662,7 @@ def _build_openrouter_chat(  # noqa: PLR0913
     num_predict: Optional[int],
     stop: Optional[list[str]],
     format: Optional[Union[str, dict[str, Any]]],
+    model_override: Optional[str] = None,
     extra_kwargs: dict[str, Any],
     timeout: Optional[float] = None,
 ) -> "ChatOpenAI":
@@ -504,7 +695,9 @@ def _build_openrouter_chat(  # noqa: PLR0913
     if not plaintext_key:
         raise RuntimeError("Decrypted OpenRouter API key is empty — refusing to send request.")
 
-    model_name = getattr(cfg, f"openrouter_{purpose}_model")
+    # The caller's pin wins over the tenant's configured pick, exactly as it does
+    # on the Ollama path — see model_override in get_chat().
+    model_name = model_override or getattr(cfg, f"openrouter_{purpose}_model")
     if not model_name:
         raise RuntimeError(
             f"Tenant is configured with provider_{purpose}='openrouter' but has no cloud "
@@ -559,13 +752,24 @@ def _build_openrouter_chat(  # noqa: PLR0913
     # `order` + allow_fallbacks=false is a DIRECT provider choice, not the
     # provider.require_parameters capability filter warned about below, which
     # matched no provider and 404'd every request.
-    if settings.openrouter_pinned_provider:
+    if pin_applies_to(model_name):
         kwargs["extra_body"] = {
             **kwargs.get("extra_body", {}),
             "provider": {
                 "order": [settings.openrouter_pinned_provider],
                 "allow_fallbacks": False,
             },
+        }
+
+    # A fixed decoding seed, for measurement runs only. Sent through extra_body
+    # rather than as a top-level kwarg because langchain-openai does not expose
+    # `seed` on ChatOpenAI; OpenRouter forwards it to providers that accept one
+    # and ignores it on providers that do not, so this is safe on any slug.
+    # See settings.openrouter_seed for why this is paired with the provider pin.
+    if settings.openrouter_seed is not None:
+        kwargs["extra_body"] = {
+            **kwargs.get("extra_body", {}),
+            "seed": settings.openrouter_seed,
         }
     if num_predict is not None:
         # ── Reasoning-model token accounting ────────────────────────────────
@@ -667,7 +871,10 @@ def _build_openrouter_chat(  # noqa: PLR0913
     if timeout is not None:
         kwargs["timeout"] = timeout
     kwargs.update(extra_kwargs)
-    return ChatOpenAI(**kwargs)
+    # The reasoning-preserving subclass (see _ReasoningAwareChatOpenAI): same
+    # constructor, same wire behaviour, plus the model's reasoning text kept on
+    # the returned message.
+    return _reasoning_chat_class()(**kwargs)
 
 
 class _OpenRouterEmbeddings(Embeddings):
@@ -688,10 +895,41 @@ class _OpenRouterEmbeddings(Embeddings):
     a landmine for a future sync caller.
     """
 
-    def __init__(self, *, model: str, api_key: str, base_url: str) -> None:
+    def __init__(self, *, model: str, api_key: str, base_url: str,
+                 dimensions: Optional[int] = None) -> None:
         self._model = model
         self._api_key = api_key
         self._base_url = base_url.rstrip("/")
+        # Requested output width. Every pgvector column in this schema is
+        # vector(1024); openai/text-embedding-3-small is natively 1536 and
+        # returns exactly 1024 when the request asks for it (measured
+        # 2026-10-22). Without sending this, switching to an OpenRouter
+        # embedder fails on the first insert with a dimension mismatch.
+        self._dimensions = dimensions
+
+    def _payload(self, texts: list[str]) -> dict[str, Any]:
+        body: dict[str, Any] = {"model": self._model, "input": texts}
+        if self._dimensions:
+            body["dimensions"] = self._dimensions
+        return body
+
+    def _drop_dimensions(self, exc: "httpx.HTTPStatusError") -> bool:
+        """Should this failure be retried without the `dimensions` parameter?
+
+        Not every embedding model accepts it. A Matryoshka model (OpenAI's
+        text-embedding-3-*) needs it to reach 1024; a natively-1024 model such
+        as baai/bge-large-en-v1.5 rejects the request outright with a 4xx.
+        Sending it unconditionally would therefore break exactly the fixed-width
+        models that used to work, so a client-side 4xx retries once without it
+        and the instance stops sending it thereafter.
+
+        Only 4xx qualifies: a 5xx or a timeout is a transport problem, and
+        silently changing the request shape in response would hide it.
+        """
+        if self._dimensions is None:
+            return False
+        status = exc.response.status_code if exc.response is not None else 0
+        return 400 <= status < 500
         self.last_prompt_tokens: Optional[int] = None
         self.last_total_tokens: Optional[int] = None
 
@@ -713,12 +951,27 @@ class _OpenRouterEmbeddings(Embeddings):
 
     async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
         async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(
-                f"{self._base_url}/embeddings",
-                headers=self._headers(),
-                json={"model": self._model, "input": texts},
-            )
-            resp.raise_for_status()
+            try:
+                resp = await client.post(
+                    f"{self._base_url}/embeddings",
+                    headers=self._headers(),
+                    json=self._payload(texts),
+                )
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                if not self._drop_dimensions(exc):
+                    raise
+                logger.info(
+                    "Embedding model %s rejected dimensions=%s (HTTP %s); retrying "
+                    "without it and omitting it for the rest of this client's life.",
+                    self._model, self._dimensions, exc.response.status_code)
+                self._dimensions = None
+                resp = await client.post(
+                    f"{self._base_url}/embeddings",
+                    headers=self._headers(),
+                    json=self._payload(texts),
+                )
+                resp.raise_for_status()
             body = resp.json()
         self._record_usage(body)
         return self._parse_vectors(body)
@@ -728,12 +981,23 @@ class _OpenRouterEmbeddings(Embeddings):
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         with httpx.Client(timeout=30.0) as client:
-            resp = client.post(
-                f"{self._base_url}/embeddings",
-                headers=self._headers(),
-                json={"model": self._model, "input": texts},
-            )
-            resp.raise_for_status()
+            try:
+                resp = client.post(
+                    f"{self._base_url}/embeddings",
+                    headers=self._headers(),
+                    json=self._payload(texts),
+                )
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                if not self._drop_dimensions(exc):
+                    raise
+                self._dimensions = None
+                resp = client.post(
+                    f"{self._base_url}/embeddings",
+                    headers=self._headers(),
+                    json=self._payload(texts),
+                )
+                resp.raise_for_status()
             body = resp.json()
         self._record_usage(body)
         return self._parse_vectors(body)
@@ -779,4 +1043,7 @@ def _build_openrouter_embeddings(cfg) -> "_OpenRouterEmbeddings":
         model=cfg.openrouter_embed_model,
         api_key=plaintext_key,
         base_url=base_url,
+        # Ask for the width the pgvector columns actually are. See
+        # settings.openrouter_embed_dimensions for the measurement.
+        dimensions=settings.openrouter_embed_dimensions,
     )

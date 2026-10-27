@@ -235,11 +235,11 @@ class _CompletionModel:
         self.stream_prompts, self.retry_prompts = [], []
 
     async def astream(self, messages):
-        self.stream_prompts.append(messages[0].content)
+        self.stream_prompts.append(messages[-1].content)
         yield SimpleNamespace(content="" if self.empty else "SELECT ID FROM S.T")
 
     async def ainvoke(self, messages):
-        self.retry_prompts.append(messages[0].content)
+        self.retry_prompts.append(messages[-1].content)
         return SimpleNamespace(content="SELECT ID FROM S.T")
 
 
@@ -276,7 +276,9 @@ async def test_generator_prompts_all_carry_the_rules_block(monkeypatch, selectiv
     prompts = model.stream_prompts + model.retry_prompts
     assert prompts and len(model.retry_prompts) == int(empty)
     for prompt in prompts:
-        assert prompt.count(QUERY_RULES_HEADING) == 1
+        assert prompt.count('### Datasource Guidance') == 1
+        assert QUERY_RULES_HEADING not in prompt
+        assert _BLOCK.split('\n', 1)[1] in prompt
 
 
 # ── Critic: own section, outside the cap, neutral without rules ─────────────
@@ -286,7 +288,7 @@ class _ReviewLLM:
         self.prompt = ""
 
     async def ainvoke(self, messages):
-        self.prompt = messages[0].content
+        self.prompt = messages[-1].content
         return SimpleNamespace(content='{"verdict":"pass","issues":[]}')
 
 
@@ -375,8 +377,14 @@ def test_hook_records_dropped_rules(monkeypatch):
 
 
 def test_default_budget_setting():
+    """
+    Raised 8000 -> 12000 on 2026-10-22, on request. Verified at the time that
+    it binds: the ORBHRM rule set was dropping 2 whole rules at 8000 and drops
+    0 at 12000. Whole rules only — the renderer never cuts one mid-text — so a
+    budget change can only ever change HOW MANY rules reach the prompt.
+    """
     from app.core.config import Settings
-    assert Settings.model_fields["query_rules_max_chars"].default == 8000
+    assert Settings.model_fields["query_rules_max_chars"].default == 12000
 
 
 # ── Export / import ──────────────────────────────────────────────────────────

@@ -85,6 +85,26 @@ MAX_SPARSE_RETRIES: int = 1
 # ── Agent state ───────────────────────────────────────────────────────────────
 
 class NLQueryState(TypedDict):
+    query_as_of: str
+    definition_catalog: dict[str, Any]
+    definitions_context: str
+    answer_requirements: dict[str, Any]
+    # Frozen per SQL candidate, including exact generation evidence and scope.
+    generation_evidence: dict[str, Any]
+    critic_review_gate: dict[str, Any]
+    result_judge_review_gate: dict[str, Any]
+    requirements_diagnostics: dict[str, Any]
+    requirements_verdict: str
+    requirements_issues: list[str]
+    requirements_feedback: str
+    requirements_retry_count: int
+    result_judge_verdict: str
+    result_judge_score: float | None
+    result_judge_retry_count: int
+    result_judge_prior_sql: str
+    result_judge_history: list[dict[str, Any]]
+    result_judge_feedback: str
+    result_judge_warning: str
     # ── Input ─────────────────────────────────────────────────────────────────
     question:      str
     datasource_id: str
@@ -127,12 +147,62 @@ class NLQueryState(TypedDict):
     relation:               str               # new_topic | continuation | refinement | correction | topic_switch
     intent_contract:        dict[str, Any] | None
     intent_source:          str               # deterministic | lightweight | verifier | fallback | legacy
+    # ── Decision provenance — WHY this route/relation, not just WHAT ──────────
+    # Persisted on chat_messages (alembic 0023) so "why did this turn get this
+    # relation?" is one SELECT instead of a reconstruction from stored SQL.
+    # Both lists hold stable CODES only ("cautious_relation:correction",
+    # "relation_forced_new_topic") — never user text — which is what makes
+    # them safe to store and to log. Lists rather than sets: LangGraph state
+    # must survive a JSON round-trip.
+    intent_escalations:     list[str]         # alarms that summoned the verifier
+    intent_notes:           list[str]         # rules that overrode the model, or which detector decided
+    intent_prompt_version:  str               # contract.PROMPT_VERSION when a classifier decided; "" otherwise
+    intent_diagnostic_id:   str               # query_id / correlation id for JSONL diagnostic records
     clarification_question: str               # model-written question, used when it passes a sanity check
     clarification_reason:   str               # template key when no usable question exists
+    # Ready-made reply composed IN CODE, shown verbatim. Separate from
+    # clarification_question because that field holds MODEL output and is gated
+    # by is_usable_question() — 10-300 chars, must contain "?", no markup — which
+    # is right for a generated question and wrong for a multi-line formatted
+    # message we wrote ourselves. Historically, routing the out-of-domain
+    # refusal through the model-output check lost the formatted message; that
+    # refusal now travels separately as conversational_message below.
+    clarification_message:  str
+    # Standalone request resolved before retrieval. Original user text is kept.
+    effective_question: str
+    followup_resolved: bool
+    resolved_context_changes: list[dict[str, Any]]  # advisory audit, not authority for execution facts
+    # Code-composed scope draft used to ground the conversational LLM response
+    # and as the fallback if generation fails or fabricates results.
+    # Kept separate from clarification: unsupported does not mean ambiguous.
+    conversational_message: str
+
+    # The question that produced the rows being exported, when they come from a
+    # PRIOR turn ("now export that as excel"). Mirrors report_narrative, which
+    # already splits "the prior turn's content" from "this turn's chat reply".
+    #
+    # It exists because export_detector_node used to achieve this by OVERWRITING
+    # state["question"] with the prior question — and export_tool_node reads
+    # that same field for TWO incompatible jobs: naming the file, which wants
+    # the prior question, and deciding the FORMAT, which wants what the user
+    # actually typed. MEASURED (2026-10-09): "generate an excel report" was
+    # detected as excel, but the tool-calling agent was handed the replaced
+    # question "Show me distribution of active and resigned employees in bar
+    # chart" — the word "excel" was gone — and called generate_pdf_report,
+    # whose description is the only one mentioning a chart. The user got a
+    # Download PDF button under a sentence promising Excel.
+    export_source_question: str
+
+    # Set when the chart the user NAMED was not structurally valid for the
+    # result and another was substituted. Appended to the narrative by
+    # result_analyzer, so a fresh question gets the same explanation
+    # deterministic_gate already gives on a re-render.
+    viz_substitution_note: str
     result_operation:       str               # rerender | export | answer (previous_result_action only)
 
     # ── RAG context ───────────────────────────────────────────────────────────
     selected_tables:   list[str]
+    join_context_tables: list[str]  # bounded hub DDL additions; repairs may replace unused hubs
     schema_context:    str
     join_paths:        list[dict[str, Any]]
     few_shot_examples: str          # formatted block injected into SQL prompt
@@ -143,6 +213,31 @@ class NLQueryState(TypedDict):
     # app/modules/glossary/service.py's format_glossary_context().
     glossary_context:  str
 
+    # Curated per-datasource business rules (Alembic 0025), loaded once by
+    # sql_generator and republished here so the SEMANTIC CRITIC reviews the
+    # query against the same rules the generator was given. Without this the
+    # critic was measured rejecting `PYCODMAS.PYCOMCDE = '999'` as "a
+    # non-existent company code" — a filter the dialect requires and that
+    # live data confirms is correct — and forcing a rewrite that dropped it.
+    dialect_rules:     str
+
+    # ── Prompt instrumentation (observability only) ──────────────────────────
+    # Character count per block of the assembled SQL prompt, plus the layout
+    # name that ordered them. NOTHING BRANCHES ON EITHER: they exist so a
+    # scorecard row can say what the model was actually shown.
+    #
+    # Why it was needed: the prompt is assembled from eight or more blocks that
+    # are prepended and appended in several places, and until this existed the
+    # only recorded figure was the total length. A regression could move 4,000
+    # characters from examples into retry text with no visible change.
+    prompt_composition: dict[str, int]
+    prompt_layout:      str
+
+    # EVAL-HARNESS ONLY override of settings.sql_prompt_layout, so one process
+    # can measure every layout without a restart. Deliberately not reachable
+    # from any router or socket handler: an end user must never be able to
+    # choose which prompt ordering their question is answered with.
+    sql_prompt_layout:  str
     # IDs of the glossary terms attached via the "@" picker (the SAME terms
     # glossary_context above was formatted from). Carried separately so the
     # value-grounding step can pick up any attached term that carries a
@@ -400,4 +495,3 @@ class NLQueryState(TypedDict):
     # best-effort, isolated-session pattern as the automatic CSV/chart-spec
     # artifacts — see artifacts/service.py's create_artifacts_for_message()).
     export_artifacts_pending: list[dict[str, Any]]
-

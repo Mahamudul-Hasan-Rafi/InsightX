@@ -147,6 +147,11 @@ logger = logging.getLogger(__name__)
 # At most this many domains reach the prompt.
 _MAX_DOMAINS = 4
 
+# How many referencing columns one domain may claim. Without this, a domain
+# reachable from several columns takes every slot and crowds out the domain
+# the question actually names.
+_MAX_PER_DOMAIN = 2
+
 # A domain at or below this many values has every value listed — which is what
 # lets the model write a literal directly, and what preserves the
 # MEDICAL-LEAVE-means-sick-leave case that value filtering would destroy.
@@ -230,6 +235,37 @@ def _values_of(raw: Any) -> list[dict]:
     return [v for v in raw if isinstance(v, dict)] if isinstance(raw, list) else []
 
 
+def _term_variants(term: str) -> tuple[str, ...]:
+    """
+    A question term plus its singular form, for substring matching.
+
+    The match below is CONTAINMENT of the term in the stored text, and that
+    direction is asymmetric: a singular term finds a plural label
+    ("executive" in "executives") but a plural term can never find a singular
+    one ("executives" in "executive" is False). English puts the plural on the
+    side we search WITH and the singular on the side we search IN — questions
+    read "who are the executives?" while PYCODMAS stores EXECUTIVE, OFFICER,
+    SUPPORT STAFF — so without this the whole plural-question class silently
+    missed. Measured 2026-10-22: "Who are the executives?" grounded 0 domains
+    with CT structurally reachable and holding the literal EXECUTIVE.
+
+    Deliberately just the two regular English suffixes, not a stemmer: the
+    suffix rule is a property of the language, so it cannot be tuned toward any
+    particular case, and there is no stemmer in this dependency set to add one.
+    Trimming never goes below three characters, so a short term cannot decay
+    into a fragment that matches everything.
+    """
+    if term.endswith("es") and len(term) >= 5 and term[-3] in "sxzho":
+        # -es only follows a sibilant or -o (classes, boxes, matches, heroes).
+        # Without that restriction "status" also yielded "statu" and
+        # "executives" also yielded "executiv" — fragments that match nothing
+        # the full variant misses, but that can match an unrelated longer word.
+        return (term, term[:-2])
+    if term.endswith("s") and not term.endswith("ss") and len(term) >= 4:
+        return (term, term[:-1])
+    return (term,)
+
+
 def is_relevant(
     terms: set[str], domain_label: str, column_annotation: str, values: list[dict]
 ) -> bool:
@@ -241,12 +277,41 @@ def is_relevant(
     is the important one — it is what recognises that a question naming "sick
     leave" needs a leave-code literal, while one asking for a designation only
     needs the label and no literal at all.
+
+    Singular/plural variants (`_term_variants`) apply to the VALUE labels ONLY,
+    not to the domain label or the column annotation. That split is deliberate
+    and was measured, not assumed:
+
+      * On the VALUE channel the variants fix a real miss. "Who are the
+        executives?" names a value — CT stores EXECUTIVE — and naming a value
+        is exactly the signal that the model needs a literal. Measured
+        2026-10-22: 0 domains before, CT grounded after.
+      * On the label/annotation channel they make a defect this module's own
+        docstring already records strictly worse. "employees" is in nearly
+        every question against an HR schema, and depluralising it matches the
+        label or annotation of every employee-referencing domain by
+        construction. Measured on the same pass: "How many employees joined in
+        2023?" — a question needing no literal at all — went from one grounded
+        domain (777 chars) to four (1,807).
+
+    So the broader match is applied where it discriminates and withheld where
+    it only adds volume. This does not touch the separate question of whether
+    the label/annotation channel should exist at all; see IT OVER-FIRES in the
+    module docstring, which still stands and is still unmeasured.
     """
     if not terms:
         return False
-    haystacks = [(domain_label or "").lower(), (column_annotation or "").lower()]
-    haystacks += [str(v.get("label", "")).lower() for v in values]
-    return any(t in h for t in terms for h in haystacks if h)
+    headings = [(domain_label or "").lower(), (column_annotation or "").lower()]
+    if any(t in h for t in terms for h in headings if h):
+        return True
+    value_labels = [str(v.get("label", "")).lower() for v in values]
+    return any(
+        variant in h
+        for t in terms
+        for variant in _term_variants(t)
+        for h in value_labels
+        if h
+    )
 
 
 async def select_domains(
@@ -322,8 +387,29 @@ async def select_domains(
     # holds 76 — so the discriminator in the condition is what narrows it to the
     # one domain this column really references. A row carrying none cannot be
     # resolved and is dropped rather than guessed.
+    # ── Which candidates survive the cap — MEASURED 2026-10-23 ──────────────
+    # The SQL orders by value_count ASC, which on its own starves exactly the
+    # domains a specific question needs. "How many employees are in the
+    # ADMINISTRATION division?" selected FD(4) and GR(48) three times over, and
+    # never reached DV(376) — the division domain, whose values literally
+    # contain '001=ADMINISTRATION'. The answer was unreachable.
+    #
+    # Two independent causes, fixed together:
+    #
+    #   1. A domain whose own VALUES match the question is ranked ahead of one
+    #      matching only its label or the column annotation. The module already
+    #      calls the value match "the strong signal"; it just never ordered by
+    #      it. Within each tier the original value_count ASC is kept, so the
+    #      cheap full-list rendering still wins ties.
+    #
+    #   2. `seen` is keyed on (table, column), so ONE domain reached through
+    #      three referencing columns consumed three of the four slots. The cap
+    #      is per-domain as well now, which is what _MAX_DOMAINS always read as.
+    rows = sorted(rows, key=lambda r: domain_rank(r, terms))
+
     picked: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
+    per_domain: dict[str, int] = {}
     for r in rows:
         wanted = extract_discriminator(
             r["join_condition"] or "", r["discriminator_column"]
@@ -333,18 +419,75 @@ async def select_domains(
         key = (r["from_table"].upper(), r["from_column"].upper())
         if key in seen:
             continue
+        domain = (r["discriminator_value"] or "").upper()
+        if per_domain.get(domain, 0) >= _MAX_PER_DOMAIN:
+            continue
 
         values = _values_of(r["values_json"])
         if not is_relevant(terms, r["domain_label"], r["column_annotation"], values):
             continue
 
         seen.add(key)
+        per_domain[domain] = per_domain.get(domain, 0) + 1
         entry = dict(r)
         entry["values"] = values
         picked.append(entry)
         if len(picked) >= _MAX_DOMAINS:
             break
     return picked
+
+
+def domain_rank(row: dict[str, Any], terms: set[str]) -> tuple:
+    """Sort key for one candidate domain. Lower sorts first.
+
+    MEASURED 2026-10-23. The query orders by value_count ASC, and the picker
+    kept the first _MAX_DOMAINS. That makes SIZE the relevance signal, which it
+    is not — it is a COST signal, and it ranks the most informative domain last.
+
+    "How many employees are in the ADMINISTRATION division?" against ORBHRM:
+
+        FD   4 values   'HEAD OF DIVISION'        matches 1 term
+        GR  48 values   'MARKETING DIVISION'      matches 1 term
+        BN 111 values                             matches 0 terms
+        DV 376 values   'ADMINISTRATION' EXACTLY  matches 2 terms  <- the answer
+
+    DV sorted last and was cut, so the model joined GR (grade) instead, found
+    no ADMINISTRATION there, and reported 0 employees as fact.
+
+    Ranked by match QUALITY instead:
+      1. a value label equal to a question term — the strongest evidence a
+         literal is needed, and what distinguishes the domain the question
+         names from one that merely shares a common word
+      2. how many distinct question terms appear in the values at all
+      3. value_count ASC, kept as the original tiebreak so a small domain
+         (rendered in full, no truncation) still wins an otherwise equal race
+
+    MEASURED on eval/datasets/orbhrm_codelookup_golden (15 cases, 13 scoreable;
+    domain recall@_MAX_DOMAINS against the domain each golden SQL needs).
+    Metadata-only A/B, no generation; three runs, byte-identical every time.
+
+        ERA HR DB    (94 join rules)   old 8/13 -> new 10/13   HL02, HL15 fixed
+        HR Database  ( 4 join rules)   old 4/11 -> new  4/11   no change
+
+    Nothing regressed. The second row is the honest limit: ranking can only
+    reorder domains that are REACHABLE, and reachability comes from
+    table_relationships.join_condition. Where that is thin the ranking cannot
+    help, which is why coverage is the prerequisite and this is the refinement.
+
+    Still missed on ERA HR DB, and not a ranking problem:
+      HL07  "how many employees currently?" selects NO domain — is_relevant
+            matches nothing against ST's values ('ACTIVE'...). A gate problem.
+      HL13  "which division has the most employees?" names no VALUE, only the
+            generic word 'division', which GR's values contain too. Compare
+            HL15, which names 'Software Operations' and now resolves. Value
+            matching cannot disambiguate a question that names no value; that
+            needs the referencing column's own name, and is_relevant already
+            over-fires on column annotations (18 of 20 questions, measured).
+    """
+    labels = [str(v.get("label", "")).lower() for v in _values_of(row.get("values_json"))]
+    exact = any(label in terms for label in labels)
+    matched = sum(1 for t in terms if any(t in label for label in labels))
+    return (not exact, -matched, row.get("value_count") or 0)
 
 
 def _render_domain(d: dict[str, Any], terms: set[str]) -> str:

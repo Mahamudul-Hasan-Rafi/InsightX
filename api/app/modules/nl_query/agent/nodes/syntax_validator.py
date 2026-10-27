@@ -47,6 +47,7 @@ import logging
 from typing import Any
 
 from langchain_core.runnables import RunnableConfig
+from langchain_core.messages import HumanMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clearance import Clearance
@@ -62,6 +63,8 @@ from app.modules.nl_query.column_quality import (
     retry_message as sparse_retry_message,
 )
 from app.modules.nl_query.sql_validator import find_hallucinated_columns, find_unauthorized_tables, validate_sql
+from app.modules.nl_query.code_filter_guard import lookup_filter_issues, missing_lookup_tables
+from app.modules.nl_query.intent.context_policy import sql_history_for
 
 logger = logging.getLogger(__name__)
 
@@ -116,10 +119,15 @@ async def syntax_validator_node(
             # a matched pair: this function decides what the model was ALLOWED
             # to see, and find_hallucinated_columns flags anything outside it.
             clearance=Clearance.from_state(state),
-            # MUST match the decision sql_generator made, from the same
-            # retry_count. If one prunes and the other does not, a column the
-            # model was legitimately shown gets reported as a hallucination.
-            question=state["question"] if not any_generation_retry(state) else None,
+            # MUST match the decision sql_generator made: the same question
+            # (effective_question, else the raw message) and the same retry
+            # predicate, any_generation_retry(state) — which also counts
+            # execution / critic / empty-result retries, not only syntax
+            # retries (retry_count). If one prunes and the other does not, a
+            # column the model was legitimately shown gets reported as a
+            # hallucination.
+            question=((state.get("effective_question") or state["question"])
+                      if not any_generation_retry(state) else None),
             **context_options,
         )
         bad_columns = find_hallucinated_columns(result.sql, known_columns, engine=engine)
@@ -133,6 +141,49 @@ async def syntax_validator_node(
                                                     schema_name=state.get("schema_name"))
 
             if not unauthorized:
+                # A guessed status/leave code can parse and execute perfectly
+                # while producing a false zero. Enforce documented lookup
+                # resolution before execution, within the existing retry cap.
+                code_issues = await lookup_filter_issues(
+                    # A model-added code in effective_question/assistant SQL
+                    # is not a user-supplied literal. Only the original request
+                    # and scoped HUMAN turns can authorize direct code filters.
+                    sql=result.sql, question="\n".join([state["question"], *[
+                        str(m.content) for m in sql_history_for(state.get("messages") or [], state.get("relation", "new_topic"))
+                        if isinstance(m, HumanMessage)]]),
+                    datasource_id=state["datasource_id"], tenant_id=state["tenant_id"],
+                    schema_name=state["schema_name"], known_columns=known_columns, engine=engine, db=db,
+                )
+                if code_issues:
+                    from app.modules.nl_query.intent.diagnostics import emit
+                    emit("lookup_filter_rejected", issues=code_issues, retry_count=retries,
+                         question=state.get("effective_question") or state["question"])
+                    lookup_tables = []
+                    repaired_selection = list(state.get("selected_tables") or [])
+                    if retries + 1 < MAX_SYNTAX_RETRIES:
+                        lookup_tables = await missing_lookup_tables(
+                            code_issues, datasource_id=state["datasource_id"], tenant_id=state["tenant_id"],
+                            schema_name=state["schema_name"], selected_tables=state.get("selected_tables") or [],
+                            allowed_tables=state.get("allowed_tables"), db=db)
+                        if lookup_tables:
+                            # A necessary documented lookup takes priority over
+                            # speculative hub DDL that this SQL does not use.
+                            for hub in reversed(state.get("join_context_tables") or []):
+                                if hub in repaired_selection and not find_unauthorized_tables(
+                                        result.sql, set(repaired_selection) - {hub}, engine=engine):
+                                    repaired_selection.remove(hub)
+                        lookup_tables = lookup_tables[:max(0, context_builder.MAX_TABLES_IN_CONTEXT + 2
+                                                           - len(repaired_selection))]
+                    if lookup_tables:
+                        emit("lookup_context_repaired", added_tables=lookup_tables, retry_count=retries)
+                    return {"syntax_passed": False, "syntax_error": "\n".join(code_issues),
+                            "retry_count": retries + 1,
+                            **({"selected_tables": [*repaired_selection, *lookup_tables],
+                                "join_context_tables": [t for t in state.get("join_context_tables") or []
+                                                        if t in repaired_selection]}
+                               if lookup_tables else {}),
+                            **({"error_message": "Could not reliably resolve the requested code values.",
+                                "generated_sql": ""} if retries + 1 >= MAX_SYNTAX_RETRIES else {})}
                 # Last check before execution: is this query FILTERING on a
                 # column that is almost always NULL? See column_quality — the
                 # measured case answered "0 employees" for a question whose
@@ -166,10 +217,16 @@ async def syntax_validator_node(
                     )
 
                 logger.info("Syntax validation passed.")
+                # Generation froze the raw model answer. Bind that same evidence
+                # to the SQL this validator will actually send to reviewers and
+                # execution; stale/tampered snapshots cannot be rebound.
+                from app.modules.nl_query.review_evidence import bind_validated_sql
+                validated_evidence = bind_validated_sql(state, result.sql)
                 return {
                     "syntax_passed":  True,
                     "syntax_error":   "",
                     "generated_sql":  result.sql,   # normalised by sqlglot
+                    **({"generation_evidence": validated_evidence} if validated_evidence else {}),
                 }
 
             # Hard, terminal stop — NOT retryable. Candidate-table filtering

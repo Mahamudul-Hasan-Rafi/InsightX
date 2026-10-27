@@ -9,23 +9,32 @@ Graph topology
   START
     │
     ▼
-  export_detector  (deterministic turn detector — see route_after_turn_detection)
-    │ viz_only → END      export_only → export_tool      conversation → chat_node
+  deterministic_gate  (certain from the message alone — no model call)
+    │ viz_only → END      conversation → chat_node
+    │ classify
+    ▼
+  export_detector  (export FORMAT + the certain "export the previous result" case)
+    │ export_only → export_tool      conversation → chat_node
     │ classify
     ▼
   intent_classifier ────────────────────────────────────┐
     │ route_intent()                                     │
     │ previous_result   sql_pipeline      conversation   │
     ▼                       ▼                  ▼         │
-  previous_result      context_loader      chat_node     │
+  previous_result      question_resolver   chat_node     │
     │ export→export_tool    │                  │         │
-    │ sql_pipeline→context_loader              │         │
+    │ sql_pipeline→question_resolver           │         │
     │ done→END              │                  │         │
     ▼                       ▼                  ▼         │
-                         table_selector    route_export()┤
+                      context_loader       route_export()┤
+                          │ (resolver clarification → chat_node)
+                          ▼
+                         table_selector
                           │ route_table_selection()       │
                           │ has_tables    no_tables        │
                           ▼                  │             │
+                     query_requirements       │             │
+                          │                   │             │
                      sql_generator ◄───┐     END           │
                           │            │ retry              │
                           ▼            │                    │
@@ -37,10 +46,19 @@ Graph topology
                           │ route_syntax()                   │
                           │ valid    failed                  │
                           ▼      END                         │
+                     requirements_check ───► sql_generator (one revision)
+                          │ (remaining proved violation → END)
+                          ▼
+                     semantic_critic ───► sql_generator (one revision)
+                          │
+                          ▼
                      sql_executor ──────► sql_generator (retry, same cycle)
                           │ route_execution()
                           │ success   failed
                           ▼      END
+                     result_judge ─────────► sql_generator (bounded score revision)
+                          │
+                          ▼
                      visualization_node
                           │
                           ▼
@@ -61,12 +79,6 @@ excel" follow-up) the previous turn's stored result.
 
 The graph is compiled once at module import and cached as _COMPILED_GRAPH.
 Call get_graph() to retrieve the compiled instance.
-
-Phase D inserts retrieval_sufficiency after table_selector and before SQL.
-Its flag-off path preserves the old has/no-table decision. When enabled, one
-concrete schema retry returns to table_selector; genuine ambiguity reuses
-chat_node; operational errors terminate. It never cycles through classification
-or consumes the separate SQL syntax/execution/critic retry budgets.
 """
 
 from __future__ import annotations
@@ -78,23 +90,27 @@ from langgraph.graph import END, START, StateGraph
 
 from app.modules.nl_query.agent.edges import (
     route_after_turn_detection,
-    route_after_retrieval_sufficiency,
     route_execution,
     route_export,
     route_critic,
     route_intent,
     route_previous_result,
+    route_question_resolution,
     route_safety,
     route_syntax,
+    route_table_selection,
+    route_requirements,
+    route_result_judge,
 )
 from app.modules.nl_query.agent.nodes.chat_node import chat_node
 from app.modules.nl_query.agent.nodes.context_loader import context_loader_node
+from app.modules.nl_query.agent.nodes.deterministic_gate import deterministic_gate_node
 from app.modules.nl_query.agent.nodes.export_detector import export_detector_node
 from app.modules.nl_query.agent.nodes.export_tool_node import export_tool_node
 from app.modules.nl_query.agent.nodes.intent_classifier import intent_classifier_node
 from app.modules.nl_query.agent.nodes.previous_result_node import previous_result_node
+from app.modules.nl_query.agent.nodes.question_resolver import question_resolver_node
 from app.modules.nl_query.agent.nodes.result_analyzer import result_analyzer_node
-from app.modules.nl_query.agent.nodes.retrieval_sufficiency import retrieval_sufficiency_node
 from app.modules.nl_query.agent.nodes.safety_validator import safety_validator_node
 from app.modules.nl_query.agent.nodes.semantic_critic import semantic_critic_node
 from app.modules.nl_query.agent.nodes.sql_executor import sql_executor_node
@@ -102,7 +118,10 @@ from app.modules.nl_query.agent.nodes.sql_generator import sql_generator_node
 from app.modules.nl_query.agent.nodes.syntax_validator import syntax_validator_node
 from app.modules.nl_query.agent.nodes.table_selector import table_selector_node
 from app.modules.nl_query.agent.nodes.visualization_node import visualization_node
+from app.modules.nl_query.agent.nodes.result_judge import result_judge_node
+from app.modules.nl_query.query_requirements import query_requirements_node, checked_requirements_node
 from app.modules.nl_query.agent.state import NLQueryState
+from app.modules.nl_query.intent.diagnostics import trace_node
 from app.core.observability import (
     get_meter,
     get_tracer,
@@ -135,7 +154,7 @@ def _traced(name: str, fn):
     Wrap one graph node in an OpenTelemetry span (Story 116917 — "each stage
     of the NL-to-SQL pipeline is a separately visible span with duration").
 
-    Every one of the 12 node functions has the identical signature
+    Every graph node has the identical signature
     `async def f(state, config) -> dict`, which is what lets a single wrapper
     cover all of them without touching a single node file.
 
@@ -146,6 +165,7 @@ def _traced(name: str, fn):
     Attributes are STRUCTURE only — ids, the intent label, retry count. Never
     the question text, the SQL, or any result values.
     """
+    @trace_node(name)
     async def _wrapped(state, config):
         started = time.perf_counter()
         failed = False
@@ -231,11 +251,15 @@ def _build_graph():
     # Node NAMES are load-bearing beyond the graph: chat/service.py dispatches
     # its socket events on these exact strings. Span names reuse them so a
     # Grafana trace lines up with what the client saw.
+    builder.add_node("deterministic_gate", _traced("deterministic_gate", deterministic_gate_node))
     builder.add_node("intent_classifier", _traced("intent_classifier", intent_classifier_node))
     builder.add_node("export_detector",   _traced("export_detector",   export_detector_node))
     builder.add_node("context_loader",    _traced("context_loader",    context_loader_node))
+    builder.add_node("question_resolver", _traced("question_resolver", question_resolver_node))
     builder.add_node("table_selector",    _traced("table_selector",    table_selector_node))
-    builder.add_node("retrieval_sufficiency", _traced("retrieval_sufficiency", retrieval_sufficiency_node))
+    builder.add_node("query_requirements", _traced("query_requirements", query_requirements_node))
+    builder.add_node("requirements_check", _traced("requirements_check", checked_requirements_node))
+    builder.add_node("result_judge", _traced("result_judge", result_judge_node))
     builder.add_node("sql_generator",     _traced("sql_generator",     sql_generator_node))
     builder.add_node("safety_validator",  _traced("safety_validator",  safety_validator_node))
     builder.add_node("syntax_validator",  _traced("syntax_validator",  syntax_validator_node))
@@ -247,19 +271,32 @@ def _build_graph():
     builder.add_node("export_tool",       _traced("export_tool",       export_tool_node))
     builder.add_node("previous_result",   _traced("previous_result",   previous_result_node))
 
-    # ── Entry point: deterministic turn detection BEFORE classification ───────
-    # Pure chart re-renders and pure exports of the previous result used to pay
-    # for a full intent-classifier LLM call whose answer was then discarded.
-    builder.add_edge(START, "export_detector")
+    # ── Entry: certain decisions BEFORE classification ────────────────────────
+    # Two deterministic nodes, each doing the one job its name says (they were
+    # one 465-line node until the split). Turns they decide never pay for a
+    # classifier call. One router serves both: each node can only produce some
+    # of its outcomes, and the unreachable ones are mapped for completeness.
+    builder.add_edge(START, "deterministic_gate")
+
+    builder.add_conditional_edges(
+        "deterministic_gate",
+        route_after_turn_detection,
+        {
+            # Straight to END: the gate has already re-rendered the previous
+            # turn's rows with the requested chart type — no SQL, no execution,
+            # no narrative to write.
+            "viz_only":     END,
+            "export_only":  "export_tool",     # not produced by the gate
+            "conversation": "chat_node",
+            "classify":     "export_detector",
+        },
+    )
 
     builder.add_conditional_edges(
         "export_detector",
         route_after_turn_detection,
         {
-            # Straight to END: export_detector_node has already re-rendered the
-            # previous turn's rows with the requested chart type, so there is
-            # no SQL to generate, nothing to execute, and no narrative to write.
-            "viz_only":     END,
+            "viz_only":     END,               # not produced by export_detector
             "export_only":  "export_tool",
             "conversation": "chat_node",
             "classify":     "intent_classifier",
@@ -271,7 +308,7 @@ def _build_graph():
         "intent_classifier",
         route_intent,
         {
-            "sql_pipeline":    "context_loader",
+            "sql_pipeline":    "question_resolver",
             "previous_result": "previous_result",
             "conversation":    "chat_node",
         },
@@ -282,19 +319,27 @@ def _build_graph():
         route_previous_result,
         {
             "export":       "export_tool",
-            "sql_pipeline": "context_loader",
+            "sql_pipeline": "question_resolver",
             "done":         END,
         },
     )
 
     # ── SQL pipeline edges ────────────────────────────────────────────────────
+    builder.add_conditional_edges("question_resolver", route_question_resolution,
+                                  {"ready": "context_loader", "clarify": "chat_node"})
     builder.add_edge("context_loader", "table_selector")
 
-    builder.add_edge("table_selector", "retrieval_sufficiency")
-    builder.add_conditional_edges("retrieval_sufficiency", route_after_retrieval_sufficiency,
-        {"ready":"sql_generator", "retry":"table_selector", "clarify":"chat_node", "failed":END})
+    builder.add_conditional_edges(
+        "table_selector",
+        route_table_selection,
+        {
+            "has_tables": "query_requirements",
+            "no_tables":  END,
+        },
+    )
 
     builder.add_edge("sql_generator", "safety_validator")
+    builder.add_edge("query_requirements", "sql_generator")
 
     builder.add_conditional_edges(
         "safety_validator",
@@ -314,17 +359,23 @@ def _build_graph():
             # not straight to it. The critic is the only gate that compares the
             # SQL back against the QUESTION; every gate before it checks the
             # SQL in isolation (writes / parses / columns exist).
-            "valid":  "semantic_critic",
+            "valid":  "requirements_check",
             "retry":  "sql_generator",   # cycle — LangGraph supports this
             "failed": END,
         },
     )
+
+    builder.add_conditional_edges("requirements_check", route_requirements,
+        {"ready":"semantic_critic", "revise":"sql_generator", "blocked":END})
 
     # Critic outcome: revise once, or proceed. See route_critic()'s docstring
     # for why every non-"fail" state (including all three skip reasons) routes
     # to execution — the critic must never block a query by accident. The one
     # exception is the explicit opt-in critic_fail_final_action="block", whose
     # "blocked" outcome ends the turn with the concerns as its error message.
+    # Every value route_critic can return MUST be a key here: LangGraph raises
+    # on an unmapped branch, so a missing "blocked" turned the opt-in into a
+    # crash instead of a refusal.
     builder.add_conditional_edges(
         "semantic_critic",
         route_critic,
@@ -339,12 +390,14 @@ def _build_graph():
         "sql_executor",
         route_execution,
         {
-            "success": "visualization",
+            "success": "result_judge",
             "retry":   "sql_generator",   # real-DB error → give the model a chance to self-correct
             "failed":  END,
         },
     )
     builder.add_edge("visualization", "result_analyzer")
+    builder.add_conditional_edges("result_judge", route_result_judge,
+        {"ready":"visualization", "revise":"sql_generator"})
 
     # ── Export routing — after either terminal branch, check whether an
     # export was requested for THIS turn's result (route_export()) before
@@ -362,7 +415,10 @@ def _build_graph():
     )
     builder.add_edge("export_tool", END)
 
-    compiled = builder.compile()
+    # LangGraph's default 25 steps is below the bounded worst-case sum of
+    # syntax/execution/critic/requirements/judge revisions. This is a ceiling,
+    # not another retry budget; individual counters remain authoritative.
+    compiled = builder.compile().with_config({"recursion_limit":96})
     logger.info("NL2SQL LangGraph compiled successfully.")
     return compiled
 

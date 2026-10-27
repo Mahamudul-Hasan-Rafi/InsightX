@@ -102,7 +102,10 @@ def _classify(question, messages, light_replies, verifier_replies=("{}",)):
     light, verifier = _LLM(light_replies), _LLM(verifier_replies)
 
     async def get_chat(**kw):
-        return light if kw.get("prefer_local") else verifier
+        # model_override, not prefer_local: the small model pins its own name,
+        # the verifier takes the tenant's narrative pick. prefer_local stopped
+        # telling them apart when the intent layer gained a provider switch.
+        return light if kw.get("model_override") else verifier
 
     return asyncio.run(clf.classify_turn(
         question=question, messages=messages, previous_result=PreviousResultMeta(),
@@ -112,20 +115,21 @@ def _classify(question, messages, light_replies, verifier_replies=("{}",)):
 def test_an_answer_labelled_new_topic_is_corrected():
     """The measured failure: history dropped, question unanswerable."""
     d = _classify("May 2023 for employee 000323", PENDING, [_reply(relation="new_topic")])
-    assert d.contract.relation == "refinement"
-    assert "relation_forced_refinement_answering_clarification" in d.notes
+    assert d.contract.relation == "follow_up"
+    assert "relation_forced_follow_up_answering_clarification" in d.notes
 
 
 def test_topic_switch_is_corrected_the_same_way():
+    # A pre-v6 label from the model is translated to new_topic, then corrected.
     d = _classify("the second one", PENDING, [_reply(relation="topic_switch")])
-    assert d.contract.relation == "refinement"
+    assert d.contract.relation == "follow_up"
 
 
 def test_a_genuinely_new_question_may_still_start_a_topic():
     """The user ignores the question and asks something else entirely."""
     d = _classify("how many employees are there?", PENDING, [_reply(relation="new_topic")])
     assert d.contract.relation == "new_topic"
-    assert "relation_forced_refinement_answering_clarification" not in d.notes
+    assert "relation_forced_follow_up_answering_clarification" not in d.notes
 
 
 def test_nothing_changes_when_no_question_was_asked():

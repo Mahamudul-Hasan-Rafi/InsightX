@@ -80,7 +80,7 @@ def test_timeout_is_review_unavailable_and_fails_open(monkeypatch):
     monkeypatch.setattr(settings, "semantic_critic_timeout_seconds", 0.01)
     out, fake = _run_node(monkeypatch, _LLM('{"verdict":"pass","issues":[]}', delay=1.0))
     assert out["critic_verdict"] == "skipped_error"
-    assert fake.kwargs["timeout"] == 0.01           # also passed to the client
+    assert fake.kwargs["timeout_seconds"] == 0.01  # public factory maps to client timeout
 
 
 def test_default_timeout_setting():
@@ -183,11 +183,11 @@ class _Completion:
         self.prompts = []
 
     async def astream(self, messages):
-        self.prompts.append(messages[0].content)
+        self.prompts.append(messages[-1].content)
         yield SimpleNamespace(content="SELECT ID FROM S.T")
 
     async def ainvoke(self, messages):
-        self.prompts.append(messages[0].content)
+        self.prompts.append(messages[-1].content)
         return SimpleNamespace(content="SELECT ID FROM S.T")
 
 

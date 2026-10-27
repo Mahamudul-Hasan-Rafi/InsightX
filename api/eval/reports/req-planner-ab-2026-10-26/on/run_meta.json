@@ -1,0 +1,12 @@
+{
+ "arm": "req_planner_on",
+ "repeat": 1,
+ "overrides": {
+  "query_requirements_planner_enabled": {
+   "from": true,
+   "to": true
+  }
+ },
+ "ids_file": "eval/reports/era-hr-benchmark-2026-10-22/selected_30.json",
+ "gap": 25.0
+}

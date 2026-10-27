@@ -1,0 +1,1139 @@
+{
+ "summary": {
+  "full": {
+   "recall": 0.9940476190476191,
+   "precision": 0.027372561875102442,
+   "mean_cols": 406.73333333333335,
+   "mean_tokens": 7809.466666666666,
+   "total_misses": 1
+  },
+  "deterministic": {
+   "recall": 0.9940476190476191,
+   "precision": 0.04506206152185645,
+   "mean_cols": 247.06666666666666,
+   "mean_tokens": 4972.0,
+   "total_misses": 1
+  },
+  "lexical_k8": {
+   "recall": 0.9940476190476191,
+   "precision": 0.06698756518251103,
+   "mean_cols": 166.2,
+   "mean_tokens": 3309.6,
+   "total_misses": 1
+  },
+  "lexical_k4": {
+   "recall": 0.9880952380952381,
+   "precision": 0.0711835334476844,
+   "mean_cols": 155.46666666666667,
+   "mean_tokens": 3061.9333333333334,
+   "total_misses": 2
+  },
+  "floor_only": {
+   "recall": 0.9642857142857143,
+   "precision": 0.08535300316122234,
+   "mean_cols": 126.53333333333333,
+   "mean_tokens": 2401.3333333333335,
+   "total_misses": 6
+  },
+  "lexical_k4__compact_format": {
+   "mean_tokens": 2402.3333333333335
+  }
+ },
+ "detail": {
+  "full": {
+   "per_case": [
+    {
+     "case": "H03",
+     "tables": 14,
+     "needed": 2,
+     "hit": 2,
+     "recall": 1.0,
+     "kept": 419,
+     "precision": 0.00477326968973747,
+     "chars": 31947,
+     "tokens": 7986,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H04",
+     "tables": 14,
+     "needed": 5,
+     "hit": 5,
+     "recall": 1.0,
+     "kept": 354,
+     "precision": 0.014124293785310734,
+     "chars": 26893,
+     "tokens": 6723,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H06",
+     "tables": 17,
+     "needed": 7,
+     "hit": 7,
+     "recall": 1.0,
+     "kept": 364,
+     "precision": 0.019230769230769232,
+     "chars": 27303,
+     "tokens": 6825,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H08",
+     "tables": 17,
+     "needed": 22,
+     "hit": 22,
+     "recall": 1.0,
+     "kept": 429,
+     "precision": 0.05128205128205128,
+     "chars": 34033,
+     "tokens": 8508,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H09",
+     "tables": 17,
+     "needed": 4,
+     "hit": 3,
+     "recall": 0.75,
+     "kept": 445,
+     "precision": 0.006741573033707865,
+     "chars": 34050,
+     "tokens": 8512,
+     "misses": [
+      "PYLEVAPR.APPROVED_LEAVES"
+     ],
+     "missing_tables": []
+    },
+    {
+     "case": "H13",
+     "tables": 17,
+     "needed": 27,
+     "hit": 27,
+     "recall": 1.0,
+     "kept": 400,
+     "precision": 0.0675,
+     "chars": 31423,
+     "tokens": 7855,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H14",
+     "tables": 14,
+     "needed": 4,
+     "hit": 4,
+     "recall": 1.0,
+     "kept": 444,
+     "precision": 0.009009009009009009,
+     "chars": 32735,
+     "tokens": 8183,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H17",
+     "tables": 18,
+     "needed": 26,
+     "hit": 26,
+     "recall": 1.0,
+     "kept": 475,
+     "precision": 0.05473684210526316,
+     "chars": 36674,
+     "tokens": 9168,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H29",
+     "tables": 17,
+     "needed": 28,
+     "hit": 28,
+     "recall": 1.0,
+     "kept": 418,
+     "precision": 0.06698564593301436,
+     "chars": 33038,
+     "tokens": 8259,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H31",
+     "tables": 15,
+     "needed": 6,
+     "hit": 6,
+     "recall": 1.0,
+     "kept": 371,
+     "precision": 0.016172506738544475,
+     "chars": 28898,
+     "tokens": 7224,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H36",
+     "tables": 14,
+     "needed": 6,
+     "hit": 6,
+     "recall": 1.0,
+     "kept": 353,
+     "precision": 0.0169971671388102,
+     "chars": 26775,
+     "tokens": 6693,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H37",
+     "tables": 17,
+     "needed": 14,
+     "hit": 14,
+     "recall": 1.0,
+     "kept": 358,
+     "precision": 0.03910614525139665,
+     "chars": 26962,
+     "tokens": 6740,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H38",
+     "tables": 14,
+     "needed": 7,
+     "hit": 7,
+     "recall": 1.0,
+     "kept": 406,
+     "precision": 0.017241379310344827,
+     "chars": 30032,
+     "tokens": 7508,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H40",
+     "tables": 17,
+     "needed": 7,
+     "hit": 7,
+     "recall": 1.0,
+     "kept": 447,
+     "precision": 0.015659955257270694,
+     "chars": 34897,
+     "tokens": 8724,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H41",
+     "tables": 17,
+     "needed": 3,
+     "hit": 3,
+     "recall": 1.0,
+     "kept": 418,
+     "precision": 0.007177033492822967,
+     "chars": 32939,
+     "tokens": 8234,
+     "misses": [],
+     "missing_tables": []
+    }
+   ]
+  },
+  "deterministic": {
+   "per_case": [
+    {
+     "case": "H03",
+     "tables": 14,
+     "needed": 2,
+     "hit": 2,
+     "recall": 1.0,
+     "kept": 217,
+     "precision": 0.009216589861751152,
+     "chars": 16954,
+     "tokens": 4238,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H04",
+     "tables": 14,
+     "needed": 5,
+     "hit": 5,
+     "recall": 1.0,
+     "kept": 235,
+     "precision": 0.02127659574468085,
+     "chars": 19008,
+     "tokens": 4752,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H06",
+     "tables": 17,
+     "needed": 7,
+     "hit": 7,
+     "recall": 1.0,
+     "kept": 251,
+     "precision": 0.027888446215139442,
+     "chars": 19807,
+     "tokens": 4951,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H08",
+     "tables": 17,
+     "needed": 22,
+     "hit": 22,
+     "recall": 1.0,
+     "kept": 264,
+     "precision": 0.08333333333333333,
+     "chars": 22187,
+     "tokens": 5546,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H09",
+     "tables": 17,
+     "needed": 4,
+     "hit": 3,
+     "recall": 0.75,
+     "kept": 276,
+     "precision": 0.010869565217391304,
+     "chars": 22157,
+     "tokens": 5539,
+     "misses": [
+      "PYLEVAPR.APPROVED_LEAVES"
+     ],
+     "missing_tables": []
+    },
+    {
+     "case": "H13",
+     "tables": 17,
+     "needed": 27,
+     "hit": 27,
+     "recall": 1.0,
+     "kept": 266,
+     "precision": 0.10150375939849623,
+     "chars": 22135,
+     "tokens": 5533,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H14",
+     "tables": 14,
+     "needed": 4,
+     "hit": 4,
+     "recall": 1.0,
+     "kept": 209,
+     "precision": 0.019138755980861243,
+     "chars": 15440,
+     "tokens": 3860,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H17",
+     "tables": 18,
+     "needed": 26,
+     "hit": 26,
+     "recall": 1.0,
+     "kept": 278,
+     "precision": 0.09352517985611511,
+     "chars": 22146,
+     "tokens": 5536,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H29",
+     "tables": 17,
+     "needed": 28,
+     "hit": 28,
+     "recall": 1.0,
+     "kept": 267,
+     "precision": 0.10486891385767791,
+     "chars": 22254,
+     "tokens": 5563,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H31",
+     "tables": 15,
+     "needed": 6,
+     "hit": 6,
+     "recall": 1.0,
+     "kept": 245,
+     "precision": 0.024489795918367346,
+     "chars": 20302,
+     "tokens": 5075,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H36",
+     "tables": 14,
+     "needed": 6,
+     "hit": 6,
+     "recall": 1.0,
+     "kept": 223,
+     "precision": 0.026905829596412557,
+     "chars": 17943,
+     "tokens": 4485,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H37",
+     "tables": 17,
+     "needed": 14,
+     "hit": 14,
+     "recall": 1.0,
+     "kept": 218,
+     "precision": 0.06422018348623854,
+     "chars": 16935,
+     "tokens": 4233,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H38",
+     "tables": 14,
+     "needed": 7,
+     "hit": 7,
+     "recall": 1.0,
+     "kept": 210,
+     "precision": 0.03333333333333333,
+     "chars": 15619,
+     "tokens": 3904,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H40",
+     "tables": 17,
+     "needed": 7,
+     "hit": 7,
+     "recall": 1.0,
+     "kept": 288,
+     "precision": 0.024305555555555556,
+     "chars": 23860,
+     "tokens": 5965,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H41",
+     "tables": 17,
+     "needed": 3,
+     "hit": 3,
+     "recall": 1.0,
+     "kept": 259,
+     "precision": 0.011583011583011582,
+     "chars": 21601,
+     "tokens": 5400,
+     "misses": [],
+     "missing_tables": []
+    }
+   ]
+  },
+  "lexical_k8": {
+   "per_case": [
+    {
+     "case": "H03",
+     "tables": 14,
+     "needed": 2,
+     "hit": 2,
+     "recall": 1.0,
+     "kept": 119,
+     "precision": 0.01680672268907563,
+     "chars": 8907,
+     "tokens": 2226,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H04",
+     "tables": 14,
+     "needed": 5,
+     "hit": 5,
+     "recall": 1.0,
+     "kept": 175,
+     "precision": 0.02857142857142857,
+     "chars": 14115,
+     "tokens": 3528,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H06",
+     "tables": 17,
+     "needed": 7,
+     "hit": 7,
+     "recall": 1.0,
+     "kept": 171,
+     "precision": 0.04093567251461988,
+     "chars": 13576,
+     "tokens": 3394,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H08",
+     "tables": 17,
+     "needed": 22,
+     "hit": 22,
+     "recall": 1.0,
+     "kept": 182,
+     "precision": 0.12087912087912088,
+     "chars": 15192,
+     "tokens": 3798,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H09",
+     "tables": 17,
+     "needed": 4,
+     "hit": 3,
+     "recall": 0.75,
+     "kept": 206,
+     "precision": 0.014563106796116505,
+     "chars": 16598,
+     "tokens": 4149,
+     "misses": [
+      "PYLEVAPR.APPROVED_LEAVES"
+     ],
+     "missing_tables": []
+    },
+    {
+     "case": "H13",
+     "tables": 17,
+     "needed": 27,
+     "hit": 27,
+     "recall": 1.0,
+     "kept": 189,
+     "precision": 0.14285714285714285,
+     "chars": 15466,
+     "tokens": 3866,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H14",
+     "tables": 14,
+     "needed": 4,
+     "hit": 4,
+     "recall": 1.0,
+     "kept": 126,
+     "precision": 0.031746031746031744,
+     "chars": 9158,
+     "tokens": 2289,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H17",
+     "tables": 18,
+     "needed": 26,
+     "hit": 26,
+     "recall": 1.0,
+     "kept": 176,
+     "precision": 0.14772727272727273,
+     "chars": 13740,
+     "tokens": 3435,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H29",
+     "tables": 17,
+     "needed": 28,
+     "hit": 28,
+     "recall": 1.0,
+     "kept": 172,
+     "precision": 0.16279069767441862,
+     "chars": 14203,
+     "tokens": 3550,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H31",
+     "tables": 15,
+     "needed": 6,
+     "hit": 6,
+     "recall": 1.0,
+     "kept": 177,
+     "precision": 0.03389830508474576,
+     "chars": 14400,
+     "tokens": 3600,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H36",
+     "tables": 14,
+     "needed": 6,
+     "hit": 6,
+     "recall": 1.0,
+     "kept": 172,
+     "precision": 0.03488372093023256,
+     "chars": 13977,
+     "tokens": 3494,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H37",
+     "tables": 17,
+     "needed": 14,
+     "hit": 14,
+     "recall": 1.0,
+     "kept": 115,
+     "precision": 0.12173913043478261,
+     "chars": 8645,
+     "tokens": 2161,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H38",
+     "tables": 14,
+     "needed": 7,
+     "hit": 7,
+     "recall": 1.0,
+     "kept": 140,
+     "precision": 0.05,
+     "chars": 10244,
+     "tokens": 2561,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H40",
+     "tables": 17,
+     "needed": 7,
+     "hit": 7,
+     "recall": 1.0,
+     "kept": 207,
+     "precision": 0.033816425120772944,
+     "chars": 16922,
+     "tokens": 4230,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H41",
+     "tables": 17,
+     "needed": 3,
+     "hit": 3,
+     "recall": 1.0,
+     "kept": 166,
+     "precision": 0.018072289156626505,
+     "chars": 13453,
+     "tokens": 3363,
+     "misses": [],
+     "missing_tables": []
+    }
+   ]
+  },
+  "lexical_k4": {
+   "per_case": [
+    {
+     "case": "H03",
+     "tables": 14,
+     "needed": 2,
+     "hit": 2,
+     "recall": 1.0,
+     "kept": 119,
+     "precision": 0.01680672268907563,
+     "chars": 8907,
+     "tokens": 2226,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H04",
+     "tables": 14,
+     "needed": 5,
+     "hit": 5,
+     "recall": 1.0,
+     "kept": 152,
+     "precision": 0.03289473684210526,
+     "chars": 12052,
+     "tokens": 3013,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H06",
+     "tables": 17,
+     "needed": 7,
+     "hit": 7,
+     "recall": 1.0,
+     "kept": 165,
+     "precision": 0.04242424242424243,
+     "chars": 13021,
+     "tokens": 3255,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H08",
+     "tables": 17,
+     "needed": 22,
+     "hit": 22,
+     "recall": 1.0,
+     "kept": 172,
+     "precision": 0.12790697674418605,
+     "chars": 14192,
+     "tokens": 3548,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H09",
+     "tables": 17,
+     "needed": 4,
+     "hit": 3,
+     "recall": 0.75,
+     "kept": 179,
+     "precision": 0.01675977653631285,
+     "chars": 14081,
+     "tokens": 3520,
+     "misses": [
+      "PYLEVAPR.APPROVED_LEAVES"
+     ],
+     "missing_tables": []
+    },
+    {
+     "case": "H13",
+     "tables": 17,
+     "needed": 27,
+     "hit": 27,
+     "recall": 1.0,
+     "kept": 175,
+     "precision": 0.15428571428571428,
+     "chars": 14186,
+     "tokens": 3546,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H14",
+     "tables": 14,
+     "needed": 4,
+     "hit": 4,
+     "recall": 1.0,
+     "kept": 123,
+     "precision": 0.032520325203252036,
+     "chars": 8998,
+     "tokens": 2249,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H17",
+     "tables": 18,
+     "needed": 26,
+     "hit": 26,
+     "recall": 1.0,
+     "kept": 176,
+     "precision": 0.14772727272727273,
+     "chars": 13740,
+     "tokens": 3435,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H29",
+     "tables": 17,
+     "needed": 28,
+     "hit": 28,
+     "recall": 1.0,
+     "kept": 163,
+     "precision": 0.17177914110429449,
+     "chars": 13303,
+     "tokens": 3325,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H31",
+     "tables": 15,
+     "needed": 6,
+     "hit": 5,
+     "recall": 0.8333333333333334,
+     "kept": 163,
+     "precision": 0.03067484662576687,
+     "chars": 13112,
+     "tokens": 3278,
+     "misses": [
+      "ABSENT_APPROVAL_APPLICATION.APPLY_DATE"
+     ],
+     "missing_tables": []
+    },
+    {
+     "case": "H36",
+     "tables": 14,
+     "needed": 6,
+     "hit": 6,
+     "recall": 1.0,
+     "kept": 150,
+     "precision": 0.04,
+     "chars": 11896,
+     "tokens": 2974,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H37",
+     "tables": 17,
+     "needed": 14,
+     "hit": 14,
+     "recall": 1.0,
+     "kept": 115,
+     "precision": 0.12173913043478261,
+     "chars": 8645,
+     "tokens": 2161,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H38",
+     "tables": 14,
+     "needed": 7,
+     "hit": 7,
+     "recall": 1.0,
+     "kept": 138,
+     "precision": 0.050724637681159424,
+     "chars": 10044,
+     "tokens": 2511,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H40",
+     "tables": 17,
+     "needed": 7,
+     "hit": 7,
+     "recall": 1.0,
+     "kept": 182,
+     "precision": 0.038461538461538464,
+     "chars": 14637,
+     "tokens": 3659,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H41",
+     "tables": 17,
+     "needed": 3,
+     "hit": 3,
+     "recall": 1.0,
+     "kept": 160,
+     "precision": 0.01875,
+     "chars": 12917,
+     "tokens": 3229,
+     "misses": [],
+     "missing_tables": []
+    }
+   ]
+  },
+  "floor_only": {
+   "per_case": [
+    {
+     "case": "H03",
+     "tables": 14,
+     "needed": 2,
+     "hit": 2,
+     "recall": 1.0,
+     "kept": 118,
+     "precision": 0.01694915254237288,
+     "chars": 8841,
+     "tokens": 2210,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H04",
+     "tables": 14,
+     "needed": 5,
+     "hit": 4,
+     "recall": 0.8,
+     "kept": 104,
+     "precision": 0.038461538461538464,
+     "chars": 7740,
+     "tokens": 1935,
+     "misses": [
+      "PYCODMAS.PYYRLORG"
+     ],
+     "missing_tables": []
+    },
+    {
+     "case": "H06",
+     "tables": 17,
+     "needed": 7,
+     "hit": 7,
+     "recall": 1.0,
+     "kept": 131,
+     "precision": 0.05343511450381679,
+     "chars": 10093,
+     "tokens": 2523,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H08",
+     "tables": 17,
+     "needed": 22,
+     "hit": 22,
+     "recall": 1.0,
+     "kept": 143,
+     "precision": 0.15384615384615385,
+     "chars": 11557,
+     "tokens": 2889,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H09",
+     "tables": 17,
+     "needed": 4,
+     "hit": 3,
+     "recall": 0.75,
+     "kept": 134,
+     "precision": 0.022388059701492536,
+     "chars": 9969,
+     "tokens": 2492,
+     "misses": [
+      "PYLEVAPR.APPROVED_LEAVES"
+     ],
+     "missing_tables": []
+    },
+    {
+     "case": "H13",
+     "tables": 17,
+     "needed": 27,
+     "hit": 27,
+     "recall": 1.0,
+     "kept": 141,
+     "precision": 0.19148936170212766,
+     "chars": 10982,
+     "tokens": 2745,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H14",
+     "tables": 14,
+     "needed": 4,
+     "hit": 3,
+     "recall": 0.75,
+     "kept": 107,
+     "precision": 0.028037383177570093,
+     "chars": 7652,
+     "tokens": 1913,
+     "misses": [
+      "PYEMPMAS.PYACCTNO"
+     ],
+     "missing_tables": []
+    },
+    {
+     "case": "H17",
+     "tables": 18,
+     "needed": 26,
+     "hit": 26,
+     "recall": 1.0,
+     "kept": 161,
+     "precision": 0.16149068322981366,
+     "chars": 12312,
+     "tokens": 3078,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H29",
+     "tables": 17,
+     "needed": 28,
+     "hit": 27,
+     "recall": 0.9642857142857143,
+     "kept": 141,
+     "precision": 0.19148936170212766,
+     "chars": 11363,
+     "tokens": 2840,
+     "misses": [
+      "PYEMPMAS.PYCNTCDE"
+     ],
+     "missing_tables": []
+    },
+    {
+     "case": "H31",
+     "tables": 15,
+     "needed": 6,
+     "hit": 4,
+     "recall": 0.6666666666666666,
+     "kept": 120,
+     "precision": 0.03333333333333333,
+     "chars": 9133,
+     "tokens": 2283,
+     "misses": [
+      "ABSENT_APPROVAL_APPLICATION.APPLY_DATE",
+      "PYACSENY.PYDATFRM"
+     ],
+     "missing_tables": []
+    },
+    {
+     "case": "H36",
+     "tables": 14,
+     "needed": 6,
+     "hit": 6,
+     "recall": 1.0,
+     "kept": 112,
+     "precision": 0.05357142857142857,
+     "chars": 8245,
+     "tokens": 2061,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H37",
+     "tables": 17,
+     "needed": 14,
+     "hit": 14,
+     "recall": 1.0,
+     "kept": 103,
+     "precision": 0.13592233009708737,
+     "chars": 7574,
+     "tokens": 1893,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H38",
+     "tables": 14,
+     "needed": 7,
+     "hit": 7,
+     "recall": 1.0,
+     "kept": 109,
+     "precision": 0.06422018348623854,
+     "chars": 7411,
+     "tokens": 1852,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H40",
+     "tables": 17,
+     "needed": 7,
+     "hit": 7,
+     "recall": 1.0,
+     "kept": 141,
+     "precision": 0.04964539007092199,
+     "chars": 10813,
+     "tokens": 2703,
+     "misses": [],
+     "missing_tables": []
+    },
+    {
+     "case": "H41",
+     "tables": 17,
+     "needed": 3,
+     "hit": 3,
+     "recall": 1.0,
+     "kept": 133,
+     "precision": 0.022556390977443608,
+     "chars": 10413,
+     "tokens": 2603,
+     "misses": [],
+     "missing_tables": []
+    }
+   ]
+  },
+  "lexical_k4__compact_format": {
+   "per_case": [
+    {
+     "case": "H03",
+     "chars": 7061,
+     "tokens": 1765
+    },
+    {
+     "case": "H04",
+     "chars": 9309,
+     "tokens": 2327
+    },
+    {
+     "case": "H06",
+     "chars": 10226,
+     "tokens": 2556
+    },
+    {
+     "case": "H08",
+     "chars": 11099,
+     "tokens": 2774
+    },
+    {
+     "case": "H09",
+     "chars": 11160,
+     "tokens": 2790
+    },
+    {
+     "case": "H13",
+     "chars": 11004,
+     "tokens": 2751
+    },
+    {
+     "case": "H14",
+     "chars": 7140,
+     "tokens": 1785
+    },
+    {
+     "case": "H17",
+     "chars": 10835,
+     "tokens": 2708
+    },
+    {
+     "case": "H29",
+     "chars": 10410,
+     "tokens": 2602
+    },
+    {
+     "case": "H31",
+     "chars": 10249,
+     "tokens": 2562
+    },
+    {
+     "case": "H36",
+     "chars": 9169,
+     "tokens": 2292
+    },
+    {
+     "case": "H37",
+     "chars": 6734,
+     "tokens": 1683
+    },
+    {
+     "case": "H38",
+     "chars": 8020,
+     "tokens": 2005
+    },
+    {
+     "case": "H40",
+     "chars": 11534,
+     "tokens": 2883
+    },
+    {
+     "case": "H41",
+     "chars": 10211,
+     "tokens": 2552
+    }
+   ]
+  }
+ }
+}

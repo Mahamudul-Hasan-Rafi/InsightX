@@ -1,0 +1,1612 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mxfile host="app.diagrams.net" pages="9" modified="2026-09-21T00:00:00.000Z" agent="Codex C4 notation alignment pass" version="24.7.17" type="device" compressed="false" c4NotationSource="C4 Notations.json">
+  <diagram name="1. System Context" id="IzWKkYt_CLdunreDzMo_">
+    <mxGraphModel grid="1" page="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" pageScale="1" pageWidth="1500" pageHeight="1080" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="ctx_title" parent="1" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;" value="&lt;b style=&quot;font-size:22px&quot;&gt;System Context diagram for InsightX&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:12px;color:#666&quot;&gt;C4 Level 1 · scoped to the current main branch · click InsightX to open the Container diagram&lt;/span&gt;" vertex="1">
+          <mxGeometry height="50" width="600" x="460" y="24" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_mcpclient" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b style=&quot;font-size:14px&quot;&gt;External MCP Client&lt;/b&gt;&lt;div&gt;[Software System]&lt;/div&gt;&lt;div&gt;&lt;br&gt;&lt;/div&gt;&lt;div style=&quot;font-size:11px&quot;&gt;AI assistants / partner systems using ask_database.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="240" x="60" y="560" as="geometry" />
+        </mxCell>
+        <UserObject label="&lt;b style=&quot;font-size:17px&quot;&gt;InsightX&lt;/b&gt;&lt;div&gt;[Software System]&lt;/div&gt;&lt;div&gt;&lt;br&gt;&lt;/div&gt;&lt;div style=&quot;font-size:12px&quot;&gt;Multi-tenant agentic reporting platform. Turns NL questions into governed, validated SQL and builds insights &amp;amp; reports.&lt;/div&gt;" link="data:page/id,Zx5FV7HjCp1Zp2wsa8Go" tooltip="Open the Container diagram" id="ctx_insightx">
+          <mxCell parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1168BD;strokeColor=#0B4884;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=6;spacingLeft=10;spacingRight=10;" vertex="1">
+            <mxGeometry height="220" width="340" x="580" y="290" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <mxCell id="ctx_iam" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;spacingLeft=8;spacingRight=8;" value="&lt;b style=&quot;font-size:14px&quot;&gt;Identity &amp;amp; Access Management&lt;/b&gt;&lt;div&gt;[Software System: Keycloak]&lt;/div&gt;&lt;div&gt;&lt;br&gt;&lt;/div&gt;&lt;div style=&quot;font-size:11px&quot;&gt;Authenticates users/clients, issues &amp;amp; introspects tokens, manages roles.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="160" width="280" x="1140" y="130" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_models" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;spacingLeft=8;spacingRight=8;" value="&lt;b style=&quot;font-size:14px&quot;&gt;AI Model Providers&lt;/b&gt;&lt;div&gt;[Ollama / OpenRouter]&lt;/div&gt;&lt;div&gt;&lt;br&gt;&lt;/div&gt;&lt;div style=&quot;font-size:11px&quot;&gt;Chat &amp;amp; embedding models for SQL, narratives, annotations.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="160" width="280" x="1140" y="350" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_metadb" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=16;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Metadata Store&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[RDBMS: PostgreSQL&lt;br&gt;+ pgvector + Apache AGE]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="190" width="240" x="300" y="760" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_objstore" parent="1" style="group;html=1;" value="" vertex="1" c4Notation="File / Object Store" c4SourceClasses="ShapeCircleBlock + connector lines + text" c4SourceValue="&lt;b&gt;Object Storage&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[MinIO, S3-compatible]&lt;br&gt;&lt;br&gt;CSVs, charts, PDF/Excel&lt;/div&gt;" connectable="1">
+          <mxGeometry height="190" width="240" x="600" y="760" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_kg" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=16;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Knowledge Graph Store&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Graph DB: Neo4j]&lt;br&gt;&lt;br&gt;Offline schema matching&lt;/div&gt;" vertex="1">
+          <mxGeometry height="190" width="240" x="900" y="760" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_entdb" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=16;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Enterprise Data Sources&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[PostgreSQL / Oracle&lt;br&gt;/ SQL Server]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="190" width="240" x="1200" y="760" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_e1" edge="1" parent="1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;entryX=0;entryY=0.25;" target="ctx_insightx" value="Asks questions, builds &amp;amp; shares insights [HTTPS / WebSocket]">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="281.8" y="240" as="sourcePoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="ctx_e2" edge="1" parent="1" source="_aX7icq2WPu0oTXQ_4Ax-11" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=1.015;exitY=0.651;entryX=0;entryY=0.55;exitDx=0;exitDy=0;exitPerimeter=0;" target="ctx_insightx" value="Administers sources, models, users, roles [HTTPS]">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="300" y="448" as="sourcePoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="ctx_e3" edge="1" parent="1" source="ctx_mcpclient" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.85;" target="ctx_insightx" value="Asks governed NL questions via ask_database [MCP + OAuth 2.0]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_e4" edge="1" parent="1" source="ctx_insightx" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.25;entryX=0;entryY=0.5;" target="ctx_iam" value="Verifies tokens &amp;amp; syncs roles [OIDC / Admin REST]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_e5" edge="1" parent="1" source="ctx_insightx" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.7;entryX=0;entryY=0.5;" target="ctx_models" value="Model inference &amp;amp; embeddings [HTTP(S)]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_e6" edge="1" parent="1" source="ctx_insightx" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.2;exitY=1;entryX=0.5;entryY=0;" target="ctx_metadb" value="Reads/writes metadata &amp;amp; embeddings [asyncpg]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_e7" edge="1" parent="1" source="ctx_insightx" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.45;exitY=1;entryX=0.5;entryY=0;" target="ctx_objstore" value="Stores/retrieves artifacts [S3 API]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_e8" edge="1" parent="1" source="ctx_insightx" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.7;exitY=1;entryX=0.5;entryY=0;" target="ctx_kg" value="Offline schema-matching [Bolt]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_e9" edge="1" parent="1" source="ctx_insightx" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.9;exitY=1;entryX=0.5;entryY=0;" target="ctx_entdb" value="Discovers schemas &amp;amp; executes governed SQL [DB drivers]">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="886" y="570" />
+              <mxPoint x="1320" y="570" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="ctx_legend" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBFBFB;strokeColor=#999;dashed=1;dashPattern=6 4;align=left;verticalAlign=top;spacingTop=6;spacingLeft=8;fontSize=11;" value="&lt;b&gt;Diagram key&lt;/b&gt;" vertex="1">
+          <mxGeometry height="150" width="280" x="1140" y="590.5" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_g1" parent="1" style="rounded=1;fillColor=#08427B;strokeColor=#073B6F;" value="" vertex="1">
+          <mxGeometry height="15" width="24" x="1152" y="632" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_g1t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="Person" vertex="1">
+          <mxGeometry height="20" width="220" x="1184" y="629" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_g2" parent="1" style="rounded=1;fillColor=#1168BD;strokeColor=#0B4884;" value="" vertex="1">
+          <mxGeometry height="15" width="24" x="1152" y="658" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_g2t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="InsightX (system in scope)" vertex="1">
+          <mxGeometry height="20" width="220" x="1184" y="655" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_g3" parent="1" style="shape=cylinder3;fillColor=#438DD5;strokeColor=#2E6295;size=4;" value="" vertex="1">
+          <mxGeometry height="18" width="24" x="1152" y="681" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_g3t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="InsightX-owned data store" vertex="1">
+          <mxGeometry height="20" width="220" x="1184" y="681" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_g4" parent="1" style="rounded=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;" value="" vertex="1">
+          <mxGeometry height="15" width="24" x="1152" y="710" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_g4t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="External software system" vertex="1">
+          <mxGeometry height="20" width="220" x="1184" y="707" as="geometry" />
+        </mxCell>
+        <object placeholders="0" c4Name="Tenant Administrator" c4Type="Person" c4Description="Configures data sources, glossary, models, users &amp; roles." label="" id="_aX7icq2WPu0oTXQ_4Ax-11" c4Notation="Person (actor)" c4SourceClasses="ShapeCircleBlock + DelayBlock + text" c4SourceLabel="&lt;font style=&quot;font-size: 16px&quot;&gt;&lt;b&gt;%c4Name%&lt;/b&gt;&lt;/font&gt;&lt;div&gt;[%c4Type%]&lt;/div&gt;&lt;br&gt;&lt;div&gt;&lt;font style=&quot;font-size: 11px&quot;&gt;&lt;font color=&quot;#cccccc&quot;&gt;%c4Description%&lt;/font&gt;&lt;/div&gt;">
+          <mxCell parent="1" style="group;html=1;" vertex="1" connectable="1">
+            <mxGeometry height="180" width="200" x="80" y="330" as="geometry" />
+          </mxCell>
+        </object>
+        <object placeholders="0" c4Name="Data Analyst / Business User" c4Type="Person" c4Description="Explores data, asks NL questions, exports &amp; shares insights." label="" id="_aX7icq2WPu0oTXQ_4Ax-12" c4Notation="Person (actor)" c4SourceClasses="ShapeCircleBlock + DelayBlock + text" c4SourceLabel="&lt;font style=&quot;font-size: 16px&quot;&gt;&lt;b&gt;%c4Name%&lt;/b&gt;&lt;/font&gt;&lt;div&gt;[%c4Type%]&lt;/div&gt;&lt;br&gt;&lt;div&gt;&lt;font style=&quot;font-size: 11px&quot;&gt;&lt;font color=&quot;#cccccc&quot;&gt;%c4Description%&lt;/font&gt;&lt;/div&gt;">
+          <mxCell parent="1" style="group;html=1;" vertex="1" connectable="1">
+            <mxGeometry height="180" width="200" x="80" y="120" as="geometry" />
+          </mxCell>
+        </object>
+        <mxCell id="_aX7icq2WPu0oTXQ_4Ax-11-c4-head" parent="_aX7icq2WPu0oTXQ_4Ax-11" style="ellipse;whiteSpace=wrap;html=1;fillColor=#083F75;strokeColor=#06315C;strokeWidth=1;" value="" vertex="1">
+          <mxGeometry x="62.2" y="0" width="75.6" height="75.6" as="geometry" />
+        </mxCell>
+        <mxCell id="_aX7icq2WPu0oTXQ_4Ax-11-c4-body" parent="_aX7icq2WPu0oTXQ_4Ax-11" style="rounded=1;arcSize=32;whiteSpace=wrap;html=1;fillColor=#083F75;strokeColor=#06315C;strokeWidth=1;" value="" vertex="1">
+          <mxGeometry x="0" y="60.48" width="200" height="119.52" as="geometry" />
+        </mxCell>
+        <mxCell id="_aX7icq2WPu0oTXQ_4Ax-11-c4-label" parent="_aX7icq2WPu0oTXQ_4Ax-11" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=11;fontColor=#FFFFFF;whiteSpace=wrap;overflow=hidden;" value="&lt;b style=&quot;font-size:16px&quot;&gt;Tenant Administrator&lt;/b&gt;&lt;div&gt;[Person]&lt;/div&gt;&lt;br&gt;&lt;div style=&quot;font-size:11px;color:#cccccc&quot;&gt;Configures data sources, glossary, models, users &amp; roles.&lt;/div&gt;" vertex="1">
+          <mxGeometry x="10" y="70.48" width="180" height="103.52" as="geometry" />
+        </mxCell>
+        <mxCell id="_aX7icq2WPu0oTXQ_4Ax-12-c4-head" parent="_aX7icq2WPu0oTXQ_4Ax-12" style="ellipse;whiteSpace=wrap;html=1;fillColor=#083F75;strokeColor=#06315C;strokeWidth=1;" value="" vertex="1">
+          <mxGeometry x="62.2" y="0" width="75.6" height="75.6" as="geometry" />
+        </mxCell>
+        <mxCell id="_aX7icq2WPu0oTXQ_4Ax-12-c4-body" parent="_aX7icq2WPu0oTXQ_4Ax-12" style="rounded=1;arcSize=32;whiteSpace=wrap;html=1;fillColor=#083F75;strokeColor=#06315C;strokeWidth=1;" value="" vertex="1">
+          <mxGeometry x="0" y="60.48" width="200" height="119.52" as="geometry" />
+        </mxCell>
+        <mxCell id="_aX7icq2WPu0oTXQ_4Ax-12-c4-label" parent="_aX7icq2WPu0oTXQ_4Ax-12" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=11;fontColor=#FFFFFF;whiteSpace=wrap;overflow=hidden;" value="&lt;b style=&quot;font-size:16px&quot;&gt;Data Analyst / Business User&lt;/b&gt;&lt;div&gt;[Person]&lt;/div&gt;&lt;br&gt;&lt;div style=&quot;font-size:11px;color:#cccccc&quot;&gt;Explores data, asks NL questions, exports &amp; shares insights.&lt;/div&gt;" vertex="1">
+          <mxGeometry x="10" y="70.48" width="180" height="103.52" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_objstore-c4-bucket" parent="ctx_objstore" style="shape=trapezoid;perimeter=trapezoidPerimeter;direction=south;size=0.16;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry x="0" y="18.9" width="240" height="171.1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_objstore-c4-rim" parent="ctx_objstore" style="ellipse;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry x="0" y="0" width="240" height="42" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_objstore-c4-opening" parent="ctx_objstore" style="ellipse;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#FFFFFF;strokeWidth=4;" value="" vertex="1">
+          <mxGeometry x="1" y="11.76" width="238" height="34.44" as="geometry" />
+        </mxCell>
+        <mxCell id="ctx_objstore-c4-label" parent="ctx_objstore" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=11;fontColor=#FFFFFF;whiteSpace=wrap;overflow=hidden;" value="&lt;b&gt;Object Storage&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[MinIO, S3-compatible]&lt;br&gt;&lt;br&gt;CSVs, charts, PDF/Excel&lt;/div&gt;" vertex="1">
+          <mxGeometry x="10" y="52" width="220" height="130" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram name="2. Container" id="Zx5FV7HjCp1Zp2wsa8Go">
+    <mxGraphModel grid="1" page="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" pageScale="1" pageWidth="1520" pageHeight="1240" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="ctn_title" parent="1" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;" value="&lt;b style=&quot;font-size:22px&quot;&gt;Container diagram for InsightX&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:12px;color:#666&quot;&gt;C4 Level 2 · click the API Server to open the Component diagram&lt;/span&gt;" vertex="1">
+          <mxGeometry height="50" width="600" x="460" y="18" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_mcpclient" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b style=&quot;font-size:13px&quot;&gt;External MCP Client&lt;/b&gt;&lt;div&gt;[Software System]&lt;/div&gt;&lt;div style=&quot;font-size:10px&quot;&gt;&lt;br&gt;AI assistants / partner systems using ask_database.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="240" x="60" y="80" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_admin_h" parent="1" style="ellipse;html=1;fillColor=#08427B;strokeColor=#073B6F;" value="" vertex="1">
+          <mxGeometry height="42" width="42" x="1084" y="60" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_admin" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#08427B;strokeColor=#073B6F;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=10;spacingLeft=6;spacingRight=6;" value="&lt;b style=&quot;font-size:13px&quot;&gt;Tenant Administrator&lt;/b&gt;&lt;div&gt;[Person]&lt;/div&gt;&lt;div style=&quot;font-size:10px&quot;&gt;&lt;br&gt;Configures sources, models, users, roles.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="134" width="230" x="990" y="96" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_analyst_h" parent="1" style="ellipse;html=1;fillColor=#08427B;strokeColor=#073B6F;" value="" vertex="1">
+          <mxGeometry height="42" width="42" x="1344" y="60" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_analyst" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#08427B;strokeColor=#073B6F;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=10;spacingLeft=6;spacingRight=6;" value="&lt;b style=&quot;font-size:13px&quot;&gt;Data Analyst / Business User&lt;/b&gt;&lt;div&gt;[Person]&lt;/div&gt;&lt;div style=&quot;font-size:10px&quot;&gt;&lt;br&gt;Explores data, asks NL questions, exports insights.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="134" width="230" x="1250" y="96" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_boundary" parent="1" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;dashPattern=8 4;fillColor=none;strokeColor=#1168BD;fontColor=#1168BD;align=left;verticalAlign=top;spacingTop=8;spacingLeft=12;fontStyle=1;fontSize=13;arcSize=1;strokeWidth=2;" value="InsightX  [Software System]" vertex="1">
+          <mxGeometry height="740" width="1460" x="30" y="270" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_web" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b style=&quot;font-size:13px&quot;&gt;Web Application&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Container: Next.js 16 / React 19]&lt;/div&gt;&lt;div style=&quot;font-size:10px&quot;&gt;&lt;br&gt;App Router SPA. Proxies /api/*; BFF cookies.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="150" width="300" x="1040" y="310" as="geometry" />
+        </mxCell>
+        <UserObject label="&lt;b style=&quot;font-size:13px&quot;&gt;API Server&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Container: FastAPI + Socket.IO, Python]&lt;/div&gt;&lt;div style=&quot;font-size:10px&quot;&gt;&lt;br&gt;REST + realtime chat. BFF OAuth. Runs the LangGraph NL-to-SQL pipeline.&lt;/div&gt;" link="data:page/id,YPi-1tLEKiS6rYkhtH70" tooltip="Open the Component diagram" id="ctn_api">
+          <mxCell parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" vertex="1">
+            <mxGeometry height="180" width="300" x="1040" y="530" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <mxCell id="ctn_mcp" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b style=&quot;font-size:13px&quot;&gt;MCP Server&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Container: FastMCP, Python]&lt;/div&gt;&lt;div style=&quot;font-size:10px&quot;&gt;&lt;br&gt;Standalone :8100. Exposes one governed tool ask_database, reusing the NL-to-SQL pipeline in-process. Keycloak introspection.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="210" width="290" x="80" y="500" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_kg" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=16;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Knowledge Graph&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Neo4j]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="180" width="220" x="430" y="770" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_metadb" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=16;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Metadata Database&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[PostgreSQL + pgvector&lt;br&gt;+ Apache AGE]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="180" width="250" x="710" y="770" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_objstore" parent="1" style="group;html=1;" value="" vertex="1" c4Notation="File / Object Store" c4SourceClasses="ShapeCircleBlock + connector lines + text" c4SourceValue="&lt;b&gt;Object Storage&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[MinIO, S3-compatible]&lt;/div&gt;" connectable="1">
+          <mxGeometry height="180" width="230" x="1020" y="770" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_keycloak" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b&gt;Identity &amp;amp; Access Mgmt&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Keycloak]&lt;br&gt;&lt;br&gt;Auth, introspection, role sync&lt;/div&gt;" vertex="1">
+          <mxGeometry height="150" width="250" x="350" y="1050" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_models" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b&gt;AI Model Providers&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Ollama / OpenRouter]&lt;br&gt;&lt;br&gt;Inference + embeddings&lt;/div&gt;" vertex="1">
+          <mxGeometry height="150" width="250" x="700" y="1050" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_entdb" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=16;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Enterprise Data Sources&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[PostgreSQL / Oracle / SQL Server]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="150" width="250" x="1050" y="1050" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_e1" edge="1" parent="1" source="ctn_admin" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.35;entryY=0;" target="ctn_web" value="Configures [HTTPS]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_e2" edge="1" parent="1" source="ctn_analyst" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.7;entryY=0;" target="ctn_web" value="Uses [HTTPS / WebSocket]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_e3" edge="1" parent="1" source="ctn_mcpclient" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="ctn_mcp" value="Calls ask_database [MCP + OAuth 2.0]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_e4" edge="1" parent="1" source="ctn_web" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="ctn_api" value="Proxies /api/* [HTTP :8091]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_e5" edge="1" parent="1" source="ctn_api" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.25;exitY=1;entryX=0.5;entryY=0;" target="ctn_metadb" value="Metadata &amp;amp; embeddings [asyncpg]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_e6" edge="1" parent="1" source="ctn_api" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="ctn_objstore" value="Artifacts [S3 API]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_e7" edge="1" parent="1" source="ctn_api" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.05;exitY=1;entryX=0.5;entryY=0;" target="ctn_kg" value="Schema discovery [Bolt]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_e8" edge="1" parent="1" source="ctn_api" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.05;exitY=1;entryX=0.7;entryY=0;" target="ctn_keycloak" value="Tokens (JWKS) &amp;amp; roles (Admin REST)">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_e9" edge="1" parent="1" source="ctn_api" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.3;exitY=1;entryX=0.5;entryY=0;" target="ctn_models" value="Inference &amp;amp; embeddings [HTTP(S)]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_e10" edge="1" parent="1" source="ctn_api" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.6;exitY=1;entryX=0.5;entryY=0;" target="ctn_entdb" value="Executes governed SQL [DB drivers]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_e11" edge="1" parent="1" source="ctn_mcp" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.7;exitY=1;entryX=0.2;entryY=0;" target="ctn_keycloak" value="Introspects tokens [OAuth 2.0]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_note" parent="1" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fillColor=#FFF8E1;strokeColor=#E0C060;fontSize=10;fontColor=#5B4A12;spacingLeft=8;spacingTop=6;spacingRight=6;" value="The MCP Server is a separate process that reuses the API Server's NL-to-SQL pipeline code (api/app), so it reaches the same Metadata DB, model providers &amp; target databases as the API Server. Only its distinct Keycloak introspection call is drawn here." vertex="1">
+          <mxGeometry height="110" width="290" x="80" y="730" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_legend" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBFBFB;strokeColor=#999;dashed=1;dashPattern=6 4;align=left;verticalAlign=top;spacingTop=6;spacingLeft=8;fontSize=11;" value="&lt;b&gt;Diagram key&lt;/b&gt;" vertex="1">
+          <mxGeometry height="150" width="230" x="1270" y="1050" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_g1" parent="1" style="rounded=1;fillColor=#08427B;strokeColor=#073B6F;" value="" vertex="1">
+          <mxGeometry height="14" width="22" x="1282" y="1080" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_g1t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="Person" vertex="1">
+          <mxGeometry height="20" width="180" x="1310" y="1077" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_g2" parent="1" style="rounded=1;fillColor=#438DD5;strokeColor=#2E6295;" value="" vertex="1">
+          <mxGeometry height="14" width="22" x="1282" y="1103" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_g2t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="Container (app / service / store)" vertex="1">
+          <mxGeometry height="20" width="190" x="1310" y="1100" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_g3" parent="1" style="rounded=1;dashed=1;dashPattern=8 4;fillColor=none;strokeColor=#1168BD;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry height="14" width="22" x="1282" y="1126" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_g3t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="System boundary" vertex="1">
+          <mxGeometry height="20" width="180" x="1310" y="1123" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_g4" parent="1" style="rounded=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;" value="" vertex="1">
+          <mxGeometry height="14" width="22" x="1282" y="1149" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_g4t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="External system" vertex="1">
+          <mxGeometry height="20" width="180" x="1310" y="1146" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_objstore-c4-bucket" parent="ctn_objstore" style="shape=trapezoid;perimeter=trapezoidPerimeter;direction=south;size=0.16;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry x="0" y="18" width="230" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_objstore-c4-rim" parent="ctn_objstore" style="ellipse;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry x="0" y="0" width="230" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_objstore-c4-opening" parent="ctn_objstore" style="ellipse;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#FFFFFF;strokeWidth=4;" value="" vertex="1">
+          <mxGeometry x="1" y="11.2" width="228" height="32.8" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_objstore-c4-label" parent="ctn_objstore" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=11;fontColor=#FFFFFF;whiteSpace=wrap;overflow=hidden;" value="&lt;b&gt;Object Storage&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[MinIO, S3-compatible]&lt;/div&gt;" vertex="1">
+          <mxGeometry x="10" y="50" width="210" height="122" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram name="3. Component (API Server)" id="YPi-1tLEKiS6rYkhtH70">
+    <mxGraphModel grid="1" page="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" pageScale="1" pageWidth="2020" pageHeight="1480" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="cmp_title" parent="1" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;" value="&lt;b style=&quot;font-size:22px&quot;&gt;Component diagram for InsightX — API Server&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:12px;color:#666&quot;&gt;C4 Level 3 · only key data flows shown; all feature modules persist to the Metadata Database via asyncpg&lt;/span&gt;" vertex="1">
+          <mxGeometry height="50" width="760" x="630" y="14" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_mcpserver" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b&gt;MCP Server&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Container: FastMCP]&lt;br&gt;Reuses run_query() in-process&lt;/div&gt;" vertex="1">
+          <mxGeometry height="100" width="250" x="450" y="80" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_web" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b&gt;Web Application&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Container: Next.js 16]&lt;br&gt;SPA frontend&lt;/div&gt;" vertex="1">
+          <mxGeometry height="100" width="250" x="1580" y="80" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_boundary" parent="1" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;dashPattern=8 4;fillColor=none;strokeColor=#2E6295;fontColor=#2E6295;align=left;verticalAlign=top;spacingTop=8;spacingLeft=12;fontStyle=1;fontSize=13;arcSize=1;strokeWidth=2;" value="API Server  [Container: FastAPI + Socket.IO, Python]" vertex="1">
+          <mxGeometry height="1000" width="1940" x="40" y="220" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_insights" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Insights Module (M4)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;&lt;br&gt;Render conversation to PDF; save/list/download.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="290" x="80" y="270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_artifacts" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Artifacts Module (M4)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;&lt;br&gt;CSV, chart, PDF/Excel; pre-signed downloads.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="290" x="440" y="270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_chat" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Chat Module (M3)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Socket.IO]&lt;br&gt;&lt;br&gt;Conversation CRUD; realtime send/cancel; streams events.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="290" x="800" y="270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_datasource" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Datasource Module (M1)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;&lt;br&gt;Register/test/browse DB connections; encrypts creds.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="290" x="1160" y="270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_auth" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Auth&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[FastAPI Router]&lt;br&gt;&lt;br&gt;BFF OAuth: login/callback/me/refresh/logout.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="290" x="1620" y="270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_objclient" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Object Storage Client&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Core]&lt;br&gt;&lt;br&gt;MinIO wrapper: upload, pre-signed URLs, delete.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="290" x="80" y="490" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_glossary" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Glossary Module (M8)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;&lt;br&gt;Business-term CRUD; chat @-mention context.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="290" x="440" y="490" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_nlquery" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;NL Query Module (M3)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;&lt;br&gt;NL-to-SQL entrypoint run_query(); history, feedback.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="290" x="800" y="490" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_modelconfig" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Model Config Module (M9)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;&lt;br&gt;Ollama/OpenRouter selection; encrypted keys.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="290" x="1160" y="490" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_security" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Security &amp;amp; Guards&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Core]&lt;br&gt;&lt;br&gt;JWT/JWKS; role guards; datasource/table scoping.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="290" x="1620" y="490" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_kgmod" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Knowledge Graph Module&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;&lt;br&gt;Offline schema matching; writes approved relationships.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="290" x="80" y="700" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_annotation" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Annotation Module (M2)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;&lt;br&gt;Annotations, FK relationships, AI descriptions (SSE).&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="290" x="440" y="700" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_pipeline" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;LangGraph Pipeline&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[LangGraph StateGraph]&lt;br&gt;&lt;br&gt;intent → context → tables → SQL → validate → execute → viz → narrative.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="290" x="800" y="700" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_encryptor" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Credential Encryptor&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Core]&lt;br&gt;&lt;br&gt;AES-256-GCM for creds &amp;amp; API keys.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="290" x="1160" y="700" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_kcsync" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Keycloak Role Sync&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Core]&lt;br&gt;&lt;br&gt;Auto-provisions client roles via Admin REST.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="290" x="1620" y="700" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_llmfactory" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;LLM Factory&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Core]&lt;br&gt;&lt;br&gt;Single LLM seam; resolves provider per tenant + purpose.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="290" x="800" y="930" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_objstore" parent="1" style="group;html=1;" value="" vertex="1" c4Notation="File / Object Store" c4SourceClasses="ShapeCircleBlock + connector lines + text" c4SourceValue="&lt;b&gt;Object Storage&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[MinIO]&lt;/div&gt;" connectable="1">
+          <mxGeometry height="140" width="220" x="80" y="1270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_kg" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=14;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Knowledge Graph&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Neo4j]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="140" width="220" x="360" y="1270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_metadb" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=14;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Metadata Database&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[PostgreSQL + pgvector + AGE]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="140" width="240" x="640" y="1270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_models" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b&gt;AI Model Providers&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Ollama / OpenRouter]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="240" x="940" y="1280" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_entdb" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=14;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Enterprise Data Sources&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[PostgreSQL / Oracle / SQL Server]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="140" width="240" x="1240" y="1270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_keycloak" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b&gt;Keycloak&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[OIDC / introspection / Admin REST]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="240" x="1620" y="1280" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x1" edge="1" parent="1" source="cmp_mcpserver" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;dashed=1;dashPattern=6 4;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_nlquery" value="Reuses run_query() in-process">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x2" edge="1" parent="1" source="cmp_web" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_auth" value="Authenticates (BFF) [HTTPS]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x3" edge="1" parent="1" source="cmp_web" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.35;exitY=1;entryX=0.5;entryY=0;" target="cmp_chat" value="Messages/streams [Socket.IO]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x4" edge="1" parent="1" source="cmp_chat" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_nlquery" value="Delegates pipeline">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x5" edge="1" parent="1" source="cmp_chat" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=1;entryY=0.3;" target="cmp_glossary" value="Term context">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x6" edge="1" parent="1" source="cmp_nlquery" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_pipeline" value="Runs NL-to-SQL">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x7" edge="1" parent="1" source="cmp_pipeline" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_llmfactory" value="Gets LLM instances">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x8" edge="1" parent="1" source="cmp_annotation" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.15;entryY=0;" target="cmp_llmfactory" value="AI descriptions">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x9" edge="1" parent="1" source="cmp_modelconfig" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.85;entryY=0;" target="cmp_llmfactory" value="Configures providers">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x10" edge="1" parent="1" source="cmp_auth" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_security" value="Validates tokens">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x11" edge="1" parent="1" source="cmp_security" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_keycloak" value="OIDC + JWKS [HTTPS]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x12" edge="1" parent="1" source="cmp_datasource" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0.5;entryY=0;" target="cmp_kcsync" value="Triggers role sync">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x13" edge="1" parent="1" source="cmp_kcsync" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.85;entryY=0;" target="cmp_keycloak" value="Roles [Admin REST]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x14" edge="1" parent="1" source="cmp_datasource" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_encryptor" value="Encrypts credentials">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x15" edge="1" parent="1" source="cmp_modelconfig" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.15;entryY=0;" target="cmp_encryptor" value="Encrypts API keys">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x16" edge="1" parent="1" source="cmp_insights" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.25;exitY=1;entryX=0.75;entryY=0;" target="cmp_objclient" value="Stores/reads PDFs">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x17" edge="1" parent="1" source="cmp_artifacts" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.25;exitY=1;entryX=0.75;entryY=0;" target="cmp_objclient" value="Stores/reads files">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x18" edge="1" parent="1" source="cmp_objclient" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_objstore" value="S3 operations">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x19" edge="1" parent="1" source="cmp_llmfactory" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_models" value="Inference &amp;amp; embeddings [HTTP(S)]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x20" edge="1" parent="1" source="cmp_pipeline" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0.5;entryY=0;" target="cmp_entdb" value="Executes SQL [DB drivers]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x21" edge="1" parent="1" source="cmp_pipeline" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.25;exitY=1;entryX=0.5;entryY=0;" target="cmp_metadb" value="Embeddings/history [asyncpg]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x22" edge="1" parent="1" source="cmp_kgmod" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_kg" value="Candidates [Bolt]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x23" edge="1" parent="1" source="cmp_kgmod" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.75;exitY=1;entryX=0.2;entryY=0;" target="cmp_metadb" value="Approved relationships">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x24" edge="1" parent="1" source="cmp_datasource" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.9;entryY=0;" target="cmp_entdb" value="Tests connections [DB drivers]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_legend" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBFBFB;strokeColor=#999;dashed=1;dashPattern=6 4;align=left;verticalAlign=top;spacingTop=6;spacingLeft=8;fontSize=11;" value="&lt;b&gt;Diagram key&lt;/b&gt;" vertex="1">
+          <mxGeometry height="150" width="310" x="1600" y="930" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_g1" parent="1" style="rounded=1;fillColor=#85BBF0;strokeColor=#5D82A8;" value="" vertex="1">
+          <mxGeometry height="14" width="22" x="1612" y="962" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_g1t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="Component (inside API Server)" vertex="1">
+          <mxGeometry height="20" width="250" x="1640" y="959" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_g2" parent="1" style="rounded=1;fillColor=#438DD5;strokeColor=#2E6295;" value="" vertex="1">
+          <mxGeometry height="14" width="22" x="1612" y="985" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_g2t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="Container / data store" vertex="1">
+          <mxGeometry height="20" width="250" x="1640" y="982" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_g3" parent="1" style="rounded=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;" value="" vertex="1">
+          <mxGeometry height="14" width="22" x="1612" y="1008" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_g3t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="External system" vertex="1">
+          <mxGeometry height="20" width="250" x="1640" y="1005" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_g4" edge="1" parent="1" style="endArrow=block;endFill=1;html=1;strokeColor=#707070;dashed=1;dashPattern=6 4;" value="">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1612" y="1038" as="sourcePoint" />
+            <mxPoint x="1634" y="1038" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cmp_g4t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="In-process reuse (same pipeline)" vertex="1">
+          <mxGeometry height="20" width="250" x="1640" y="1028" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_objstore-c4-bucket" parent="cmp_objstore" style="shape=trapezoid;perimeter=trapezoidPerimeter;direction=south;size=0.16;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry x="0" y="13.95" width="220" height="126.05" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_objstore-c4-rim" parent="cmp_objstore" style="ellipse;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry x="0" y="0" width="220" height="31" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_objstore-c4-opening" parent="cmp_objstore" style="ellipse;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#FFFFFF;strokeWidth=4;" value="" vertex="1">
+          <mxGeometry x="1" y="8.68" width="218" height="25.42" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_objstore-c4-label" parent="cmp_objstore" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=11;fontColor=#FFFFFF;whiteSpace=wrap;overflow=hidden;" value="&lt;b&gt;Object Storage&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[MinIO]&lt;/div&gt;" vertex="1">
+          <mxGeometry x="10" y="41" width="200" height="91" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram name="1. System Context" id="aN_TTnB6YONg8Hu8M9F1">
+    <mxGraphModel grid="1" page="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" pageScale="1" pageWidth="1500" pageHeight="1080" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="ctx_title" parent="1" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;" value="&lt;b style=&quot;font-size:22px&quot;&gt;System Context diagram for InsightX&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:12px;color:#666&quot;&gt;C4 Level 1 · scoped to the current main branch · click InsightX to open the Container diagram&lt;/span&gt;" vertex="1">
+          <mxGeometry height="50" width="600" x="500" y="24" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-1" parent="1" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;" value="&lt;b style=&quot;font-size:22px&quot;&gt;System Context diagram for InsightX&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:12px;color:#666&quot;&gt;C4 Level 1 · scoped to the current main branch · click InsightX to open the Container diagram&lt;/span&gt;" vertex="1">
+          <mxGeometry height="50" width="600" x="810" y="700" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-2" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b style=&quot;font-size:14px&quot;&gt;External MCP Client&lt;/b&gt;&lt;div&gt;[Software System]&lt;/div&gt;&lt;div&gt;&lt;br&gt;&lt;/div&gt;&lt;div style=&quot;font-size:11px&quot;&gt;AI assistants / partner systems using ask_database.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="240" x="410" y="1236" as="geometry" />
+        </mxCell>
+        <UserObject label="&lt;b style=&quot;font-size:17px&quot;&gt;InsightX&lt;/b&gt;&lt;div&gt;[Software System]&lt;/div&gt;&lt;div&gt;&lt;br&gt;&lt;/div&gt;&lt;div style=&quot;font-size:12px&quot;&gt;Multi-tenant agentic reporting platform. Turns NL questions into governed, validated SQL and builds insights &amp;amp; reports.&lt;/div&gt;" link="data:page/id,ttEwiXw3cMzJpcJwhP6W" tooltip="Open the Container diagram" id="7zzGO-g110hHVigbXZLs-3">
+          <mxCell parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1168BD;strokeColor=#0B4884;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=6;spacingLeft=10;spacingRight=10;" vertex="1">
+            <mxGeometry height="220" width="340" x="930" y="966" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <mxCell id="7zzGO-g110hHVigbXZLs-4" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;spacingLeft=8;spacingRight=8;" value="&lt;b style=&quot;font-size:14px&quot;&gt;Identity &amp;amp; Access Management&lt;/b&gt;&lt;div&gt;[Software System: Keycloak]&lt;/div&gt;&lt;div&gt;&lt;br&gt;&lt;/div&gt;&lt;div style=&quot;font-size:11px&quot;&gt;Authenticates users/clients, issues &amp;amp; introspects tokens, manages roles.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="160" width="280" x="1490" y="806" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-5" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;spacingLeft=8;spacingRight=8;" value="&lt;b style=&quot;font-size:14px&quot;&gt;AI Model Providers&lt;/b&gt;&lt;div&gt;[Ollama / OpenRouter]&lt;/div&gt;&lt;div&gt;&lt;br&gt;&lt;/div&gt;&lt;div style=&quot;font-size:11px&quot;&gt;Chat &amp;amp; embedding models for SQL, narratives, annotations.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="160" width="280" x="1490" y="1026" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-6" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=16;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Metadata Store&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[RDBMS: PostgreSQL&lt;br&gt;+ pgvector + Apache AGE]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="190" width="240" x="650" y="1436" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-7" parent="1" style="group;html=1;" value="" vertex="1" c4Notation="File / Object Store" c4SourceClasses="ShapeCircleBlock + connector lines + text" c4SourceValue="&lt;b&gt;Object Storage&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[MinIO, S3-compatible]&lt;br&gt;&lt;br&gt;CSVs, charts, PDF/Excel&lt;/div&gt;" connectable="1">
+          <mxGeometry height="190" width="240" x="950" y="1436" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-8" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=16;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Knowledge Graph Store&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Graph DB: Neo4j]&lt;br&gt;&lt;br&gt;Offline schema matching&lt;/div&gt;" vertex="1">
+          <mxGeometry height="190" width="240" x="1250" y="1436" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-9" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=16;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Enterprise Data Sources&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[PostgreSQL / Oracle&lt;br&gt;/ SQL Server]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="190" width="240" x="1550" y="1436" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-10" edge="1" parent="1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;entryX=0;entryY=0.25;" target="7zzGO-g110hHVigbXZLs-3" value="Asks questions, builds &amp;amp; shares insights [HTTPS / WebSocket]">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="631.8" y="916" as="sourcePoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-11" edge="1" parent="1" source="7zzGO-g110hHVigbXZLs-28" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=1.015;exitY=0.651;entryX=0;entryY=0.55;exitDx=0;exitDy=0;exitPerimeter=0;" target="7zzGO-g110hHVigbXZLs-3" value="Administers sources, models, users, roles [HTTPS]">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="650" y="1124" as="sourcePoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-12" edge="1" parent="1" source="7zzGO-g110hHVigbXZLs-2" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.85;" target="7zzGO-g110hHVigbXZLs-3" value="Asks governed NL questions via ask_database [MCP + OAuth 2.0]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-13" edge="1" parent="1" source="7zzGO-g110hHVigbXZLs-3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.25;entryX=0;entryY=0.5;" target="7zzGO-g110hHVigbXZLs-4" value="Verifies tokens &amp;amp; syncs roles [OIDC / Admin REST]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-14" edge="1" parent="1" source="7zzGO-g110hHVigbXZLs-3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.7;entryX=0;entryY=0.5;" target="7zzGO-g110hHVigbXZLs-5" value="Model inference &amp;amp; embeddings [HTTP(S)]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-15" edge="1" parent="1" source="7zzGO-g110hHVigbXZLs-3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.2;exitY=1;entryX=0.5;entryY=0;" target="7zzGO-g110hHVigbXZLs-6" value="Reads/writes metadata &amp;amp; embeddings [asyncpg]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-16" edge="1" parent="1" source="7zzGO-g110hHVigbXZLs-3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.45;exitY=1;entryX=0.5;entryY=0;" target="7zzGO-g110hHVigbXZLs-7" value="Stores/retrieves artifacts [S3 API]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-17" edge="1" parent="1" source="7zzGO-g110hHVigbXZLs-3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.7;exitY=1;entryX=0.5;entryY=0;" target="7zzGO-g110hHVigbXZLs-8" value="Offline schema-matching [Bolt]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-18" edge="1" parent="1" source="7zzGO-g110hHVigbXZLs-3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.9;exitY=1;entryX=0.5;entryY=0;" target="7zzGO-g110hHVigbXZLs-9" value="Discovers schemas &amp;amp; executes governed SQL [DB drivers]">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1236" y="1246" />
+              <mxPoint x="1670" y="1246" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-19" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBFBFB;strokeColor=#999;dashed=1;dashPattern=6 4;align=left;verticalAlign=top;spacingTop=6;spacingLeft=8;fontSize=11;" value="&lt;b&gt;Diagram key&lt;/b&gt;" vertex="1">
+          <mxGeometry height="150" width="280" x="1490" y="1266.5" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-20" parent="1" style="rounded=1;fillColor=#08427B;strokeColor=#073B6F;" value="" vertex="1">
+          <mxGeometry height="15" width="24" x="1502" y="1308" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-21" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="Person" vertex="1">
+          <mxGeometry height="20" width="220" x="1534" y="1305" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-22" parent="1" style="rounded=1;fillColor=#1168BD;strokeColor=#0B4884;" value="" vertex="1">
+          <mxGeometry height="15" width="24" x="1502" y="1334" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-23" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="InsightX (system in scope)" vertex="1">
+          <mxGeometry height="20" width="220" x="1534" y="1331" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-24" parent="1" style="shape=cylinder3;fillColor=#438DD5;strokeColor=#2E6295;size=4;" value="" vertex="1">
+          <mxGeometry height="18" width="24" x="1502" y="1357" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-25" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="InsightX-owned data store" vertex="1">
+          <mxGeometry height="20" width="220" x="1534" y="1357" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-26" parent="1" style="rounded=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;" value="" vertex="1">
+          <mxGeometry height="15" width="24" x="1502" y="1386" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-27" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="External software system" vertex="1">
+          <mxGeometry height="20" width="220" x="1534" y="1383" as="geometry" />
+        </mxCell>
+        <object placeholders="0" c4Name="Tenant Administrator" c4Type="Person" c4Description="Configures data sources, glossary, models, users &amp; roles." label="" id="7zzGO-g110hHVigbXZLs-28" c4Notation="Person (actor)" c4SourceClasses="ShapeCircleBlock + DelayBlock + text" c4SourceLabel="&lt;font style=&quot;font-size: 16px&quot;&gt;&lt;b&gt;%c4Name%&lt;/b&gt;&lt;/font&gt;&lt;div&gt;[%c4Type%]&lt;/div&gt;&lt;br&gt;&lt;div&gt;&lt;font style=&quot;font-size: 11px&quot;&gt;&lt;font color=&quot;#cccccc&quot;&gt;%c4Description%&lt;/font&gt;&lt;/div&gt;">
+          <mxCell parent="1" style="group;html=1;" vertex="1" connectable="1">
+            <mxGeometry height="180" width="200" x="430" y="1006" as="geometry" />
+          </mxCell>
+        </object>
+        <object placeholders="0" c4Name="Data Analyst / Business User" c4Type="Person" c4Description="Explores data, asks NL questions, exports &amp; shares insights." label="" id="7zzGO-g110hHVigbXZLs-29" c4Notation="Person (actor)" c4SourceClasses="ShapeCircleBlock + DelayBlock + text" c4SourceLabel="&lt;font style=&quot;font-size: 16px&quot;&gt;&lt;b&gt;%c4Name%&lt;/b&gt;&lt;/font&gt;&lt;div&gt;[%c4Type%]&lt;/div&gt;&lt;br&gt;&lt;div&gt;&lt;font style=&quot;font-size: 11px&quot;&gt;&lt;font color=&quot;#cccccc&quot;&gt;%c4Description%&lt;/font&gt;&lt;/div&gt;">
+          <mxCell parent="1" style="group;html=1;" vertex="1" connectable="1">
+            <mxGeometry height="180" width="200" x="430" y="796" as="geometry" />
+          </mxCell>
+        </object>
+        <mxCell id="7zzGO-g110hHVigbXZLs-28-c4-head" parent="7zzGO-g110hHVigbXZLs-28" style="ellipse;whiteSpace=wrap;html=1;fillColor=#083F75;strokeColor=#06315C;strokeWidth=1;" value="" vertex="1">
+          <mxGeometry x="62.2" y="0" width="75.6" height="75.6" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-28-c4-body" parent="7zzGO-g110hHVigbXZLs-28" style="rounded=1;arcSize=32;whiteSpace=wrap;html=1;fillColor=#083F75;strokeColor=#06315C;strokeWidth=1;" value="" vertex="1">
+          <mxGeometry x="0" y="60.48" width="200" height="119.52" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-28-c4-label" parent="7zzGO-g110hHVigbXZLs-28" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=11;fontColor=#FFFFFF;whiteSpace=wrap;overflow=hidden;" value="&lt;b style=&quot;font-size:16px&quot;&gt;Tenant Administrator&lt;/b&gt;&lt;div&gt;[Person]&lt;/div&gt;&lt;br&gt;&lt;div style=&quot;font-size:11px;color:#cccccc&quot;&gt;Configures data sources, glossary, models, users &amp; roles.&lt;/div&gt;" vertex="1">
+          <mxGeometry x="10" y="70.48" width="180" height="103.52" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-29-c4-head" parent="7zzGO-g110hHVigbXZLs-29" style="ellipse;whiteSpace=wrap;html=1;fillColor=#083F75;strokeColor=#06315C;strokeWidth=1;" value="" vertex="1">
+          <mxGeometry x="62.2" y="0" width="75.6" height="75.6" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-29-c4-body" parent="7zzGO-g110hHVigbXZLs-29" style="rounded=1;arcSize=32;whiteSpace=wrap;html=1;fillColor=#083F75;strokeColor=#06315C;strokeWidth=1;" value="" vertex="1">
+          <mxGeometry x="0" y="60.48" width="200" height="119.52" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-29-c4-label" parent="7zzGO-g110hHVigbXZLs-29" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=11;fontColor=#FFFFFF;whiteSpace=wrap;overflow=hidden;" value="&lt;b style=&quot;font-size:16px&quot;&gt;Data Analyst / Business User&lt;/b&gt;&lt;div&gt;[Person]&lt;/div&gt;&lt;br&gt;&lt;div style=&quot;font-size:11px;color:#cccccc&quot;&gt;Explores data, asks NL questions, exports &amp; shares insights.&lt;/div&gt;" vertex="1">
+          <mxGeometry x="10" y="70.48" width="180" height="103.52" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-7-c4-bucket" parent="7zzGO-g110hHVigbXZLs-7" style="shape=trapezoid;perimeter=trapezoidPerimeter;direction=south;size=0.16;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry x="0" y="18.9" width="240" height="171.1" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-7-c4-rim" parent="7zzGO-g110hHVigbXZLs-7" style="ellipse;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry x="0" y="0" width="240" height="42" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-7-c4-opening" parent="7zzGO-g110hHVigbXZLs-7" style="ellipse;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#FFFFFF;strokeWidth=4;" value="" vertex="1">
+          <mxGeometry x="1" y="11.76" width="238" height="34.44" as="geometry" />
+        </mxCell>
+        <mxCell id="7zzGO-g110hHVigbXZLs-7-c4-label" parent="7zzGO-g110hHVigbXZLs-7" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=11;fontColor=#FFFFFF;whiteSpace=wrap;overflow=hidden;" value="&lt;b&gt;Object Storage&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[MinIO, S3-compatible]&lt;br&gt;&lt;br&gt;CSVs, charts, PDF/Excel&lt;/div&gt;" vertex="1">
+          <mxGeometry x="10" y="52" width="220" height="130" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram name="2. Container" id="ttEwiXw3cMzJpcJwhP6W">
+    <mxGraphModel grid="1" page="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" pageScale="1" pageWidth="1900" pageHeight="1220" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="ctn_title" parent="1" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;" value="&lt;b style=&quot;font-size:22px&quot;&gt;Container diagram for InsightX&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:12px;color:#666&quot;&gt;C4 Level 2 · 6 deployable containers · click the API Server to open the Component diagram&lt;/span&gt;" vertex="1">
+          <mxGeometry height="50" width="600" x="650" y="12" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_mcpclient" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b style=&quot;font-size:13px&quot;&gt;External MCP Client&lt;/b&gt;&lt;div&gt;[Software System]&lt;/div&gt;&lt;div style=&quot;font-size:10px&quot;&gt;&lt;br&gt;AI assistants / partner systems using ask_database.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="260" x="120" y="70" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_boundary" parent="1" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;dashPattern=8 4;fillColor=none;strokeColor=#1168BD;fontColor=#1168BD;align=left;verticalAlign=top;spacingTop=8;spacingLeft=12;fontStyle=1;fontSize=13;arcSize=1;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry height="720" width="1180" x="360" y="250" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_mcp" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;spacingLeft=8;spacingRight=8;" value="&lt;b style=&quot;font-size:13px&quot;&gt;MCP Server&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Container: FastMCP, Python]&lt;/div&gt;&lt;div style=&quot;font-size:10px&quot;&gt;&lt;br&gt;Standalone :8100. One governed tool ask_database, reusing the NL-to-SQL pipeline in-process. Keycloak introspection.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="180" width="300" x="400" y="300" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_web" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;spacingLeft=8;spacingRight=8;" value="&lt;b style=&quot;font-size:13px&quot;&gt;Web Application&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Container: Next.js 16 / React 19]&lt;/div&gt;&lt;div style=&quot;font-size:10px&quot;&gt;&lt;br&gt;App Router SPA. Proxies /api/*; auth via BFF HttpOnly cookies.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="170" width="340" x="1150" y="300" as="geometry" />
+        </mxCell>
+        <mxCell id="9bT4i6S0DORlPTxjVsr7-2" edge="1" parent="1" source="ctn_api" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0;exitY=0.75;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;strokeColor=#707070;" target="ctn_keycloak" value="&lt;font style=&quot;font-size: 10px;&quot;&gt;Verifies tokens (JWKS)&amp;amp; syncs roles [Admin REST]&lt;/font&gt;">
+          <mxGeometry relative="1" x="-0.1783" y="2" as="geometry">
+            <mxPoint x="1" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <UserObject label="&lt;b style=&quot;font-size:13px&quot;&gt;API Server&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Container: FastAPI + Socket.IO, Python]&lt;/div&gt;&lt;div style=&quot;font-size:10px&quot;&gt;&lt;br&gt;REST + realtime chat. BFF OAuth. Runs the LangGraph NL-to-SQL pipeline &amp; all business logic.&lt;/div&gt;" link="data:page/id,rKRjv3FT03TRP-WquDM_" tooltip="Open the Component diagram" id="ctn_api">
+          <mxCell parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;spacingLeft=8;spacingRight=8;" vertex="1">
+            <mxGeometry height="170" width="380" x="740" y="540" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <mxCell id="ctn_kg" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=16;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Knowledge Graph&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Neo4j]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="150" width="220" x="430" y="790" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_metadb" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=16;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Metadata Database&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[PostgreSQL + pgvector + Apache AGE]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="150" width="240" x="740" y="790" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_objstore" parent="1" style="group;html=1;" value="" vertex="1" c4Notation="File / Object Store" c4SourceClasses="ShapeCircleBlock + connector lines + text" c4SourceValue="&lt;b&gt;Object Storage&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[MinIO, S3-compatible]&lt;/div&gt;" connectable="1">
+          <mxGeometry height="150" width="220" x="1080" y="790" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_keycloak" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b&gt;Identity &amp;amp; Access Mgmt&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Software System: Keycloak]&lt;br&gt;&lt;br&gt;Auth, token introspection, role provisioning&lt;/div&gt;" vertex="1">
+          <mxGeometry height="160" width="250" x="60" y="620" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_models" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b&gt;AI Model Providers&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Ollama / OpenRouter]&lt;br&gt;&lt;br&gt;Inference + embeddings&lt;/div&gt;" vertex="1">
+          <mxGeometry height="160" width="250" x="1620" y="520" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_entdb" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=16;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Enterprise Data Sources&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[PostgreSQL / Oracle / SQL Server]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="150" width="300" x="800" y="1030" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_e1" edge="1" parent="1" source="ctn_mcpclient" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.2;entryY=0;" target="ctn_mcp" value="Calls ask_database&#xA;[MCP + OAuth 2.0]">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="250" y="210" />
+              <mxPoint x="460" y="210" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="ctn_e2" edge="1" parent="1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.3;entryY=0;" target="ctn_web" value="Configures [HTTPS]">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1240" y="200" as="sourcePoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="ctn_e3" edge="1" parent="1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.7;entryY=0;" target="ctn_web" value="Uses [HTTPS / WebSocket]">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1490" y="200" as="sourcePoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="ctn_e4" edge="1" parent="1" source="ctn_web" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.2;exitY=1;entryX=0.85;entryY=0;" target="ctn_api" value="Proxies /api/*&#xA;[HTTP :8091]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_e5" edge="1" parent="1" source="ctn_api" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.1;exitY=1;entryX=0.5;entryY=0;" target="ctn_kg" value="Schema discovery&#xA;[Bolt]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_e6" edge="1" parent="1" source="ctn_api" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.4;exitY=1;entryX=0.5;entryY=0;" target="ctn_metadb" value="Metadata &amp;amp; embeddings&#xA;[asyncpg]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_e7" edge="1" parent="1" source="ctn_api" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.85;exitY=1;entryX=0.5;entryY=0;" target="ctn_objstore" value="Artifacts [S3 API]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_e9" edge="1" parent="1" source="ctn_mcp" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;" value="Introspects tokens&#xA;[OAuth 2.0]">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="210" y="390" />
+              <mxPoint x="210" y="620" />
+            </Array>
+            <mxPoint x="210" y="620" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="ctn_e10" edge="1" parent="1" source="ctn_api" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.3;entryX=0;entryY=0.5;" target="ctn_models" value="Inference &amp;amp; embeddings&#xA;[HTTP(S)]">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1120" y="600" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="ctn_e11" edge="1" parent="1" source="ctn_api" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.7;exitY=1;entryX=0.75;entryY=0;" target="ctn_entdb" value="Executes governed SQL&#xA;[DB drivers]">
+          <mxGeometry relative="1" x="0.82" as="geometry">
+            <Array as="points">
+              <mxPoint x="1006" y="740" />
+              <mxPoint x="1025" y="740" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="ctn_note_mcp" parent="1" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fillColor=#FFF8E1;strokeColor=#E0C060;fontSize=10;fontColor=#5B4A12;spacingLeft=8;spacingTop=6;spacingRight=6;" value="MCP Server is a separate process that reuses the API Server's NL-to-SQL pipeline code (api/app), so it also reaches the Metadata DB, model providers &amp;amp; target databases — only its distinct Keycloak introspection call is drawn." vertex="1">
+          <mxGeometry height="120" width="270" x="60" y="820" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_note_cmp" parent="1" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fillColor=#EAF2FB;strokeColor=#8FB3D9;fontSize=10;fontColor=#223344;spacingLeft=8;spacingTop=6;spacingRight=6;" value="The API Server bundles these as COMPONENTS (see Level 3), not separate containers: Auth &amp;amp; Guards · Datasource + Connection Pool · Data Dictionary (annotations) · Glossary · Context Augmentation · NL-to-SQL Orchestrator (LangGraph) · Insight Generation · Report Export · Model Config." vertex="1">
+          <mxGeometry height="135" width="270" x="60" y="985" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_legend" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBFBFB;strokeColor=#999;dashed=1;dashPattern=6 4;align=left;verticalAlign=top;spacingTop=6;spacingLeft=8;fontSize=11;" value="&lt;b&gt;Diagram key&lt;/b&gt;" vertex="1">
+          <mxGeometry height="180" width="270" x="1600" y="760" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_g1" parent="1" style="rounded=1;fillColor=#08427B;strokeColor=#073B6F;" value="" vertex="1">
+          <mxGeometry height="14" width="22" x="1614" y="792" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_g1t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="Person" vertex="1">
+          <mxGeometry height="20" width="200" x="1644" y="789" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_g2" parent="1" style="rounded=1;fillColor=#438DD5;strokeColor=#2E6295;" value="" vertex="1">
+          <mxGeometry height="14" width="22" x="1614" y="817" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_g2t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="Container (app or data store)" vertex="1">
+          <mxGeometry height="20" width="210" x="1644" y="814" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_g3" parent="1" style="rounded=1;dashed=1;dashPattern=8 4;fillColor=none;strokeColor=#1168BD;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry height="14" width="22" x="1614" y="842" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_g3t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="System boundary" vertex="1">
+          <mxGeometry height="20" width="200" x="1644" y="839" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_g4" parent="1" style="rounded=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;" value="" vertex="1">
+          <mxGeometry height="14" width="22" x="1614" y="867" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_g4t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="External system" vertex="1">
+          <mxGeometry height="20" width="200" x="1644" y="864" as="geometry" />
+        </mxCell>
+        <object placeholders="0" c4Name="Data Analyst / Business User" c4Type="Person" c4Description="Explores data, asks NL questions, exports &amp; shares insights." label="" id="JM2zUQH0ezqXH6zeGtNd-1" c4Notation="Person (actor)" c4SourceClasses="ShapeCircleBlock + DelayBlock + text" c4SourceLabel="&lt;font style=&quot;font-size: 16px&quot;&gt;&lt;b&gt;%c4Name%&lt;/b&gt;&lt;/font&gt;&lt;div&gt;[%c4Type%]&lt;/div&gt;&lt;br&gt;&lt;div&gt;&lt;font style=&quot;font-size: 11px&quot;&gt;&lt;font color=&quot;#cccccc&quot;&gt;%c4Description%&lt;/font&gt;&lt;/div&gt;">
+          <mxCell parent="1" style="group;html=1;" vertex="1" connectable="1">
+            <mxGeometry height="180" width="200" x="1390" y="20" as="geometry" />
+          </mxCell>
+        </object>
+        <object placeholders="0" c4Name="Tenant Administrator" c4Type="Person" c4Description="Configures data sources, glossary, models, users &amp; roles." label="" id="9bT4i6S0DORlPTxjVsr7-1" c4Notation="Person (actor)" c4SourceClasses="ShapeCircleBlock + DelayBlock + text" c4SourceLabel="&lt;font style=&quot;font-size: 16px&quot;&gt;&lt;b&gt;%c4Name%&lt;/b&gt;&lt;/font&gt;&lt;div&gt;[%c4Type%]&lt;/div&gt;&lt;br&gt;&lt;div&gt;&lt;font style=&quot;font-size: 11px&quot;&gt;&lt;font color=&quot;#cccccc&quot;&gt;%c4Description%&lt;/font&gt;&lt;/div&gt;">
+          <mxCell parent="1" style="group;html=1;" vertex="1" connectable="1">
+            <mxGeometry height="180" width="200" x="1140" y="20" as="geometry" />
+          </mxCell>
+        </object>
+        <mxCell id="9bT4i6S0DORlPTxjVsr7-3" parent="1" style="text;whiteSpace=wrap;html=1;" value="&lt;span style=&quot;color: rgb(17, 104, 189); font-family: Helvetica; font-size: 13px; font-style: normal; font-variant-ligatures: normal; font-variant-caps: normal; font-weight: 700; letter-spacing: normal; orphans: 2; text-align: left; text-indent: 0px; text-transform: none; widows: 2; word-spacing: 0px; -webkit-text-stroke-width: 0px; white-space: normal; background-color: rgb(236, 236, 236); text-decoration-thickness: initial; text-decoration-style: initial; text-decoration-color: initial; display: inline !important; float: none;&quot;&gt;InsightX [Software System]&lt;/span&gt;" vertex="1">
+          <mxGeometry height="40" width="200" x="820" y="260" as="geometry" />
+        </mxCell>
+        <mxCell id="JM2zUQH0ezqXH6zeGtNd-1-c4-head" parent="JM2zUQH0ezqXH6zeGtNd-1" style="ellipse;whiteSpace=wrap;html=1;fillColor=#083F75;strokeColor=#06315C;strokeWidth=1;" value="" vertex="1">
+          <mxGeometry x="62.2" y="0" width="75.6" height="75.6" as="geometry" />
+        </mxCell>
+        <mxCell id="JM2zUQH0ezqXH6zeGtNd-1-c4-body" parent="JM2zUQH0ezqXH6zeGtNd-1" style="rounded=1;arcSize=32;whiteSpace=wrap;html=1;fillColor=#083F75;strokeColor=#06315C;strokeWidth=1;" value="" vertex="1">
+          <mxGeometry x="0" y="60.48" width="200" height="119.52" as="geometry" />
+        </mxCell>
+        <mxCell id="JM2zUQH0ezqXH6zeGtNd-1-c4-label" parent="JM2zUQH0ezqXH6zeGtNd-1" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=11;fontColor=#FFFFFF;whiteSpace=wrap;overflow=hidden;" value="&lt;b style=&quot;font-size:16px&quot;&gt;Data Analyst / Business User&lt;/b&gt;&lt;div&gt;[Person]&lt;/div&gt;&lt;br&gt;&lt;div style=&quot;font-size:11px;color:#cccccc&quot;&gt;Explores data, asks NL questions, exports &amp; shares insights.&lt;/div&gt;" vertex="1">
+          <mxGeometry x="10" y="70.48" width="180" height="103.52" as="geometry" />
+        </mxCell>
+        <mxCell id="9bT4i6S0DORlPTxjVsr7-1-c4-head" parent="9bT4i6S0DORlPTxjVsr7-1" style="ellipse;whiteSpace=wrap;html=1;fillColor=#083F75;strokeColor=#06315C;strokeWidth=1;" value="" vertex="1">
+          <mxGeometry x="62.2" y="0" width="75.6" height="75.6" as="geometry" />
+        </mxCell>
+        <mxCell id="9bT4i6S0DORlPTxjVsr7-1-c4-body" parent="9bT4i6S0DORlPTxjVsr7-1" style="rounded=1;arcSize=32;whiteSpace=wrap;html=1;fillColor=#083F75;strokeColor=#06315C;strokeWidth=1;" value="" vertex="1">
+          <mxGeometry x="0" y="60.48" width="200" height="119.52" as="geometry" />
+        </mxCell>
+        <mxCell id="9bT4i6S0DORlPTxjVsr7-1-c4-label" parent="9bT4i6S0DORlPTxjVsr7-1" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=11;fontColor=#FFFFFF;whiteSpace=wrap;overflow=hidden;" value="&lt;b style=&quot;font-size:16px&quot;&gt;Tenant Administrator&lt;/b&gt;&lt;div&gt;[Person]&lt;/div&gt;&lt;br&gt;&lt;div style=&quot;font-size:11px;color:#cccccc&quot;&gt;Configures data sources, glossary, models, users &amp; roles.&lt;/div&gt;" vertex="1">
+          <mxGeometry x="10" y="70.48" width="180" height="103.52" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_objstore-c4-bucket" parent="ctn_objstore" style="shape=trapezoid;perimeter=trapezoidPerimeter;direction=south;size=0.16;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry x="0" y="14.85" width="220" height="135.15" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_objstore-c4-rim" parent="ctn_objstore" style="ellipse;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry x="0" y="0" width="220" height="33" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_objstore-c4-opening" parent="ctn_objstore" style="ellipse;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#FFFFFF;strokeWidth=4;" value="" vertex="1">
+          <mxGeometry x="1" y="9.24" width="218" height="27.06" as="geometry" />
+        </mxCell>
+        <mxCell id="ctn_objstore-c4-label" parent="ctn_objstore" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=11;fontColor=#FFFFFF;whiteSpace=wrap;overflow=hidden;" value="&lt;b&gt;Object Storage&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[MinIO, S3-compatible]&lt;/div&gt;" vertex="1">
+          <mxGeometry x="10" y="43" width="200" height="99" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram name="3. Component (API Server)" id="rKRjv3FT03TRP-WquDM_">
+    <mxGraphModel grid="1" page="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" pageScale="1" pageWidth="2020" pageHeight="1480" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="cmp_title" parent="1" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;" value="&lt;b style=&quot;font-size:22px&quot;&gt;Component diagram for InsightX — API Server&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:12px;color:#666&quot;&gt;C4 Level 3 · only key data flows shown; all feature modules persist to the Metadata Database via asyncpg&lt;/span&gt;" vertex="1">
+          <mxGeometry height="50" width="760" x="630" y="14" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_mcpserver" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b&gt;MCP Server&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Container: FastMCP]&lt;br&gt;Reuses run_query() in-process&lt;/div&gt;" vertex="1">
+          <mxGeometry height="100" width="250" x="450" y="80" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_web" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b&gt;Web Application&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Container: Next.js 16]&lt;br&gt;SPA frontend&lt;/div&gt;" vertex="1">
+          <mxGeometry height="100" width="250" x="1580" y="80" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_boundary" parent="1" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;dashPattern=8 4;fillColor=none;strokeColor=#2E6295;fontColor=#2E6295;align=left;verticalAlign=top;spacingTop=8;spacingLeft=12;fontStyle=1;fontSize=13;arcSize=1;strokeWidth=2;" value="API Server  [Container: FastAPI + Socket.IO, Python]" vertex="1">
+          <mxGeometry height="1000" width="1940" x="-50" y="225" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_insights" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Insights Module (M4)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;&lt;br&gt;Render conversation to PDF; save/list/download.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="290" x="80" y="270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_artifacts" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Artifacts Module (M4)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;&lt;br&gt;CSV, chart, PDF/Excel; pre-signed downloads.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="290" x="440" y="270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_chat" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Chat Module (M3)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Socket.IO]&lt;br&gt;&lt;br&gt;Conversation CRUD; realtime send/cancel; streams events.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="290" x="800" y="270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_datasource" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Datasource Module (M1)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;&lt;br&gt;Register/test/browse DB connections; encrypts creds.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="290" x="1160" y="270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_auth" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Auth&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[FastAPI Router]&lt;br&gt;&lt;br&gt;BFF OAuth: login/callback/me/refresh/logout.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="290" x="1620" y="270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_objclient" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Object Storage Client&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Core]&lt;br&gt;&lt;br&gt;MinIO wrapper: upload, pre-signed URLs, delete.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="290" x="80" y="490" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_glossary" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Glossary Module (M8)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;&lt;br&gt;Business-term CRUD; chat @-mention context.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="290" x="440" y="490" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_nlquery" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;NL Query Module (M3)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;&lt;br&gt;NL-to-SQL entrypoint run_query(); history, feedback.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="290" x="800" y="490" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_modelconfig" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Model Config Module (M9)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;&lt;br&gt;Ollama/OpenRouter selection; encrypted keys.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="290" x="1160" y="490" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_security" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Security &amp;amp; Guards&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Core]&lt;br&gt;&lt;br&gt;JWT/JWKS; role guards; datasource/table scoping.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="290" x="1620" y="490" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_kgmod" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Knowledge Graph Module&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;&lt;br&gt;Offline schema matching; writes approved relationships.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="290" x="80" y="700" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_annotation" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Annotation Module (M2)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;&lt;br&gt;Annotations, FK relationships, AI descriptions (SSE).&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="290" x="440" y="700" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_pipeline" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;LangGraph Pipeline&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[LangGraph StateGraph]&lt;br&gt;&lt;br&gt;intent → context → tables → SQL → validate → execute → viz → narrative.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="290" x="800" y="700" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_encryptor" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Credential Encryptor&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Core]&lt;br&gt;&lt;br&gt;AES-256-GCM for creds &amp;amp; API keys.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="290" x="1160" y="700" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_kcsync" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Keycloak Role Sync&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Core]&lt;br&gt;&lt;br&gt;Auto-provisions client roles via Admin REST.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="290" x="1620" y="700" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_llmfactory" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#000000;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;LLM Factory&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Core]&lt;br&gt;&lt;br&gt;Single LLM seam; resolves provider per tenant + purpose.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="290" x="800" y="930" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_objstore" parent="1" style="group;html=1;" value="" vertex="1" c4Notation="File / Object Store" c4SourceClasses="ShapeCircleBlock + connector lines + text" c4SourceValue="&lt;b&gt;Object Storage&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[MinIO]&lt;/div&gt;" connectable="1">
+          <mxGeometry height="140" width="220" x="80" y="1270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_kg" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=14;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Knowledge Graph&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Neo4j]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="140" width="220" x="360" y="1270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_metadb" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=14;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Metadata Database&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[PostgreSQL + pgvector + AGE]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="140" width="240" x="640" y="1270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_models" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b&gt;AI Model Providers&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Ollama / OpenRouter]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="240" x="940" y="1280" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_entdb" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=14;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Enterprise Data Sources&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[PostgreSQL / Oracle / SQL Server]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="140" width="240" x="1240" y="1270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_keycloak" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b&gt;Keycloak&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[OIDC / introspection / Admin REST]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="240" x="1620" y="1280" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x1" edge="1" parent="1" source="cmp_mcpserver" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;dashed=1;dashPattern=6 4;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_nlquery" value="Reuses run_query() in-process">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x2" edge="1" parent="1" source="cmp_web" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_auth" value="Authenticates (BFF) [HTTPS]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x3" edge="1" parent="1" source="cmp_web" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.35;exitY=1;entryX=0.5;entryY=0;" target="cmp_chat" value="Messages/streams [Socket.IO]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x4" edge="1" parent="1" source="cmp_chat" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_nlquery" value="Delegates pipeline">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x5" edge="1" parent="1" source="cmp_chat" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=1;entryY=0.3;" target="cmp_glossary" value="Term context">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x6" edge="1" parent="1" source="cmp_nlquery" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_pipeline" value="Runs NL-to-SQL">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x7" edge="1" parent="1" source="cmp_pipeline" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_llmfactory" value="Gets LLM instances">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x8" edge="1" parent="1" source="cmp_annotation" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.15;entryY=0;" target="cmp_llmfactory" value="AI descriptions">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x9" edge="1" parent="1" source="cmp_modelconfig" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.85;entryY=0;" target="cmp_llmfactory" value="Configures providers">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x10" edge="1" parent="1" source="cmp_auth" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_security" value="Validates tokens">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x11" edge="1" parent="1" source="cmp_security" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_keycloak" value="OIDC + JWKS [HTTPS]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x12" edge="1" parent="1" source="cmp_datasource" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0.5;entryY=0;" target="cmp_kcsync" value="Triggers role sync">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x13" edge="1" parent="1" source="cmp_kcsync" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.85;entryY=0;" target="cmp_keycloak" value="Roles [Admin REST]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x14" edge="1" parent="1" source="cmp_datasource" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_encryptor" value="Encrypts credentials">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x15" edge="1" parent="1" source="cmp_modelconfig" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.15;entryY=0;" target="cmp_encryptor" value="Encrypts API keys">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x16" edge="1" parent="1" source="cmp_insights" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.25;exitY=1;entryX=0.75;entryY=0;" target="cmp_objclient" value="Stores/reads PDFs">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x17" edge="1" parent="1" source="cmp_artifacts" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.25;exitY=1;entryX=0.75;entryY=0;" target="cmp_objclient" value="Stores/reads files">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x18" edge="1" parent="1" source="cmp_objclient" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_objstore" value="S3 operations">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x19" edge="1" parent="1" source="cmp_llmfactory" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_models" value="Inference &amp;amp; embeddings [HTTP(S)]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x20" edge="1" parent="1" source="cmp_pipeline" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0.5;entryY=0;" target="cmp_entdb" value="Executes SQL [DB drivers]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x21" edge="1" parent="1" source="cmp_pipeline" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.25;exitY=1;entryX=0.5;entryY=0;" target="cmp_metadb" value="Embeddings/history [asyncpg]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x22" edge="1" parent="1" source="cmp_kgmod" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_kg" value="Candidates [Bolt]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x23" edge="1" parent="1" source="cmp_kgmod" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.75;exitY=1;entryX=0.2;entryY=0;" target="cmp_metadb" value="Approved relationships">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_x24" edge="1" parent="1" source="cmp_datasource" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.9;entryY=0;" target="cmp_entdb" value="Tests connections [DB drivers]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_legend" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBFBFB;strokeColor=#999;dashed=1;dashPattern=6 4;align=left;verticalAlign=top;spacingTop=6;spacingLeft=8;fontSize=11;" value="&lt;b&gt;Diagram key&lt;/b&gt;" vertex="1">
+          <mxGeometry height="150" width="310" x="1600" y="930" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_g1" parent="1" style="rounded=1;fillColor=#85BBF0;strokeColor=#5D82A8;" value="" vertex="1">
+          <mxGeometry height="14" width="22" x="1612" y="962" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_g1t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="Component (inside API Server)" vertex="1">
+          <mxGeometry height="20" width="250" x="1640" y="959" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_g2" parent="1" style="rounded=1;fillColor=#438DD5;strokeColor=#2E6295;" value="" vertex="1">
+          <mxGeometry height="14" width="22" x="1612" y="985" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_g2t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="Container / data store" vertex="1">
+          <mxGeometry height="20" width="250" x="1640" y="982" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_g3" parent="1" style="rounded=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;" value="" vertex="1">
+          <mxGeometry height="14" width="22" x="1612" y="1008" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_g3t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="External system" vertex="1">
+          <mxGeometry height="20" width="250" x="1640" y="1005" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_g4" edge="1" parent="1" style="endArrow=block;endFill=1;html=1;strokeColor=#707070;dashed=1;dashPattern=6 4;" value="">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1612" y="1038" as="sourcePoint" />
+            <mxPoint x="1634" y="1038" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cmp_g4t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="In-process reuse (same pipeline)" vertex="1">
+          <mxGeometry height="20" width="250" x="1640" y="1028" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_objstore-c4-bucket" parent="cmp_objstore" style="shape=trapezoid;perimeter=trapezoidPerimeter;direction=south;size=0.16;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry x="0" y="13.95" width="220" height="126.05" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_objstore-c4-rim" parent="cmp_objstore" style="ellipse;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry x="0" y="0" width="220" height="31" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_objstore-c4-opening" parent="cmp_objstore" style="ellipse;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#FFFFFF;strokeWidth=4;" value="" vertex="1">
+          <mxGeometry x="1" y="8.68" width="218" height="25.42" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_objstore-c4-label" parent="cmp_objstore" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=11;fontColor=#FFFFFF;whiteSpace=wrap;overflow=hidden;" value="&lt;b&gt;Object Storage&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[MinIO]&lt;/div&gt;" vertex="1">
+          <mxGeometry x="10" y="41" width="200" height="91" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram name="1. System Context" id="Vy1ADWckN_18vhFq1kyq">
+    <mxGraphModel grid="1" page="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" pageScale="1" pageWidth="1500" pageHeight="1080" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="AlVVBadiZL2iRDO599MY-1" parent="1" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;" value="&lt;b style=&quot;font-size:22px&quot;&gt;System Context diagram for InsightX&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:12px;color:#666&quot;&gt;C4 Level 1 · scoped to the current main branch · click InsightX to open the Container diagram&lt;/span&gt;" vertex="1">
+          <mxGeometry height="50" width="600" x="620" y="40" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-2" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b style=&quot;font-size:14px&quot;&gt;External MCP Client&lt;/b&gt;&lt;div&gt;[Software System]&lt;/div&gt;&lt;div&gt;&lt;br&gt;&lt;/div&gt;&lt;div style=&quot;font-size:11px&quot;&gt;AI assistants / partner systems using ask_database.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="240" x="220" y="576" as="geometry" />
+        </mxCell>
+        <UserObject label="&lt;b style=&quot;font-size:17px&quot;&gt;InsightX&lt;/b&gt;&lt;div&gt;[Software System]&lt;/div&gt;&lt;div&gt;&lt;br&gt;&lt;/div&gt;&lt;div style=&quot;font-size:12px&quot;&gt;Multi-tenant agentic reporting platform. Turns NL questions into governed, validated SQL and builds insights &amp;amp; reports.&lt;/div&gt;" link="data:page/id,fyVHJWHTaXZdK-19Oooq" tooltip="Open the Container diagram" id="AlVVBadiZL2iRDO599MY-3">
+          <mxCell parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1168BD;strokeColor=#0B4884;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=6;spacingLeft=10;spacingRight=10;" vertex="1">
+            <mxGeometry height="220" width="340" x="740" y="306" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <mxCell id="AlVVBadiZL2iRDO599MY-4" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;spacingLeft=8;spacingRight=8;" value="&lt;b style=&quot;font-size:14px&quot;&gt;Identity &amp;amp; Access Management&lt;/b&gt;&lt;div&gt;[Software System: Keycloak]&lt;/div&gt;&lt;div&gt;&lt;br&gt;&lt;/div&gt;&lt;div style=&quot;font-size:11px&quot;&gt;Authenticates users/clients, issues &amp;amp; introspects tokens, manages roles.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="160" width="280" x="1300" y="146" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-5" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;spacingLeft=8;spacingRight=8;" value="&lt;b style=&quot;font-size:14px&quot;&gt;AI Model Providers&lt;/b&gt;&lt;div&gt;[Ollama / OpenRouter]&lt;/div&gt;&lt;div&gt;&lt;br&gt;&lt;/div&gt;&lt;div style=&quot;font-size:11px&quot;&gt;Chat &amp;amp; embedding models for SQL, narratives, annotations.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="160" width="280" x="1300" y="366" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-6" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=16;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Metadata Store&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[RDBMS: PostgreSQL&lt;br&gt;+ pgvector + Apache AGE]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="190" width="240" x="460" y="776" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-7" parent="1" style="group;html=1;" value="" vertex="1" c4Notation="File / Object Store" c4SourceClasses="ShapeCircleBlock + connector lines + text" c4SourceValue="&lt;b&gt;Object Storage&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[MinIO, S3-compatible]&lt;br&gt;&lt;br&gt;CSVs, charts, PDF/Excel&lt;/div&gt;" connectable="1">
+          <mxGeometry height="190" width="240" x="760" y="776" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-8" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=16;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Knowledge Graph Store&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Graph DB: Neo4j]&lt;br&gt;&lt;br&gt;Offline schema matching&lt;/div&gt;" vertex="1">
+          <mxGeometry height="190" width="240" x="1060" y="776" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-9" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=16;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Enterprise Data Sources&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[PostgreSQL / Oracle&lt;br&gt;/ SQL Server]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="190" width="240" x="1360" y="776" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-10" edge="1" parent="1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;entryX=0;entryY=0.25;" target="AlVVBadiZL2iRDO599MY-3" value="Asks questions, builds &amp;amp; shares insights [HTTPS / WebSocket]">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="441.79999999999995" y="256" as="sourcePoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-11" edge="1" parent="1" source="AlVVBadiZL2iRDO599MY-28" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=1.015;exitY=0.651;entryX=0;entryY=0.55;exitDx=0;exitDy=0;exitPerimeter=0;" target="AlVVBadiZL2iRDO599MY-3" value="Administers sources, models, users, roles [HTTPS]">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="460" y="464" as="sourcePoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-12" edge="1" parent="1" source="AlVVBadiZL2iRDO599MY-2" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.85;" target="AlVVBadiZL2iRDO599MY-3" value="Asks governed NL questions via ask_database [MCP + OAuth 2.0]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-13" edge="1" parent="1" source="AlVVBadiZL2iRDO599MY-3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.25;entryX=0;entryY=0.5;" target="AlVVBadiZL2iRDO599MY-4" value="Verifies tokens &amp;amp; syncs roles [OIDC / Admin REST]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-14" edge="1" parent="1" source="AlVVBadiZL2iRDO599MY-3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.7;entryX=0;entryY=0.5;" target="AlVVBadiZL2iRDO599MY-5" value="Model inference &amp;amp; embeddings [HTTP(S)]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-15" edge="1" parent="1" source="AlVVBadiZL2iRDO599MY-3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.2;exitY=1;entryX=0.5;entryY=0;" target="AlVVBadiZL2iRDO599MY-6" value="Reads/writes metadata &amp;amp; embeddings [asyncpg]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-16" edge="1" parent="1" source="AlVVBadiZL2iRDO599MY-3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.45;exitY=1;entryX=0.5;entryY=0;" target="AlVVBadiZL2iRDO599MY-7" value="Stores/retrieves artifacts [S3 API]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-17" edge="1" parent="1" source="AlVVBadiZL2iRDO599MY-3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.7;exitY=1;entryX=0.5;entryY=0;" target="AlVVBadiZL2iRDO599MY-8" value="Offline schema-matching [Bolt]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-18" edge="1" parent="1" source="AlVVBadiZL2iRDO599MY-3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.9;exitY=1;entryX=0.5;entryY=0;" target="AlVVBadiZL2iRDO599MY-9" value="Discovers schemas &amp;amp; executes governed SQL [DB drivers]">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1046" y="586" />
+              <mxPoint x="1480" y="586" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-19" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBFBFB;strokeColor=#999;dashed=1;dashPattern=6 4;align=left;verticalAlign=top;spacingTop=6;spacingLeft=8;fontSize=11;" value="&lt;b&gt;Diagram key&lt;/b&gt;" vertex="1">
+          <mxGeometry height="150" width="280" x="1300" y="606.5" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-20" parent="1" style="rounded=1;fillColor=#08427B;strokeColor=#073B6F;" value="" vertex="1">
+          <mxGeometry height="15" width="24" x="1312" y="648" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-21" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="Person" vertex="1">
+          <mxGeometry height="20" width="220" x="1344" y="645" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-22" parent="1" style="rounded=1;fillColor=#1168BD;strokeColor=#0B4884;" value="" vertex="1">
+          <mxGeometry height="15" width="24" x="1312" y="674" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-23" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="InsightX (system in scope)" vertex="1">
+          <mxGeometry height="20" width="220" x="1344" y="671" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-24" parent="1" style="shape=cylinder3;fillColor=#438DD5;strokeColor=#2E6295;size=4;" value="" vertex="1">
+          <mxGeometry height="18" width="24" x="1312" y="697" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-25" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="InsightX-owned data store" vertex="1">
+          <mxGeometry height="20" width="220" x="1344" y="697" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-26" parent="1" style="rounded=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;" value="" vertex="1">
+          <mxGeometry height="15" width="24" x="1312" y="726" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-27" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="External software system" vertex="1">
+          <mxGeometry height="20" width="220" x="1344" y="723" as="geometry" />
+        </mxCell>
+        <object placeholders="0" c4Name="Tenant Administrator" c4Type="Person" c4Description="Configures data sources, glossary, models, users &amp; roles." label="" id="AlVVBadiZL2iRDO599MY-28" c4Notation="Person (actor)" c4SourceClasses="ShapeCircleBlock + DelayBlock + text" c4SourceLabel="&lt;font style=&quot;font-size: 16px&quot;&gt;&lt;b&gt;%c4Name%&lt;/b&gt;&lt;/font&gt;&lt;div&gt;[%c4Type%]&lt;/div&gt;&lt;br&gt;&lt;div&gt;&lt;font style=&quot;font-size: 11px&quot;&gt;&lt;font color=&quot;#cccccc&quot;&gt;%c4Description%&lt;/font&gt;&lt;/div&gt;">
+          <mxCell parent="1" style="group;html=1;" vertex="1" connectable="1">
+            <mxGeometry height="180" width="200" x="240" y="346" as="geometry" />
+          </mxCell>
+        </object>
+        <object placeholders="0" c4Name="Data Analyst / Business User" c4Type="Person" c4Description="Explores data, asks NL questions, exports &amp; shares insights." label="" id="AlVVBadiZL2iRDO599MY-29" c4Notation="Person (actor)" c4SourceClasses="ShapeCircleBlock + DelayBlock + text" c4SourceLabel="&lt;font style=&quot;font-size: 16px&quot;&gt;&lt;b&gt;%c4Name%&lt;/b&gt;&lt;/font&gt;&lt;div&gt;[%c4Type%]&lt;/div&gt;&lt;br&gt;&lt;div&gt;&lt;font style=&quot;font-size: 11px&quot;&gt;&lt;font color=&quot;#cccccc&quot;&gt;%c4Description%&lt;/font&gt;&lt;/div&gt;">
+          <mxCell parent="1" style="group;html=1;" vertex="1" connectable="1">
+            <mxGeometry height="180" width="200" x="240" y="136" as="geometry" />
+          </mxCell>
+        </object>
+        <mxCell id="AlVVBadiZL2iRDO599MY-28-c4-head" parent="AlVVBadiZL2iRDO599MY-28" style="ellipse;whiteSpace=wrap;html=1;fillColor=#083F75;strokeColor=#06315C;strokeWidth=1;" value="" vertex="1">
+          <mxGeometry x="62.2" y="0" width="75.6" height="75.6" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-28-c4-body" parent="AlVVBadiZL2iRDO599MY-28" style="rounded=1;arcSize=32;whiteSpace=wrap;html=1;fillColor=#083F75;strokeColor=#06315C;strokeWidth=1;" value="" vertex="1">
+          <mxGeometry x="0" y="60.48" width="200" height="119.52" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-28-c4-label" parent="AlVVBadiZL2iRDO599MY-28" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=11;fontColor=#FFFFFF;whiteSpace=wrap;overflow=hidden;" value="&lt;b style=&quot;font-size:16px&quot;&gt;Tenant Administrator&lt;/b&gt;&lt;div&gt;[Person]&lt;/div&gt;&lt;br&gt;&lt;div style=&quot;font-size:11px;color:#cccccc&quot;&gt;Configures data sources, glossary, models, users &amp; roles.&lt;/div&gt;" vertex="1">
+          <mxGeometry x="10" y="70.48" width="180" height="103.52" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-29-c4-head" parent="AlVVBadiZL2iRDO599MY-29" style="ellipse;whiteSpace=wrap;html=1;fillColor=#083F75;strokeColor=#06315C;strokeWidth=1;" value="" vertex="1">
+          <mxGeometry x="62.2" y="0" width="75.6" height="75.6" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-29-c4-body" parent="AlVVBadiZL2iRDO599MY-29" style="rounded=1;arcSize=32;whiteSpace=wrap;html=1;fillColor=#083F75;strokeColor=#06315C;strokeWidth=1;" value="" vertex="1">
+          <mxGeometry x="0" y="60.48" width="200" height="119.52" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-29-c4-label" parent="AlVVBadiZL2iRDO599MY-29" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=11;fontColor=#FFFFFF;whiteSpace=wrap;overflow=hidden;" value="&lt;b style=&quot;font-size:16px&quot;&gt;Data Analyst / Business User&lt;/b&gt;&lt;div&gt;[Person]&lt;/div&gt;&lt;br&gt;&lt;div style=&quot;font-size:11px;color:#cccccc&quot;&gt;Explores data, asks NL questions, exports &amp; shares insights.&lt;/div&gt;" vertex="1">
+          <mxGeometry x="10" y="70.48" width="180" height="103.52" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-7-c4-bucket" parent="AlVVBadiZL2iRDO599MY-7" style="shape=trapezoid;perimeter=trapezoidPerimeter;direction=south;size=0.16;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry x="0" y="18.9" width="240" height="171.1" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-7-c4-rim" parent="AlVVBadiZL2iRDO599MY-7" style="ellipse;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry x="0" y="0" width="240" height="42" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-7-c4-opening" parent="AlVVBadiZL2iRDO599MY-7" style="ellipse;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#FFFFFF;strokeWidth=4;" value="" vertex="1">
+          <mxGeometry x="1" y="11.76" width="238" height="34.44" as="geometry" />
+        </mxCell>
+        <mxCell id="AlVVBadiZL2iRDO599MY-7-c4-label" parent="AlVVBadiZL2iRDO599MY-7" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=11;fontColor=#FFFFFF;whiteSpace=wrap;overflow=hidden;" value="&lt;b&gt;Object Storage&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[MinIO, S3-compatible]&lt;br&gt;&lt;br&gt;CSVs, charts, PDF/Excel&lt;/div&gt;" vertex="1">
+          <mxGeometry x="10" y="52" width="220" height="130" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram name="2. Container" id="fyVHJWHTaXZdK-19Oooq">
+    <mxGraphModel grid="1" page="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" pageScale="1" pageWidth="1900" pageHeight="1220" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-38" parent="1" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;" value="&lt;b style=&quot;font-size:22px&quot;&gt;Container diagram for InsightX&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:12px;color:#666&quot;&gt;C4 Level 2 · 6 deployable containers · click the API Server to open the Component diagram&lt;/span&gt;" vertex="1">
+          <mxGeometry height="50" width="600" x="1050" y="50" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-39" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b style=&quot;font-size:13px&quot;&gt;External MCP Client&lt;/b&gt;&lt;div&gt;[Software System]&lt;/div&gt;&lt;div style=&quot;font-size:10px&quot;&gt;&lt;br&gt;AI assistants / partner systems using ask_database.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="260" x="550" y="128" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-40" parent="1" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;dashPattern=8 4;fillColor=none;strokeColor=#1168BD;fontColor=#1168BD;align=left;verticalAlign=top;spacingTop=8;spacingLeft=12;fontStyle=1;fontSize=13;arcSize=1;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry height="720" width="1180" x="790" y="308" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-41" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;spacingLeft=8;spacingRight=8;" value="&lt;b style=&quot;font-size:13px&quot;&gt;MCP Server&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Container: FastMCP, Python]&lt;/div&gt;&lt;div style=&quot;font-size:10px&quot;&gt;&lt;br&gt;Standalone :8100. One governed tool ask_database, reusing the NL-to-SQL pipeline in-process. Keycloak introspection.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="180" width="300" x="830" y="358" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-42" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;spacingLeft=8;spacingRight=8;" value="&lt;b style=&quot;font-size:13px&quot;&gt;Web Application&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Container: Next.js 16 / React 19]&lt;/div&gt;&lt;div style=&quot;font-size:10px&quot;&gt;&lt;br&gt;App Router SPA. Proxies /api/*; auth via BFF HttpOnly cookies.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="170" width="340" x="1580" y="358" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-43" edge="1" parent="1" source="7Rke2sL2P0jxSIJ5-b_V-44" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0;exitY=0.75;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;strokeColor=#707070;" target="7Rke2sL2P0jxSIJ5-b_V-48" value="&lt;font style=&quot;font-size: 10px;&quot;&gt;Verifies tokens (JWKS)&amp;amp; syncs roles [Admin REST]&lt;/font&gt;">
+          <mxGeometry relative="1" x="-0.1783" y="2" as="geometry">
+            <mxPoint x="1" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <UserObject label="&lt;b style=&quot;font-size:13px&quot;&gt;API Server&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Container: FastAPI + Socket.IO, Python]&lt;/div&gt;&lt;div style=&quot;font-size:10px&quot;&gt;&lt;br&gt;REST + realtime chat. BFF OAuth. Runs the LangGraph NL-to-SQL pipeline &amp; all business logic.&lt;/div&gt;" tooltip="Open the Component diagram" id="7Rke2sL2P0jxSIJ5-b_V-44" link="data:page/id,xd5vfRyElUUuJUxVNao8">
+          <mxCell parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;spacingLeft=8;spacingRight=8;" vertex="1">
+            <mxGeometry height="170" width="380" x="1170" y="598" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-45" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=16;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Knowledge Graph&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Neo4j]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="150" width="220" x="860" y="848" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-46" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=16;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Metadata Database&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[PostgreSQL + pgvector + Apache AGE]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="150" width="240" x="1170" y="848" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-47" parent="1" style="group;html=1;" value="" vertex="1" c4Notation="File / Object Store" c4SourceClasses="ShapeCircleBlock + connector lines + text" c4SourceValue="&lt;b&gt;Object Storage&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[MinIO, S3-compatible]&lt;/div&gt;" connectable="1">
+          <mxGeometry height="150" width="220" x="1510" y="848" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-48" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b&gt;Identity &amp;amp; Access Mgmt&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Software System: Keycloak]&lt;br&gt;&lt;br&gt;Auth, token introspection, role provisioning&lt;/div&gt;" vertex="1">
+          <mxGeometry height="160" width="250" x="490" y="678" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-49" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b&gt;AI Model Providers&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Ollama / OpenRouter]&lt;br&gt;&lt;br&gt;Inference + embeddings&lt;/div&gt;" vertex="1">
+          <mxGeometry height="160" width="250" x="2050" y="578" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-50" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=16;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Enterprise Data Sources&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[PostgreSQL / Oracle / SQL Server]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="150" width="300" x="1230" y="1088" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-51" edge="1" parent="1" source="7Rke2sL2P0jxSIJ5-b_V-39" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.2;entryY=0;" target="7Rke2sL2P0jxSIJ5-b_V-41" value="Calls ask_database&#xA;[MCP + OAuth 2.0]">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="680" y="268" />
+              <mxPoint x="890" y="268" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-52" edge="1" parent="1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.3;entryY=0;" target="7Rke2sL2P0jxSIJ5-b_V-42" value="Configures [HTTPS]">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1670" y="258" as="sourcePoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-53" edge="1" parent="1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.7;entryY=0;" target="7Rke2sL2P0jxSIJ5-b_V-42" value="Uses [HTTPS / WebSocket]">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1920" y="258" as="sourcePoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-54" edge="1" parent="1" source="7Rke2sL2P0jxSIJ5-b_V-42" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.2;exitY=1;entryX=0.85;entryY=0;" target="7Rke2sL2P0jxSIJ5-b_V-44" value="Proxies /api/*&#xA;[HTTP :8091]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-55" edge="1" parent="1" source="7Rke2sL2P0jxSIJ5-b_V-44" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.1;exitY=1;entryX=0.5;entryY=0;" target="7Rke2sL2P0jxSIJ5-b_V-45" value="Schema discovery&#xA;[Bolt]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-56" edge="1" parent="1" source="7Rke2sL2P0jxSIJ5-b_V-44" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.4;exitY=1;entryX=0.5;entryY=0;" target="7Rke2sL2P0jxSIJ5-b_V-46" value="Metadata &amp;amp; embeddings&#xA;[asyncpg]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-57" edge="1" parent="1" source="7Rke2sL2P0jxSIJ5-b_V-44" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.85;exitY=1;entryX=0.5;entryY=0;" target="7Rke2sL2P0jxSIJ5-b_V-47" value="Artifacts [S3 API]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-58" edge="1" parent="1" source="7Rke2sL2P0jxSIJ5-b_V-41" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;" value="Introspects tokens&#xA;[OAuth 2.0]">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="640" y="448" />
+              <mxPoint x="640" y="678" />
+            </Array>
+            <mxPoint x="640" y="678" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-59" edge="1" parent="1" source="7Rke2sL2P0jxSIJ5-b_V-44" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.3;entryX=0;entryY=0.5;" target="7Rke2sL2P0jxSIJ5-b_V-49" value="Inference &amp;amp; embeddings&#xA;[HTTP(S)]">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1550" y="658" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-60" edge="1" parent="1" source="7Rke2sL2P0jxSIJ5-b_V-44" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.7;exitY=1;entryX=0.75;entryY=0;" target="7Rke2sL2P0jxSIJ5-b_V-50" value="Executes governed SQL&#xA;[DB drivers]">
+          <mxGeometry relative="1" x="0.82" as="geometry">
+            <Array as="points">
+              <mxPoint x="1436" y="798" />
+              <mxPoint x="1455" y="798" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-61" parent="1" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fillColor=#FFF8E1;strokeColor=#E0C060;fontSize=10;fontColor=#5B4A12;spacingLeft=8;spacingTop=6;spacingRight=6;" value="MCP Server is a separate process that reuses the API Server's NL-to-SQL pipeline code (api/app), so it also reaches the Metadata DB, model providers &amp;amp; target databases — only its distinct Keycloak introspection call is drawn." vertex="1">
+          <mxGeometry height="120" width="270" x="490" y="878" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-62" parent="1" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fillColor=#EAF2FB;strokeColor=#8FB3D9;fontSize=10;fontColor=#223344;spacingLeft=8;spacingTop=6;spacingRight=6;" value="The API Server bundles these as COMPONENTS (see Level 3), not separate containers: Auth &amp;amp; Guards · Datasource + Connection Pool · Data Dictionary (annotations) · Glossary · Context Augmentation · NL-to-SQL Orchestrator (LangGraph) · Insight Generation · Report Export · Model Config." vertex="1">
+          <mxGeometry height="135" width="270" x="490" y="1043" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-63" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBFBFB;strokeColor=#999;dashed=1;dashPattern=6 4;align=left;verticalAlign=top;spacingTop=6;spacingLeft=8;fontSize=11;" value="&lt;b&gt;Diagram key&lt;/b&gt;" vertex="1">
+          <mxGeometry height="180" width="270" x="2030" y="818" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-64" parent="1" style="rounded=1;fillColor=#08427B;strokeColor=#073B6F;" value="" vertex="1">
+          <mxGeometry height="14" width="22" x="2044" y="850" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-65" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="Person" vertex="1">
+          <mxGeometry height="20" width="200" x="2074" y="847" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-66" parent="1" style="rounded=1;fillColor=#438DD5;strokeColor=#2E6295;" value="" vertex="1">
+          <mxGeometry height="14" width="22" x="2044" y="875" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-67" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="Container (app or data store)" vertex="1">
+          <mxGeometry height="20" width="210" x="2074" y="872" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-68" parent="1" style="rounded=1;dashed=1;dashPattern=8 4;fillColor=none;strokeColor=#1168BD;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry height="14" width="22" x="2044" y="900" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-69" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="System boundary" vertex="1">
+          <mxGeometry height="20" width="200" x="2074" y="897" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-70" parent="1" style="rounded=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;" value="" vertex="1">
+          <mxGeometry height="14" width="22" x="2044" y="925" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-71" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="External system" vertex="1">
+          <mxGeometry height="20" width="200" x="2074" y="922" as="geometry" />
+        </mxCell>
+        <object placeholders="0" c4Name="Data Analyst / Business User" c4Type="Person" c4Description="Explores data, asks NL questions, exports &amp; shares insights." label="" id="7Rke2sL2P0jxSIJ5-b_V-72" c4Notation="Person (actor)" c4SourceClasses="ShapeCircleBlock + DelayBlock + text" c4SourceLabel="&lt;font style=&quot;font-size: 16px&quot;&gt;&lt;b&gt;%c4Name%&lt;/b&gt;&lt;/font&gt;&lt;div&gt;[%c4Type%]&lt;/div&gt;&lt;br&gt;&lt;div&gt;&lt;font style=&quot;font-size: 11px&quot;&gt;&lt;font color=&quot;#cccccc&quot;&gt;%c4Description%&lt;/font&gt;&lt;/div&gt;">
+          <mxCell parent="1" style="group;html=1;" vertex="1" connectable="1">
+            <mxGeometry height="180" width="200" x="1820" y="78" as="geometry" />
+          </mxCell>
+        </object>
+        <object placeholders="0" c4Name="Tenant Administrator" c4Type="Person" c4Description="Configures data sources, glossary, models, users &amp; roles." label="" id="7Rke2sL2P0jxSIJ5-b_V-73" c4Notation="Person (actor)" c4SourceClasses="ShapeCircleBlock + DelayBlock + text" c4SourceLabel="&lt;font style=&quot;font-size: 16px&quot;&gt;&lt;b&gt;%c4Name%&lt;/b&gt;&lt;/font&gt;&lt;div&gt;[%c4Type%]&lt;/div&gt;&lt;br&gt;&lt;div&gt;&lt;font style=&quot;font-size: 11px&quot;&gt;&lt;font color=&quot;#cccccc&quot;&gt;%c4Description%&lt;/font&gt;&lt;/div&gt;">
+          <mxCell parent="1" style="group;html=1;" vertex="1" connectable="1">
+            <mxGeometry height="180" width="200" x="1570" y="78" as="geometry" />
+          </mxCell>
+        </object>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-74" parent="1" style="text;whiteSpace=wrap;html=1;" value="&lt;span style=&quot;color: rgb(17, 104, 189); font-family: Helvetica; font-size: 13px; font-style: normal; font-variant-ligatures: normal; font-variant-caps: normal; font-weight: 700; letter-spacing: normal; orphans: 2; text-align: left; text-indent: 0px; text-transform: none; widows: 2; word-spacing: 0px; -webkit-text-stroke-width: 0px; white-space: normal; background-color: rgb(236, 236, 236); text-decoration-thickness: initial; text-decoration-style: initial; text-decoration-color: initial; display: inline !important; float: none;&quot;&gt;InsightX [Software System]&lt;/span&gt;" vertex="1">
+          <mxGeometry height="40" width="200" x="1250" y="318" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-72-c4-head" parent="7Rke2sL2P0jxSIJ5-b_V-72" style="ellipse;whiteSpace=wrap;html=1;fillColor=#083F75;strokeColor=#06315C;strokeWidth=1;" value="" vertex="1">
+          <mxGeometry x="62.2" y="0" width="75.6" height="75.6" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-72-c4-body" parent="7Rke2sL2P0jxSIJ5-b_V-72" style="rounded=1;arcSize=32;whiteSpace=wrap;html=1;fillColor=#083F75;strokeColor=#06315C;strokeWidth=1;" value="" vertex="1">
+          <mxGeometry x="0" y="60.48" width="200" height="119.52" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-72-c4-label" parent="7Rke2sL2P0jxSIJ5-b_V-72" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=11;fontColor=#FFFFFF;whiteSpace=wrap;overflow=hidden;" value="&lt;b style=&quot;font-size:16px&quot;&gt;Data Analyst / Business User&lt;/b&gt;&lt;div&gt;[Person]&lt;/div&gt;&lt;br&gt;&lt;div style=&quot;font-size:11px;color:#cccccc&quot;&gt;Explores data, asks NL questions, exports &amp; shares insights.&lt;/div&gt;" vertex="1">
+          <mxGeometry x="10" y="70.48" width="180" height="103.52" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-73-c4-head" parent="7Rke2sL2P0jxSIJ5-b_V-73" style="ellipse;whiteSpace=wrap;html=1;fillColor=#083F75;strokeColor=#06315C;strokeWidth=1;" value="" vertex="1">
+          <mxGeometry x="62.2" y="0" width="75.6" height="75.6" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-73-c4-body" parent="7Rke2sL2P0jxSIJ5-b_V-73" style="rounded=1;arcSize=32;whiteSpace=wrap;html=1;fillColor=#083F75;strokeColor=#06315C;strokeWidth=1;" value="" vertex="1">
+          <mxGeometry x="0" y="60.48" width="200" height="119.52" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-73-c4-label" parent="7Rke2sL2P0jxSIJ5-b_V-73" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=11;fontColor=#FFFFFF;whiteSpace=wrap;overflow=hidden;" value="&lt;b style=&quot;font-size:16px&quot;&gt;Tenant Administrator&lt;/b&gt;&lt;div&gt;[Person]&lt;/div&gt;&lt;br&gt;&lt;div style=&quot;font-size:11px;color:#cccccc&quot;&gt;Configures data sources, glossary, models, users &amp; roles.&lt;/div&gt;" vertex="1">
+          <mxGeometry x="10" y="70.48" width="180" height="103.52" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-47-c4-bucket" parent="7Rke2sL2P0jxSIJ5-b_V-47" style="shape=trapezoid;perimeter=trapezoidPerimeter;direction=south;size=0.16;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry x="0" y="14.85" width="220" height="135.15" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-47-c4-rim" parent="7Rke2sL2P0jxSIJ5-b_V-47" style="ellipse;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry x="0" y="0" width="220" height="33" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-47-c4-opening" parent="7Rke2sL2P0jxSIJ5-b_V-47" style="ellipse;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#FFFFFF;strokeWidth=4;" value="" vertex="1">
+          <mxGeometry x="1" y="9.24" width="218" height="27.06" as="geometry" />
+        </mxCell>
+        <mxCell id="7Rke2sL2P0jxSIJ5-b_V-47-c4-label" parent="7Rke2sL2P0jxSIJ5-b_V-47" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=11;fontColor=#FFFFFF;whiteSpace=wrap;overflow=hidden;" value="&lt;b&gt;Object Storage&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[MinIO, S3-compatible]&lt;/div&gt;" vertex="1">
+          <mxGeometry x="10" y="43" width="200" height="99" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram name="3. Component (API Server)" id="xd5vfRyElUUuJUxVNao8">
+    <mxGraphModel grid="1" page="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" pageScale="1" pageWidth="2180" pageHeight="1440" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="cmp_title" parent="1" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;" value="&lt;b style=&quot;font-size:22px&quot;&gt;Component diagram for InsightX — API Server&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:12px;color:#666&quot;&gt;C4 Level 3 · components grouped by subsystem, each flowing down into its data store · only key data flows shown&lt;/span&gt;" vertex="1">
+          <mxGeometry height="50" width="800" x="690" y="12" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_web" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b&gt;Web Application&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Container: Next.js 16]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="100" width="240" x="600" y="70" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_mcpserver" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b&gt;MCP Server&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Container: FastMCP] — reuses run_query() in-process&lt;/div&gt;" vertex="1">
+          <mxGeometry height="100" width="240" x="1160" y="70" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_boundary" parent="1" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;dashPattern=8 4;fillColor=none;strokeColor=#2E6295;fontColor=#2E6295;align=left;verticalAlign=top;spacingTop=8;spacingLeft=12;fontStyle=1;fontSize=13;arcSize=1;strokeWidth=2;" value="API Server  [Container: FastAPI + Socket.IO, Python]" vertex="1">
+          <mxGeometry height="1000" width="2100" x="40" y="190" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_grp_id" parent="1" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;dashPattern=6 4;fillColor=#F4F8FC;strokeColor=#9DB8D6;fontColor=#37597C;align=left;verticalAlign=top;spacingTop=6;spacingLeft=8;fontStyle=1;fontSize=12;arcSize=3;" value="Identity &amp; Access" vertex="1">
+          <mxGeometry height="600" width="340" x="60" y="255" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_grp_ins" parent="1" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;dashPattern=6 4;fillColor=#F4F8FC;strokeColor=#9DB8D6;fontColor=#37597C;align=left;verticalAlign=top;spacingTop=6;spacingLeft=8;fontStyle=1;fontSize=12;arcSize=3;" value="Insights &amp; Exports" vertex="1">
+          <mxGeometry height="600" width="330" x="430" y="255" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_grp_nl" parent="1" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;dashPattern=6 4;fillColor=#F4F8FC;strokeColor=#9DB8D6;fontColor=#37597C;align=left;verticalAlign=top;spacingTop=6;spacingLeft=8;fontStyle=1;fontSize=12;arcSize=3;" value="NL-to-SQL Orchestration" vertex="1">
+          <mxGeometry height="760" width="420" x="790" y="255" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_grp_data" parent="1" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;dashPattern=6 4;fillColor=#F4F8FC;strokeColor=#9DB8D6;fontColor=#37597C;align=left;verticalAlign=top;spacingTop=6;spacingLeft=8;fontStyle=1;fontSize=12;arcSize=3;" value="Data Sources &amp; Model Config" vertex="1">
+          <mxGeometry height="910" width="420" x="1240" y="255" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_grp_kn" parent="1" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;dashPattern=6 4;fillColor=#F4F8FC;strokeColor=#9DB8D6;fontColor=#37597C;align=left;verticalAlign=top;spacingTop=6;spacingLeft=8;fontStyle=1;fontSize=12;arcSize=3;" value="Knowledge &amp; Glossary" vertex="1">
+          <mxGeometry height="450" width="330" x="1690" y="255" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_auth" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#08213A;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Auth&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[FastAPI Router]&lt;br&gt;BFF OAuth: login/callback/me/refresh/logout.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="110" width="300" x="80" y="300" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_security" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#08213A;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Security &amp;amp; Guards&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Core]&lt;br&gt;JWT/JWKS; role guards; datasource/table scoping.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="110" width="300" x="80" y="450" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_kcsync" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#08213A;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Keycloak Role Sync&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Core]&lt;br&gt;Auto-provisions client roles via Admin REST.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="110" width="300" x="80" y="600" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_insights" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#08213A;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Insights Module (M4)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;Render conversation to PDF; save/list/download.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="110" width="300" x="450" y="300" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_artifacts" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#08213A;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Artifacts Module (M4)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;CSV, chart, PDF/Excel; pre-signed downloads.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="110" width="300" x="450" y="450" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_objclient" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#08213A;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Object Storage Client&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Core]&lt;br&gt;MinIO wrapper: upload, pre-signed URLs, delete.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="110" width="300" x="450" y="600" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_chat" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#08213A;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Chat Module (M3)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Socket.IO]&lt;br&gt;Conversation CRUD; realtime send/cancel; streams events.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="110" width="380" x="810" y="300" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_nlquery" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#08213A;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;NL Query Module (M3)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;NL-to-SQL entrypoint run_query(); history, feedback.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="110" width="380" x="810" y="450" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_pipeline" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#08213A;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;LangGraph Pipeline&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[LangGraph StateGraph]&lt;br&gt;intent → context → tables → SQL → validate → execute → viz → narrative.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="380" x="810" y="600" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_llmfactory" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#08213A;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;LLM Factory&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Core]&lt;br&gt;Single LLM seam; resolves provider per tenant + purpose.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="110" width="380" x="810" y="770" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_datasource" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#08213A;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Datasource Module (M1)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;Register/test/browse DB connections; encrypts creds.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="110" width="300" x="1300" y="300" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_pool" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#08213A;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Connection Pool Manager&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Core]&lt;br&gt;Pooled async connections to target DBs; idle reaper.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="110" width="300" x="1300" y="450" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_encryptor" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#08213A;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Credential Encryptor&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Core]&lt;br&gt;AES-256-GCM for datasource creds &amp;amp; OpenRouter keys.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="110" width="300" x="1300" y="600" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_modelconfig" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#08213A;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Model Config Module (M9)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;Ollama/OpenRouter selection; encrypted keys.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="110" width="300" x="1300" y="760" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_annotation" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#08213A;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Annotation Module (M2)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;Annotations, FK relationships, AI descriptions (SSE).&lt;/div&gt;" vertex="1">
+          <mxGeometry height="110" width="300" x="1300" y="910" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_glossary" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#08213A;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Glossary Module (M8)&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;Business-term CRUD; chat @-mention context.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="110" width="300" x="1710" y="300" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_kgmod" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#85BBF0;strokeColor=#5D82A8;fontColor=#08213A;align=center;verticalAlign=middle;arcSize=8;spacingLeft=6;spacingRight=6;" value="&lt;b&gt;Knowledge Graph Module&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Router + Service]&lt;br&gt;Offline schema matching; writes approved relationships.&lt;/div&gt;" vertex="1">
+          <mxGeometry height="110" width="300" x="1710" y="450" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_ext_keycloak" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b&gt;Keycloak&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[External: OIDC / introspection / Admin REST]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="110" width="250" x="60" y="1270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_ext_objstore" parent="1" style="group;html=1;" value="" vertex="1" c4Notation="File / Object Store" c4SourceClasses="ShapeCircleBlock + connector lines + text" c4SourceValue="&lt;b&gt;Object Storage&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[MinIO]&lt;/div&gt;" connectable="1">
+          <mxGeometry height="120" width="230" x="450" y="1270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_ext_metadb" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=12;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Metadata Database&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[PostgreSQL + pgvector + AGE]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="250" x="820" y="1270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_ext_models" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;arcSize=8;" value="&lt;b&gt;AI Model Providers&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Ollama / OpenRouter]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="110" width="220" x="1110" y="1270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_ext_entdb" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=12;fillColor=#8C8C8C;strokeColor=#6E6E6E;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Enterprise Data Sources&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[PostgreSQL / Oracle / SQL Server]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="250" x="1370" y="1270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_ext_kg" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=12;fillColor=#438DD5;strokeColor=#2E6295;fontColor=#ffffff;align=center;verticalAlign=middle;" value="&lt;b&gt;Knowledge Graph&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[Neo4j]&lt;/div&gt;" vertex="1">
+          <mxGeometry height="120" width="230" x="1770" y="1270" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_e1" edge="1" parent="1" source="cmp_web" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.1;exitY=1;entryX=0.5;entryY=0;" target="cmp_auth" value="Authenticates (BFF)">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="230" y="240" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cmp_e2" edge="1" parent="1" source="cmp_web" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.9;exitY=1;entryX=0.3;entryY=0;" target="cmp_chat" value="Messages / streams [Socket.IO]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_e3" edge="1" parent="1" source="cmp_mcpserver" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;dashed=1;dashPattern=6 4;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.7;entryY=0;" target="cmp_nlquery" value="Reuses run_query()">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1280" y="430" />
+              <mxPoint x="1076" y="430" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cmp_e4" edge="1" parent="1" source="cmp_auth" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_security" value="Validates tokens">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_e5" edge="1" parent="1" source="cmp_auth" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.15;exitY=1;entryX=0.2;entryY=0;" target="cmp_ext_keycloak" value="OIDC PKCE [HTTPS]">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="110" y="410" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cmp_e6" edge="1" parent="1" source="cmp_security" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_ext_keycloak" value="JWKS fetch [HTTPS]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_e7" edge="1" parent="1" source="cmp_kcsync" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.85;exitY=1;entryX=0.8;entryY=0;" target="cmp_ext_keycloak" value="Provisions roles [Admin REST]">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="335" y="1240" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cmp_e8" edge="1" parent="1" source="cmp_insights" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.15;exitY=1;entryX=0.3;entryY=0;" target="cmp_objclient" value="Stores/reads PDFs">
+          <mxGeometry relative="1" x="-0.8297" as="geometry">
+            <mxPoint as="offset" />
+            <Array as="points">
+              <mxPoint x="495" y="580" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cmp_e9" edge="1" parent="1" source="cmp_artifacts" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.85;exitY=1;entryX=0.7;entryY=0;" target="cmp_objclient" value="Stores/reads files">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_e10" edge="1" parent="1" source="cmp_objclient" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_ext_objstore" value="S3 operations">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_e11" edge="1" parent="1" source="cmp_chat" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_nlquery" value="Delegates pipeline">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_e12" edge="1" parent="1" source="cmp_nlquery" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_pipeline" value="Runs NL-to-SQL">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_e13" edge="1" parent="1" source="cmp_pipeline" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_llmfactory" value="Gets LLM instances">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_e14" edge="1" parent="1" source="cmp_llmfactory" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.6;exitY=1;entryX=0.5;entryY=0;" target="cmp_ext_models" value="Inference &amp;amp; embeddings [HTTP(S)]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_e15" edge="1" parent="1" source="cmp_pipeline" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0;exitY=0.8;entryX=0.2;entryY=0;" target="cmp_ext_metadb" value="Embeddings / history [asyncpg]">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="775" y="696" />
+              <mxPoint x="775" y="1240" />
+              <mxPoint x="870" y="1240" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cmp_e16" edge="1" parent="1" source="cmp_pipeline" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" target="cmp_pool" value="Executes SQL">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1225" y="660" />
+              <mxPoint x="1225" y="505" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cmp_e17" edge="1" parent="1" source="cmp_chat" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.7;exitY=0;entryX=0.5;entryY=0;" target="cmp_glossary" value="Fetches term context">
+          <mxGeometry relative="1" x="0.3805" as="geometry">
+            <mxPoint as="offset" />
+            <Array as="points">
+              <mxPoint x="1076" y="240" />
+              <mxPoint x="1860" y="240" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cmp_e18" edge="1" parent="1" source="cmp_datasource" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_pool" value="Opens/tests connections">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_e19" edge="1" parent="1" source="cmp_datasource" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.15;exitY=1;" value="Encrypts credentials">
+          <mxGeometry relative="1" x="0.7074" as="geometry">
+            <mxPoint as="offset" />
+            <Array as="points">
+              <mxPoint x="1330" y="410" />
+            </Array>
+            <mxPoint x="1330" y="600" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cmp_e20" edge="1" parent="1" source="cmp_pool" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0.5;entryY=0;" target="cmp_ext_entdb" value="Manages connections [DB drivers]">
+          <mxGeometry relative="1" x="-0.0197" y="10" as="geometry">
+            <mxPoint as="offset" />
+            <Array as="points">
+              <mxPoint x="1670" y="505" />
+              <mxPoint x="1670" y="1230" />
+              <mxPoint x="1495" y="1230" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cmp_e21" edge="1" parent="1" source="cmp_modelconfig" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=0;entryX=0.5;entryY=1;" target="cmp_encryptor" value="Encrypts API keys">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_e22" edge="1" parent="1" source="cmp_modelconfig" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=1;entryY=0.5;" target="cmp_llmfactory" value="Configures providers">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_e23" edge="1" parent="1" source="cmp_annotation" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0.7;entryY=1;" target="cmp_llmfactory" value="AI descriptions">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1076" y="965" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cmp_e24" edge="1" parent="1" source="cmp_datasource" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=0;entryX=0;entryY=0.5;" target="cmp_kcsync" value="Triggers role sync">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1450" y="220" />
+              <mxPoint x="50" y="220" />
+              <mxPoint x="50" y="654.94" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cmp_e25" edge="1" parent="1" source="cmp_kgmod" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" target="cmp_ext_kg" value="Similarity + candidates [Bolt]">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_e26" edge="1" parent="1" source="cmp_kgmod" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;fontSize=10;fontColor=#333;strokeColor=#707070;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;exitX=0.2;exitY=1;entryX=0.6;entryY=0;" target="cmp_ext_metadb" value="Approved relationships [asyncpg]">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1770" y="1245" />
+              <mxPoint x="970" y="1245" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cmp_note" parent="1" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fillColor=#EAF2FB;strokeColor=#8FB3D9;fontSize=10;fontColor=#223344;spacingLeft=8;spacingTop=6;spacingRight=6;" value="All feature modules also persist to the Metadata Database via asyncpg; only key data flows are drawn to keep the diagram legible." vertex="1">
+          <mxGeometry height="80" width="300" x="1710" y="600" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_legend" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FBFBFB;strokeColor=#999;dashed=1;dashPattern=6 4;align=left;verticalAlign=top;spacingTop=6;spacingLeft=8;fontSize=11;" value="&lt;b&gt;Diagram key&lt;/b&gt;" vertex="1">
+          <mxGeometry height="150" width="310" x="1710" y="710" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_lg1" parent="1" style="rounded=1;fillColor=#85BBF0;strokeColor=#5D82A8;" value="" vertex="1">
+          <mxGeometry height="14" width="22" x="1722" y="742" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_lg1t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="Component (inside API Server)" vertex="1">
+          <mxGeometry height="20" width="250" x="1752" y="739" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_lg2" parent="1" style="rounded=1;fillColor=#438DD5;strokeColor=#2E6295;" value="" vertex="1">
+          <mxGeometry height="14" width="22" x="1722" y="765" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_lg2t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="Container / data store" vertex="1">
+          <mxGeometry height="20" width="250" x="1752" y="762" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_lg3" parent="1" style="rounded=1;fillColor=#8C8C8C;strokeColor=#6E6E6E;" value="" vertex="1">
+          <mxGeometry height="14" width="22" x="1722" y="788" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_lg3t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="External system" vertex="1">
+          <mxGeometry height="20" width="250" x="1752" y="785" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_lg4" parent="1" style="rounded=1;dashed=1;dashPattern=6 4;fillColor=#F4F8FC;strokeColor=#9DB8D6;" value="" vertex="1">
+          <mxGeometry height="14" width="22" x="1722" y="811" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_lg4t" parent="1" style="text;html=1;fontSize=10;align=left;strokeColor=none;fillColor=none;" value="Subsystem grouping" vertex="1">
+          <mxGeometry height="20" width="250" x="1752" y="808" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_ext_objstore-c4-bucket" parent="cmp_ext_objstore" style="shape=trapezoid;perimeter=trapezoidPerimeter;direction=south;size=0.16;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry x="0" y="11.7" width="230" height="108.3" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_ext_objstore-c4-rim" parent="cmp_ext_objstore" style="ellipse;whiteSpace=wrap;html=1;fillColor=#438DD5;strokeColor=#2E6295;strokeWidth=2;" value="" vertex="1">
+          <mxGeometry x="0" y="0" width="230" height="26" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_ext_objstore-c4-opening" parent="cmp_ext_objstore" style="ellipse;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#FFFFFF;strokeWidth=4;" value="" vertex="1">
+          <mxGeometry x="1" y="7.28" width="228" height="21.32" as="geometry" />
+        </mxCell>
+        <mxCell id="cmp_ext_objstore-c4-label" parent="cmp_ext_objstore" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=11;fontColor=#FFFFFF;whiteSpace=wrap;overflow=hidden;" value="&lt;b&gt;Object Storage&lt;/b&gt;&lt;div style=&quot;font-size:10px&quot;&gt;[MinIO]&lt;/div&gt;" vertex="1">
+          <mxGeometry x="10" y="36" width="210" height="76" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

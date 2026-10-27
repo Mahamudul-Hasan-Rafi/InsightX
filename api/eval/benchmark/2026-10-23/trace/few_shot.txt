@@ -1,0 +1,31 @@
+### Reference Examples (historically reviewed SQL; current datasource rules take precedence)
+Use examples as query patterns. Re-derive sources, joins, statuses, dates and company scope from CURRENT rules and the user's question; do not copy unasked filters.
+-- Question: What is the total number of approved leave applications per division in 2022?
+-- Evidence: curated example; not proof of current business-rule approval.
+-- [curated few-shot 2026-10-22]
+-- Verified result: 25 row(s), columns division_code, approved_leave_records.
+-- Approved leave applications per division. Two rules combine: approved is
+-- PYLEVSTS IN ('APR','CLO'), and the division is PYLEVDTL.PYDEPCDE — the
+-- division recorded ON THE LEAVE ROW, a DV code despite the column name.
+-- Joining through the employee master substitutes today's division and
+-- changed a measured answer from 25 groups to 44.
+SELECT PYDEPCDE AS division_code, COUNT(*) AS approved_leave_records
+FROM PYLEVDTL
+WHERE PYCOMCDE = '200' AND PYLEVSTS = 'CLO' AND EXTRACT(YEAR FROM PYAPPDTE) = 2022
+GROUP BY PYDEPCDE
+
+-- Question: What is employee 000032's designation and division?
+-- Evidence: curated example; not proof of current business-rule approval.
+-- [curated few-shot 2026-10-22]
+-- Verified result: 1 row(s), columns pyempcde, pyempnam, designation, division.
+-- Two lookups on one row. Each dimension needs its OWN PYCODMAS join with
+-- its own domain pinned (DG for designation, DV for division) and
+-- PYCOMCDE='999'; reusing one alias for both silently returns one
+-- dimension's label twice.
+SELECT e.PYEMPCDE, e.PYEMPNAM,
+       d.PYCODDES AS designation,
+       v.PYCODDES AS division
+FROM PYEMPMAS e
+LEFT JOIN PYCODMAS d ON d.PYHDRCDE || d.PYSOFCDE = e.PYDESCDE AND d.PYCOMCDE = '999'
+LEFT JOIN PYCODMAS v ON v.PYHDRCDE || v.PYSOFCDE = e.PYDIVCDE AND v.PYCOMCDE = '999'
+WHERE e.PYCOMCDE = '200' AND e.PYEMPCDE = '000032'

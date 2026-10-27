@@ -84,6 +84,15 @@ def test_note_on_the_empty_result_path(monkeypatch):
     assert NOTE in out["narrative"] and "No results for that question." in out["narrative"]
 
 
+def test_unresolved_reason_is_shown_even_for_zero_rows_but_not_stored_as_answer_summary(monkeypatch):
+    review = [{"issue": "The year filter may be missing",
+               "why": "The supported checks could not independently prove it."}]
+    out, _ = _analyze(monkeypatch, rows=[], llm=_LLM("unused"), review=review)
+    assert "Why it remains unresolved" in out["narrative"]
+    assert review[0]["why"] in out["narrative"]
+    assert out["narrative_summary"] == "No results for that question."
+
+
 def test_note_on_the_llm_failure_path(monkeypatch):
     out, _ = _analyze(monkeypatch, rows=[[5], [6]], llm=_LLM(fail=True))
     assert NOTE in out["narrative"] and out["narrative"].endswith("Query returned 2 rows.")

@@ -345,6 +345,8 @@ async def external_query(
             # key itself is identified in the activity trail below.
             user_id=api_key.created_by,
             db=db,
+            # Labels the Langfuse trace as an external-API call (tracing only).
+            trace_entry="external_api",
             # See guard.py: a key carries no per-table Keycloak roles, so there
             # is no set to derive. Keys are tenant- and capability-scoped only.
             allowed_tables=None,

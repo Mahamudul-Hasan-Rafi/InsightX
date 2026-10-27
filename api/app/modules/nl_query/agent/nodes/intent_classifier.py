@@ -48,6 +48,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import langfuse_tracing
 from app.core.config import settings
 from app.core.llm_factory import get_chat
 from app.modules.nl_query import context_builder
@@ -210,7 +211,9 @@ async def intent_classifier_node(
             conversation_id=state["conversation_id"],
             legacy_intent=legacy["intent"],
         )
-    return legacy
+    # Provenance: legacy/shadow turns were decided by the single-label
+    # classifier, which records no escalations or overrides of its own.
+    return {**legacy, "intent_source": "legacy", "intent_notes": [], "intent_escalations": []}
 
 
 async def _legacy_classify(state: NLQueryState, db: AsyncSession) -> dict[str, Any]:
@@ -258,6 +261,8 @@ async def _legacy_classify(state: NLQueryState, db: AsyncSession) -> dict[str, A
         # against until it's already too late. See sql_generator.py's node
         # for the fuller explanation; same reasoning applies here.
         parts: list[str] = []
+        # Names this model call in Langfuse traces (no effect on the request).
+        langfuse_tracing.label_next_call("legacy_intent")
         async for chunk in llm.astream([
             SystemMessage(content=_SYSTEM_PROMPT),
             HumanMessage(content=user_content),

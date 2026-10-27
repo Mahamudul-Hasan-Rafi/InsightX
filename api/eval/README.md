@@ -722,6 +722,97 @@ Flags: `--suite ekyc|orbhrm` · `--baseline` · `--compare` · `--case ID` ·
 
 ## Part 9 — Appendix A: what "matched" means (normative)
 
+### Retrieval remediation comparison (2026-10-21)
+
+After these frozen comparisons, the reviewed v10 dialect and four matching
+employee/code lookup conditions were installed on the `10.11.200.37`
+registration at the user's request. Its context version changed from 7 to 8.
+See `artifacts/dialect-registration-2026-10-21/verification.json` and
+`verified-prompt.txt` for fresh ordinary-loader/rendering checks and read-only
+511/511 coverage per lookup. No new model benchmark accompanied installation;
+historical registration snapshots and results below remain unchanged. That
+registration has no curated or positively rated examples yet.
+
+`python -m eval.retrieval_validation` compares frozen pre-fix retrieval source
+with the current functions through the full compiled graph. Both arms use the
+same reviewed datasource instructions, tenant models, relationships and flags.
+This replaces the earlier notes-on/off treatment for this experiment only.
+Source hashes, retrieval metadata, reference executions, target registration,
+all chat-model messages (including system messages when present), exact final
+SQL, retries and independent result comparisons are saved. An absent system-role
+message must be reported as absent; never manufacture one in a trace.
+
+Run from `api/`. The user-selected execution registration is
+`162fe678-d864-4e4e-bf65-ce8fdf885782` (10.11.200.37); metadata/rules remain the
+reviewed ORBHRM registration. Binding is process-only, not a shared connection
+update. References must be refreshed on this target. No query history inserts
+or correctness feedback edits are performed; normal model usage attribution may
+still be recorded. This bypasses HTTP/auth/UI and measures the compiled pipeline.
+
+```powershell
+.venv/Scripts/python.exe -m eval.retrieval_validation audit --out ../artifacts/retrieval-remediation-2026-10-21/final-e2e-20037
+.venv/Scripts/python.exe -m eval.retrieval_validation prepare --out ../artifacts/retrieval-remediation-2026-10-21/e2e-20037 --target-datasource 162fe678-d864-4e4e-bf65-ce8fdf885782 --cases Q01,Q02,Q03,Q04,Q05,Q06,Q07,Q08,Q09,Q11,Q14,Q16,Q18,Q21,Q23,Q26,Q29,Q31,Q32,Q34
+.venv/Scripts/python.exe -m eval.retrieval_validation run --out ../artifacts/retrieval-remediation-2026-10-21/e2e-20037 --target-datasource 162fe678-d864-4e4e-bf65-ce8fdf885782 --cases Q01,Q02,Q03,Q04,Q05,Q06,Q07,Q08,Q09,Q11,Q14,Q16,Q18,Q21,Q23,Q26,Q29,Q31,Q32,Q34 --pause 15
+```
+
+For a new experiment, first create a new output directory containing
+`document-cases.json` and pre-fix `baseline/few_shot.py` and
+`baseline/known_mistakes.py`. Never prepare over completed trial evidence. Run
+uses the frozen source/metadata checks, records a final metadata stability check,
+and refuses an unavailable target before spending generation calls. Pause is
+at least 15 seconds. Partial runs resume by trial ID; keep the same case list,
+target and prepared sources. `audit` is live metadata retrieval against 28
+historical manifests, not fresh table selection or an end-to-end accuracy score.
+
+The initial automatic age hold suppressed all 11 older positive rows. Its
+20-pair experiment completed with full-value matching 7/20 baseline versus
+5/20 treatment, or 8/20 versus 6/20 with declared current-rule alternatives
+(exact paired p=0.5). All 40 trials executed SQL; source and metadata stayed
+stable. This was not an accuracy gain. That policy was revised: older records
+carry historical provenance and current-rule precedence, not automatic
+exclusion. Bare negative feedback still supplies no diagnosis and is omitted.
+
+Final-policy confirmation uses `final-e2e-20037/`, `--arms fixed` on both prepare
+and run, and the same 20 case IDs above. Its 20 fresh fixed trials reuse the
+20 same-day baseline controls from `e2e-20037/`, with explicit provenance in
+`baseline-reuse-verification.json`. All 35 newly executed references, models,
+rules, relationships, settings, retrieval metadata and baseline source hashes
+were equal before reuse; only the positive provenance policy and runner CLI
+changed. This is sequential confirmation, not a newly randomized paired run;
+timing differences are descriptive. Controls are not copied into fresh raw
+trials or counted as new calls. Render the final comparison with:
+
+```powershell
+.venv/Scripts/python.exe ../artifacts/retrieval-remediation-2026-10-21/build_report.py --out ../artifacts/retrieval-remediation-2026-10-21/final-e2e-20037 --baseline-out ../artifacts/retrieval-remediation-2026-10-21/e2e-20037
+```
+
+Keep initial and final-policy evidence separate. No production accuracy claim
+should be inferred from candidate counts, mocked models, or the initial scores
+after changing the policy. There are still zero curated replacement examples;
+the warnings do not establish compatibility with every business definition.
+
+The frozen provenance-policy comparison finished 7/20 versus 7/20 for full
+document values and 8/20 versus 8/20 for declared current-rule alternatives
+(one gain Q16, one loss Q01, exact paired p=1). Observed medians were 79.11s
+baseline and 71.66s treatment; sequential reuse makes these descriptive timings.
+Generic approved/approval/application words were then removed as topic signals.
+Live reconstruction found 15 unchanged blocks and five changed cases; the five
+were independently rerun in `specificity-confirmation/` (Q05,Q09,Q18,Q31,Q32).
+Two matches stayed passing and three stayed mismatched. Keep these selected
+confirmation trials separate from the headline experiment. Across stages there
+were 65 actual graph runs and 570 unique chat-request IDs, with all 65 queries
+executable. This is not a combined pre-Claude/post-Claude accuracy experiment.
+
+Post-benchmark hardening preserves exact generic question precedents and marks
+empty reviewer content as unavailable instead of pass, with execution unchanged.
+Current regressions: 269 passed, two existing async grounding tests deselected
+because pytest-asyncio is absent. The status repair was checked by node tests
+and replay of ten captured empty replies with a mocked model, not new live model
+calls. `post-benchmark-hardening.json` records the source delta; raw live verdicts
+remain intact. The reviewer still requested high reasoning and reached an actual
+8,692-token limit on ten empty replies; ten other reviewer requests timed out.
+Use `review-availability.json` and `callback-coverage.json` for the capture limits.
+
 This section is the specification. It was written **before** the scorer was
 implemented so the semantics are a deliberate decision rather than an artifact of
 the code.
@@ -891,6 +982,1144 @@ codes in the glossary) as much as a model one.
 
 ### B.5 Known limitations, stated
 
-- **Two datasources only** (EKYC, ORBHRM). The harness is datasource-agnostic, so adding another is additive — but every scorecard must be read as being about its own suite.
-- **The ORBHRM baseline is young.** It was captured on 2026-09-17 *before* the value-grounding metadata (code domains, glossary bindings, data-quality flags, join rules) was seeded, so it is the "before" picture by construction.
-- **`baseline_grade` is never an input to scoring.** Nothing in the pipeline may branch on it.
+Scorecards are written to `eval/results/` as timestamped JSON plus a Markdown
+summary broken out by category and by datasource.
+
+**The harness only ever issues read-only SELECTs** against the target
+datasource — it executes the golden SQL and the generated SQL, nothing else. It
+does **not** write `nl_query_history` rows (it invokes the compiled graph
+directly rather than `service.run_query`), so evaluating does not pollute
+production history or the few-shot feedback loop.
+
+## Paired live intent prompt-format probe
+
+`intent_prompt_ab.py` replays the same reviewed cases sequentially through the
+current prompt (`baseline`), Markdown section headings with the existing tagged
+context (`markdown_xml`), and the same clipped context serialized as JSON or
+YAML (`markdown_json`, `markdown_yaml`). It keeps the production JSON output
+contract and classifier orchestration, rotates format order by case, and writes
+per-case predictions, lightweight/verifier status and scores to ignored
+`eval/results/`. It calls live models but neither executes SQL nor writes chat
+history. It bypasses the upper reaction/domain gates, so it measures the intent
+classifier's reachable behavior rather than end-to-end gate recall.
+
+This description records the original `intent-v11` comparison. Production
+`intent-v12` adopted Markdown headings and tagged context; `intent-v13` also
+narrows model-facing fields, so this script's
+dynamic `baseline` import and `markdown_xml` transformation no longer recreate
+the original before/after comparison. Use the saved experiment report for that
+result; pin historical prompts before attempting a new format comparison.
+
+From `api/`:
+
+```powershell
+.venv/Scripts/python.exe -m eval.intent_prompt_ab --case C001 --case C004
+.venv/Scripts/python.exe -m eval.intent_prompt_ab --cloud-intent --intent-model ibm-granite/granite-4.2-8b --dataset eval/datasets/intent_format_challenges.jsonl
+```
+
+The optional cloud override changes the intent model **only in the evaluation
+process**; the verifier still uses the tenant narrative model. The default
+classifier is now OpenRouter `ibm-granite/granite-4.2-8b`, but results from an
+explicit override must still be labeled with the model and configuration used.
+
+For the field-level resolver change, use `contract_runner.py --case X05` as an
+author-written live probe and inspect `effective_question`, resolver diagnostics,
+SQL and rows. Its route/relation expectation is useful, but X05 is not reviewed
+gold and the harness does not score semantic SQL correctness. Review additional
+cases before treating this as an accuracy measurement.
+`intent_format_challenges.jsonl` contains designed challenge labels, not reviewed
+production gold. Score route and relation separately, inspect lightweight and
+final predictions, and repeat any small format delta before adopting a prompt.
+
+## Diagnose one intent decision
+
+Detailed diagnostics are enabled by default. The API writes JSONL files to
+`api/logs/intent-diagnostics-<process-id>.jsonl`; each process rotates its file at
+10 MiB and retains five backups. Files are local runtime records, ignored by Git.
+Archive older process files externally if longer retention is needed.
+
+Use the `query_id` from chat/NL query history, or the `id=` in an `Intent diagnostic`
+console line, to inspect a complete decision. From `api/`:
+
+```powershell
+.venv/Scripts/python.exe -X utf8 scripts/inspect_intent_diagnostics.py --query-id YOUR_QUERY_ID
+.venv/Scripts/python.exe -X utf8 scripts/inspect_intent_diagnostics.py --conversation-id YOUR_CONVERSATION_ID
+```
+
+The default output explains route/relation meanings, model evidence and
+validation, rule overrides, previous-result availability, context limits,
+selected tables, SQL context components, routing steps and recorded errors.
+Add `--full` to print all JSON records, including complete prompts and assembled
+context.
+
+From the repository root, use `api/.venv/Scripts/python.exe -X utf8
+api/scripts/inspect_intent_diagnostics.py --query-id YOUR_QUERY_ID`.
+The reader does not initialize API settings or require credentials. It reads the
+log directory from `INTENT_DIAGNOSTICS_DIR` (environment, then `.env` in the
+working directory or `api/.env`), defaulting to `api/logs`. Relative configured
+paths are resolved against `api/`; `--directory` explicitly selects another path.
+
+Events record the original question/history, the actual clipped classifier input,
+model/provider resolution, request prompts, response content, validation and retry
+errors, normalization before/after and rule precedence, escalation reasons and
+verifier candidates/rejections, final contracts, and actual graph edge choices.
+Retrieval events include the topic question and selected tables. SQL context events
+include the scoped history, correction flags, assembled prompt and retry information.
+Gate decisions and deterministic shortcuts are recorded even when the classifier
+is skipped. Cancellation and node failures retain the same correlation ID.
+
+The transcript captures prompts and returned decisions, not a model's hidden
+reasoning. `INTENT_DIAGNOSTICS_CAPTURE_TEXT=false` keeps text lengths/hashes only.
+Text above `INTENT_DIAGNOSTICS_MAX_TEXT_CHARS` (default 65536) has an explicit
+truncation marker, original length and SHA-256. Database connection configuration,
+credentials and result-row payloads are excluded. File-write failures do not fail
+the query. Change `INTENT_DIAGNOSTICS_DIR`, `INTENT_DIAGNOSTICS_MAX_BYTES` and
+`INTENT_DIAGNOSTICS_BACKUPS` for the deployment; restart the API to load settings.
+
+## Rewrite ordinary follow-ups and query fresh data
+
+**Resolver-v3 hardening (2026-10-27).** Execution-question guards are separate
+from optional audit metadata; morphology/quote differences no longer consume a
+turn. A redundant clarification gets one reconsideration within the same
+two-invocation/deadline budget. Default provider degradation remains off. See
+`NL_QUERY_PIPELINE.md` — Robust follow-up rewriting for safety limits.
+
+For a reproducible before/after resolver check, save the pre-change resolver
+source as `baseline_question_resolver.py` in a new output folder BEFORE editing.
+From `api/`:
+
+```powershell
+.venv/Scripts/python.exe -m eval.resolver_replay --out ../artifacts/followup-hardening-2026-10-27 --harvest
+.venv/Scripts/python.exe -m eval.resolver_replay --out ../artifacts/followup-hardening-2026-10-27 --live --deduplicate --pause 1.5
+```
+
+Harvest reads diagnostic JSONL locally and preserves every context, including
+reused diagnostic IDs. Offline mode revalidates every recorded response against
+both validators. Live mode uses the tenant factory, captured bounded history,
+unchanged provider settings, randomized arm order, per-trial checkpoints and a
+pause before each test. `--deduplicate` replays each distinct input/relation once
+and retains its mapping; it does NOT create independent trials for duplicate
+historical requests. Original message metadata unavailable in log XML is restored
+only for harness routing; the exact captured reference supplied to the model is
+replayed. No generated SQL, Oracle execution or correctness-feedback writes occur.
+Ordinary model usage/tracing still applies. Passing guards or resolving more
+questions is not a semantic accuracy result; inspect changed rewrites, including
+regressions. `eval.leak_runner` remains the separate full-pipeline check and is
+not implied by resolver replay or `tests/test_leak_runner.py`.
+
+October 27 evidence: 263 focused tests passed; 89 live old/new resolver pairs
+resolved 62 versus 85, with failures 24 versus 1. A final plural-antecedent fix
+passed a separate live regression after that comparison; do not silently adjust
+the 89-pair totals or describe them as testing the final helper. The comparison,
+all 28 changed-output review notes, remaining semantic concerns and final source
+hashes are under `artifacts/followup-hardening-2026-10-27/`. No live full-pipeline
+SQL/filter-leak accuracy claim follows from these resolver-only results.
+
+October 27 incident follow-up: `artifacts/followup-reviewer-incident-2026-10-27/`
+retains the exact stale-v2 responses, v3 revalidation/fresh resolver result,
+frozen-input reviewer comparisons and a scoped compiled-graph smoke test. Read
+`assessment.txt` for the final smoke outcome. Qwen still produced unsupported
+objections with extra prompt instructions; the tenant SQL model also misread an
+inactive enum binding. Do not interpret either as successful reviewer validation.
+The judge payload now follows the checker's conditional base-table applicability;
+the local zero-revision configuration contains remaining reviewer risk. The
+focused suite ultimately passed 414, including company-scope/employee-identity
+regressions; the broader retrieval suite passed 90 with two fixture
+failures reproduced against the HEAD retrieval-semantics implementation.
+Those two failures were subsequently repaired in the test result mock (`.scalars()`
+first-column projection); `test_retrieval_plan.py` plus
+`test_retrieval_operational_failures.py` now pass **92 tests**. Original fault and
+transaction-preservation assertions remain. See `tests-fixture-repair.txt`; this
+test-only repair does not establish a production retrieval accuracy change.
+The final scoped live follow-up executed and returned nine rows with the requested
+division column. The judge still warned (0.6) without rewriting; do not report
+this as a successful judge verdict or an authenticated UI regression test.
+
+Ordinary data follow-ups use the main SQL pipeline. After relation classification,
+`question_resolver` converts the latest request and relevant topic context into
+one standalone `effective_question`. It uses the configured gate
+model through the tenant factory, with `QUESTION_REWRITE_TIMEOUT_SECONDS=30`
+including model resolution and at most one repair, and a 650-token output cap.
+New topics skip model rewriting. Older requests/SQL are omitted from generation
+once the request is resolved; the original chat question is preserved.
+
+Diagnostics add `question_rewrite_context`, model validation attempts and
+`question_rewrite_decision`. The compact inspector shows the standalone question,
+reused details with source quotations, and failed validation/clarification reasons.
+The model is not allowed to invent IDs or drop numeric details in the current
+message. Failed rewrites stop before retrieval and SQL execution.
+
+Domain refusal diagnosis: the original 0021/0022 migrations have been restored,
+0023/0024 form a single chain, and the shared metadata database is at 0024.
+Profiles now fingerprint every non-stale annotated table. An early `OUTSIDE`
+verdict requires a profile matching the current inventory and the assessed text;
+missing/partial/stale context proceeds to classification. The compact inspector
+shows `domain_rejection_deferred` and its reason. If this appears, check migration
+deployment and the profile produced by schema indexing; the twelve-description
+fallback is informational, not evidence that a requested business area is absent.
+The live repair checks included an Oracle employee SELECT returning one row;
+the full 1,691-pass suite retains the two documented join-path/recall failures.
+
+## Live follow-up regression replay
+
+Run from `api/` with the existing `.env`, live models and the ORBHRM datasource:
+
+```powershell
+.venv/Scripts/python.exe -X utf8 -m eval.followup_live --stage resolve
+.venv/Scripts/python.exe -X utf8 -m eval.followup_live --stage data
+.venv/Scripts/python.exe -X utf8 -m eval.followup_live --stage data --chain
+.venv/Scripts/python.exe -X utf8 -m eval.saved_followup_live --conversation <conversation-uuid>
+```
+
+`followup_live` is an ORBHRM-specific replay with controlled employee histories;
+`--chain` starts with a live lookup and consumes actual preceding model answers
+using chat's short recap projection. `--case F05` isolates a case. The resolve
+stage checks routing, relations, retained entity/date/measure and dropped scope;
+the data stage also compares governed results with independent Oracle queries.
+It calls the compiled graph directly and writes no chat/query-history rows.
+The allowlist consists of the tenant's non-stale annotated tables; this is an
+evaluation scope, not an authenticated HTTP permission benchmark.
+
+Domain-context exclusion regressions are `F20` (ambiguous prior person), `F21`
+(unrelated prior reply), and `F22` (marked-incorrect prior result). Their complete
+current questions must use fresh SQL with `new_topic`; `F23` checks unrelated
+medical knowledge and `F24` checks a numeric year clarification reply:
+
+```powershell
+.venv/Scripts/python.exe -X utf8 -m eval.followup_live --stage resolve --case F20 --case F21 --case F22 --case F23 --case F24
+```
+
+Inspect `domain_context_selection` and the domain `gate_context` in the
+correlated diagnostics to see included/pending counts, exclusion reasons and
+actual model input. Missing context is not a license to guess an entity. Earlier
+failed scorecards are retained; route, relation and SQL comparison failures are
+separate assertions.
+
+Population/leave regressions added for the screenshot incident are F25 (status
+distribution after a department query), F26 (implicit resigned-count follow-up),
+F27 (independent 2024 leave ranking), F28 ("annual" answers a pending leave-type
+question, including its legacy incorrect relation), and F29 (a complete status
+question abandons a pending leave clarification):
+
+```powershell
+.venv/Scripts/python.exe -X utf8 -m eval.followup_live --stage resolve --case F25 --case F26 --case F27 --case F28 --case F29
+.venv/Scripts/python.exe -X utf8 -m eval.followup_live --stage data --case F26 --case F27 --case F28
+```
+
+The runner now contains 27 cases; the screenshot repair replay selected cases,
+not a fresh all-27 scorecard. F28 additionally requires the approved catalog SQL
+path: coincidentally matching a winner using an unapproved Annual-to-Earned code
+is not semantic success. Leave reference totals are inclusive approved calendar
+days clipped to 2024, not application counts or payroll working days. Retained
+intermediate failures and optional-review timeout/latency evidence are in the
+tracked report. Historical intent-v9 scorecards do not measure intent-v10.
+
+`saved_followup_live` uses actual persisted employee results through the normal
+authorized loader, with strict default clearance and only PYEMPMAS/PYCODMAS
+permitted. It requires the selected conversation to belong to InsightX and the
+registered ORBHRM datasource. Complete results must record successful DuckDB
+computation; limited/truncated sources and absent fields must clarify without
+fresh datasource SQL. Diagnostics must be enabled for its computation checks.
+
+Timestamped JSON reports go to ignored `eval/results/`; raw rows are not written
+there. Questions, SQL and correlated diagnostic IDs are included. Narrative
+generation runs in the data stage, but wording accuracy is not scored. Date
+fragments in the resolve stage do not verify historical status data. The tracked
+run record and remaining limitations are in [FOLLOWUP_LIVE_2026_10_11.md](FOLLOWUP_LIVE_2026_10_11.md).
+
+## Compute explicitly within displayed rows using DuckDB
+
+The intent gold dataset now expects fresh SQL for ordinary answer follow-ups
+C007/C020/C024/C048/C064. C047 retains saved-result metadata scope; chart/export
+cases retain their previous routes. Earlier scorecards used the older labels:
+rerun the benchmark before claiming overall accuracy for intent-v9.
+
+`PREVIOUS_RESULT_INMEMORY_ENABLED=true` remains the default. Only questions
+explicitly scoped to displayed rows ("among these rows", "from that result") route to
+`previous_result_action` with `result_operation=answer`: an ephemeral DuckDB
+table computes totals, percentages, rankings and supported filters/groupings.
+The narrative model phrases the computed values; invalid numbers or missing
+labels use a deterministic answer instead. Table grants and masking are
+rechecked before reuse, and masked columns are omitted from DuckDB.
+
+Ordinary questions needing another period, absent columns or excluded rows use
+the main database. A refused explicit subset must not broaden to that database:
+the question resolver stops its SQL fallback with clarification. Exports/chart
+changes continue to reuse results. Computation has a 5-second budget; each model resolution/invocation
+has a 30-second budget. Configure these using `PREVIOUS_RESULT_INMEMORY_*`.
+
+Diagnostics record `previous_result_context`, `previous_result_schema`,
+`previous_result_execution`, `previous_result_phrasing`,
+`previous_result_outcome` and `previous_result_fallback`. The compact inspector
+shows the engine, SQL, computed row count and refusal/fallback reason. Original
+saved rows remain the source for subsequent follow-up questions.
+
+## Read-only ORBHRM datasource-context audit
+
+From `api/`:
+
+```powershell
+.venv/Scripts/python.exe -m eval.orbhrm_dialect_audit --output ../artifacts/dialect-review-2026-10-18/orbhrm-audit.json
+```
+
+Uses the existing HR registration by default (`--datasource-id` and `--tenant-id`
+can select another authorised ORBHRM registration). Credentials remain in memory.
+Records exact SQL, aggregate/catalog results, metadata relationships and UTC
+timestamps. Oracle runs in a read-only transaction with bounded connection/call
+timeouts. No model calls, seed updates or target writes occur. Inspect the
+reported `errors` list: an incomplete probe is not verification of its claim.
+The output deliberately excludes employee-level records but contains business
+metadata and aggregate distributions. Counts establish current storage patterns,
+not approval/status definitions or reporting defaults. See the 2026-10-18 Oracle
+context section in `NL_QUERY_PIPELINE.md` for the verified findings and limits.
+
+## Full live prompt trace (SQL and follow-ups)
+
+### Frozen before/after context benchmark (2026-10-24)
+
+**Latest-code remeasurement, completed 2026-10-25:**
+`artifacts/post-requirements-benchmark-2026-10-25/` freezes the newly modified
+application against the previous benchmark's verified **current** application
+and settings, using `--baseline-from`. This is not a replay of the original
+HEAD/v10 baseline. Both fresh arms use common live v11 metadata. The Gemini
+override, independent requirements, result judge and complete-review contract
+are part of the new package; Qwen is not the default judge. Thirty existing
+development questions have three repeats per arm (180 scheduled pipelines).
+`artifacts/post-requirements-test-2026-10-25/` separately freezes one pass over
+all 35 previously exposed test cases, with unchanged references and joint-verified
+question-essence grading. No application or model tuning accompanies measurement.
+The first two benchmark pairs completed with one isolated worker pair; a third
+pair finished in its original workers during a recorded handover. Remaining
+dispatch uses three isolated worker pairs, with a separate concurrent test worker.
+Latency is therefore operational evidence under shared load, not a throughput
+claim. Broken pipelines retain attempts and may restart; completed answers are
+checkpointed before evaluator reads, which cannot reroll generation.
+Combined results and evidence are under
+[`artifacts/post-requirements-2026-10-25/index.html`](../../artifacts/post-requirements-2026-10-25/index.html).
+Earlier reports and grades remain immutable. All 180 benchmark pipelines and
+all 35 test pipelines completed; final reference/identity checks passed.
+
+| Same-contract comparison | Previous application | Latest application |
+| --- | ---: | ---: |
+| Fresh paired benchmark, strict full-reference agreement | 38/90 (42.22%) | 42/90 (46.67%) |
+| Previously exposed test cohort, joint-verified question-essence agreement | 10/35 (28.57%) | 12/35 (34.29%) |
+
+The benchmark observed +4.44 percentage points, with case-clustered 95% interval
+[-2.22, 11.11] and case-majority exact paired p=0.5. First-attempt strict matches
+were 38/90 versus 41/90. Two current first attempts (H38-r2, H64-r3) were blocked
+by requirements, then restarted under the declared recovery policy; one recovery
+matched and one did not. All 182 attempts remain, with no completed mismatches
+rerolled and no postprocessing failures after SQL completion. These are fresh
+baseline results, so 38/90 does not replace the earlier saved 35/90 measurement.
+
+Against the immediately previous test run, gains are T06/T22/T27 and the loss
+is T31. The net +5.71-point difference has case-bootstrap 95% interval
+[-5.71, 17.14] and exact paired p=0.625. The older historical SQL comparison
+remains separate (four gains/two losses, p=0.6875). Neither comparison establishes
+a reliable broad accuracy gain. All 35 new test terminals executed SQL, with no
+full-pipeline restarts. All 134 historical value digests matched; the 35 new
+references and previous-current reference values also match unchanged.
+
+Gemini handled all 35 test intent requests with zero captured chat errors.
+Definitions loaded, but 31/35 cases had zero verified requirement bindings and
+four had one. No-proven-violation therefore does not mean full semantic coverage.
+The judge accepted 34/35 final outputs, of which only 12 match frozen references;
+one review was unavailable. Reference conflicts remain, so this is disagreement
+evidence rather than proof every rejected reference match is a business error.
+H38's blocked decoded-label grouping also exposes a potential physical-dimension
+equivalence gap requiring separate review; no runtime tuning accompanied testing.
+
+Resource use increased: under matched configured-six-worker load, median SQL
+pipeline time was 26.45s versus 36.99s; reported tokens across all benchmark
+attempts were 4,456,419 versus 7,584,469. Concurrent test/provider/database load
+precludes isolated latency attribution or throughput claims. Benchmark verification
+checked 182 attempts, 243 generation calls, 486 exact generation messages and
+3,196 links; test verification checked 610 exact messages and 797 links before
+packaging adds provenance links. All-model message validation and ZIP/private
+configuration checks are retained in the combined bundle's final checks.
+
+```powershell
+# From api/. New folders are required for preparation.
+.venv/Scripts/python.exe -X utf8 -m eval.context_benchmark prepare --out ../artifacts/post-requirements-benchmark-new --baseline-from ../artifacts/context-benchmark-2026-10-24/paired --repeats 3
+.venv/Scripts/python.exe -X utf8 -m eval.context_benchmark run --out ../artifacts/post-requirements-benchmark-new --concurrency 6 --gap 3
+.venv/Scripts/python.exe -X utf8 -m eval.context_test prepare --out ../artifacts/post-requirements-test-new
+.venv/Scripts/python.exe -X utf8 -m eval.context_test run --out ../artifacts/post-requirements-test-new
+```
+
+The **same 27-case continuity adjudication** is now also updated in
+[`post-requirements-adjudication-2026-10-25/index.html`](../../artifacts/post-requirements-adjudication-2026-10-25/index.html).
+It retains the original H38/H41/H55 exclusions and question contracts, using
+the actual saved live outputs from both new benchmark arms. No additional
+generation, reference edits or pipeline tuning accompanied adjudication.
+
+| Same 27-question continuity contract | Matches | Rate |
+| --- | ---: | ---: |
+| Historical accepted measurement | 18/27 | 66.67% |
+| Earlier published current measurement | 56/81 | 69.14% |
+| Fresh rerun of that previous application | 63/81 | 77.78% |
+| Latest application | 61/81 | 75.31% |
+
+Latest repeat counts are 20/27, 21/27 and 20/27. The latest-versus-fresh-control
+difference is -2.47 percentage points, with case-clustered 95% interval
+[-7.41, 2.47]. Its +8.64-point difference from historical has interval
+[-2.47, 22.22]. Neither establishes improvement. The earlier 56/81 measurement
+must not substitute for the fresh 63/81 control when assessing this change.
+This continuity metric differs from the 30-case strict benchmark and the
+35-case test contract. Optional representation scores remain separate.
+
+Historical replay evidence is reused unchanged from the earlier adjudication;
+historical SQL was not executed again for this update. All 27 reused references
+equal the new benchmark's final live-rechecked references. Verification checks
+189 hash-bound decisions, 209 historical value digests, source hashes and local
+report links. Agent review is not independent blinded business-owner approval.
+Two supplementary matcher aliases (`currently_on_hold`, `eligible_leave_type`)
+recognize existing negative-answer/code-label proofs without changing continuity
+rules. Focused tests cover both aliases and reject different identities/values.
+
+```powershell
+# From api/. Rebuild the saved-output adjudication; no model or datasource calls.
+.venv/Scripts/python.exe -X utf8 -m eval.context_adjudication_report --out ../artifacts/post-requirements-adjudication-2026-10-25
+.venv/Scripts/python.exe -m pytest tests/test_context_adjudication.py tests/test_context_benchmark.py -q
+```
+
+`eval.context_benchmark` evaluates the existing 30-case ERA benchmark cohort,
+with three repeated trials per arm (180 scheduled pipelines). It freezes the
+working application and HEAD into separate import trees and checks the actual
+loaded application path/hash before a worker can run. Both arms share the same
+tenant models, metadata, indexes, code domains, examples and query rules. The
+baseline replays archived v10 dialect/freshness in process; the shared live
+datasource remains v11. This is a combined code/configuration/curation comparison,
+not an attribution to prompt order alone. These are previously measured
+development cases, not an unseen held-out set; exact example overlap and
+reference ambiguity/quality flags are reported. No application tuning is allowed
+in response to these measurements.
+
+```powershell
+# From api/. Use a fresh folder; prepare refuses to overwrite a plan.
+.venv/Scripts/python.exe -X utf8 -m eval.context_benchmark prepare --out ../artifacts/new-context-benchmark --repeats 3
+.venv/Scripts/python.exe -X utf8 -m eval.context_benchmark run --out ../artifacts/new-context-benchmark --concurrency 2 --gap 3
+# Re-running run resumes incomplete trials; completed mismatches are skipped.
+.venv/Scripts/python.exe -X utf8 -m eval.context_benchmark_report --out ../artifacts/new-context-benchmark --full
+.venv/Scripts/python.exe -X utf8 -m eval.context_benchmark_verify --out ../artifacts/new-context-benchmark --recheck-live-references
+```
+
+References execute before model calls. Oracle identifiers are normalized and
+nonexecutable comments removed through the SQL parser; all predicates remain.
+H76's reference comment containing the word "Delete" triggered the production
+regex guard during the initial preflight. The rejected preflight is retained;
+the evaluator removes comments rather than weakening the runtime safety guard.
+Multiple statements and real writes still fail reference preparation.
+
+The primary metric uses the existing strict matcher and complete row association
+on symmetrically re-executed raw SQL results. Governed user-visible results are
+scored separately; column subsets and partial numeric agreement are diagnostics,
+not strict passes. Empty references are labelled and a nonempty-reference
+breakdown is retained. Pipeline errors receive bounded fresh-session retries;
+all attempts and first-attempt availability remain visible. An accepted result
+mismatch is never rerun to seek a preferred outcome. Source, model, metadata,
+connection and index identities are checked around each run; references are
+executed again after the benchmark to detect target-data drift.
+
+`artifacts/context-benchmark-2026-10-24/paired/` records a scheduling amendment:
+the first four pairs were serial; remaining matched pairs use two isolated
+workers concurrently. Accuracy comparisons remain paired by case/repeat, and
+latencies are separated by load group. No production-throughput claim follows.
+Reports include per-repeat score spans, case-majority gains/regressions, an exact
+paired test on case-majority outcomes and a bootstrap interval clustered by case
+(not 90 independent questions). A delta inside the observed repeat span or an
+interval spanning zero is reported as unresolved. Captured callbacks preserve
+actual model messages and available token usage; no provider-cost estimate is
+invented. Local environment values/credentials never enter source snapshots.
+
+The completed 24 October run recorded 180 completed trials, including 177 SQL
+terminal paths and three clarification responses. Four failed attempts remain
+alongside their fresh retries (184 attempts total); first-attempt completion
+was 88/90 in each arm. Strict results by repeat were baseline 8/6/8 and current
+12/10/13. No completed mismatch or clarification was regenerated for a preferred
+answer, and no reference was rewritten.
+
+| Measurement | Baseline | Repaired |
+| --- | ---: | ---: |
+| Strict full-reference matches | 22/90 (24.44%) | 35/90 (38.89%) |
+| Matches on nonempty references | 13/81 | 29/81 |
+| Column-subset outcomes, excluded from primary passes | 4 | 10 |
+| Median initial generation payload, characters | 94,939 | 57,812 |
+| Median selected tables | 15 | 3 |
+| Median matched concurrent-load SQL pipeline, seconds | 34.25 | 40.83 |
+| Reported model tokens, all attempts | 3,952,788 | 4,872,882 |
+| Mean reference-column coverage | 89.73% | 84.10% |
+
+The observed gain is 14.44 percentage points, with five case-majority gains and
+one reference-agreement regression. The case-clustered 95% interval is
+0.00–28.89 points, including zero; the exact majority-pair p-value is 0.21875.
+This remains an uncertain development-cohort result. H64's regression is an
+output-shape disagreement: an inner-join reference returns no hold, whereas a
+left-join generated answer explicitly says the employee is not currently on
+hold. The score remains unchanged; this observation is recorded separately
+after measurement. Fifteen cases carry predeclared reference cautions and
+seventeen overlap exact stored negative-example questions; none overlap an
+exact positive-example question. Prior development exposure still applies.
+
+Prompt size fell 39.1%, but matched median latency rose 19.2% and reported token
+usage rose 23.3%, including failed attempts. Active critic reviews and retries
+matter to resource use. Critic pass/verified-fix verdicts preceded some Oracle
+CTE-field errors; H43 needed fresh attempts in repeats one and two and did not
+strictly match in any repeat. Do not interpret the critic verdict as execution
+or business proof, or the lower column coverage as semantic neutrality.
+
+Final live verification re-executed all thirty references unchanged and passed
+scope/model/metadata/index identity checks. Offline verification passed for
+184 attempts, 229 generation requests, 348 exact messages and 816 local report
+links, with no postprocessing failure that rerolled already completed SQL.
+`paired/index.html` links thirty question reports, `trials.csv`, actual initial
+prompt/example diagnostics, all events, references and frozen source trees.
+`verification.json` and `reference-recheck.json` retain final checks; browser
+visual QA is not claimed. Focused benchmark-contract tests passed 21/21.
+
+### Comparable 27-case adjudication (2026-10-24)
+
+The earlier 66.7% was **adjudicated question-essence agreement on 27 cases**,
+not full-reference-column agreement on thirty. The subsequent impact run's
+strict primary metric does not replace that historical accuracy contract.
+`artifacts/context-adjudication-2026-10-24/` restores the same H38/H41/H55
+exclusions and reviews all three saved live repeats in both fresh arms, with
+189 explicit decisions: 162 fresh outputs and 27 historical accepted queries.
+No models are asked to regenerate a preferred answer. The historical 27 SQL
+statements and all 27 references were also re-executed live: references remain
+unchanged, canonical reference SQL agrees, and 209 archived reference/generated
+column-value digests match after integral numeric serialization normalization.
+Column digests establish value provenance, not joint-row correctness.
+
+The main **continuity** view requires the requested values and joint row sets,
+while allowing omitted unasked fields, established clock/date presentation and
+a count conveyed by a complete matching list. Identity/value associations and
+rank ordering are checked; a case ID or unchanged row count is insufficient.
+Each judgement is bound to the exact question, reference, generated rows, SQL
+and requested-field contract. There are no new exclusions or golden edits.
+
+| Continuity adjudication | Matches | Rate | Counts by repeat / 27 |
+| --- | ---: | ---: | --- |
+| Historical accepted pruning, published | 18/27 | 66.67% | 18 |
+| Historical accepted pruning, re-audited | 18/27 | 66.67% | 18 |
+| Reconstructed contemporaneous legacy control | 34/81 | 41.98% | 12, 10, 12 |
+| Current repaired application | 56/81 | 69.14% | 19, 18, 19 |
+
+Against the historical accepted configuration, the observed difference is
+**+2.47 percentage points**, with case-clustered 95% interval **[-13.58, 19.75]**
+and exact case-majority paired p=0.6875. Improvement over the earlier 66.7% is
+not established. The larger +27.16-point difference against the reconstructed
+contemporaneous legacy control (interval [8.64, 44.44], p=0.0215) is a different
+comparison; that control is not the historical accepted pruning configuration.
+Historic/current settings are not held identical: the prior report records a
+GPT-OSS critic and provider pin, while actual current critic requests use GLM
+and the fresh experiment did not pin upstream routing. This is comparable
+cohort/scoring evidence, not a context-only causal ablation or production rate.
+
+The historical total conceals two offsetting corrections. H06's saved digest
+and replay both show **09:41**, against reference **09:11**; its old formatting
+upgrade was stale even though both outputs had one row. H44 returns exactly
+the requested **84 late days and 83.76 late hours**; requiring an unasked average
+incorrectly rejected it. The historical files remain unchanged and both old
+decisions are visible alongside their re-audits.
+
+A separate optional representation view accepts an explicit no-active-hold
+answer instead of an empty result (H64), a verified LV suffix with matching
+decoded leave labels (H68), and historical H56's complete count-plus-LISTAGG of
+names instead of separate employee rows. These decisions apply to every version
+where relevant. That view gives **19/27 = 70.37% historical** versus **60/81 =
+74.07% current** (20/27 in each repeat), difference +3.70 points, interval
+[-8.64, 17.28]. It remains supplementary rather than silently changing the
+continuity headline. A count-only promotion answer still fails the requested
+"who" part, and a different cutoff or wrong late-hours value is never excused
+as formatting.
+
+`eval.context_adjudication` prepares immutable result copies and evidence
+proposals; it does not invent approvals. `--historical-live` executes missing
+historical SQL/reference pairs, checking the original scope identity. Explicit
+agent-reviewed decisions live in `review-decisions.json`; they are not
+independent blinded human review or database-owner approval. Reproduce checks
+and reports over the prepared, reviewed evidence with:
+
+```powershell
+# From api/; preserves all original benchmark outcomes.
+.venv/Scripts/python.exe -X utf8 -m eval.context_adjudication_report --out ../artifacts/context-adjudication-2026-10-24
+.venv/Scripts/python.exe -m pytest tests/test_context_adjudication.py tests/test_context_benchmark.py -q
+```
+
+The report links all twenty-seven case pages, original/reference SQL, actual
+raw rows, every decision and its proof, historical replay, source manifest and
+verification. Checks passed for 351 source files, 189 judgements, 209 archived
+value-column digests and 276 local report links; 28 targeted evaluator tests
+passed. The working application still matches its frozen benchmark source.
+Earlier strict reports/bundles remain unchanged as a distinct
+measurement. The new contract tests include the same-row-count/wrong-cutoff
+counterexample and swapped employee/value associations. No browser visual QA
+is claimed.
+
+### Frozen 35-case test remeasurement (2026-10-24)
+
+`eval.context_test` runs one current-system pass on the existing T01–T35
+cohort, with frozen application imports/settings, real tenant models and Oracle,
+exact request/response captures, node/component traces and raw/visible results.
+This cohort was already measured on 23 October; it is **not pristine held-out
+data**. Preparation verifies the recorded dataset hash and exclusive test roles,
+and appends this access to `eval/splits.jsonl`. Resuming `run` continues the same
+access and never regenerates a completed response. Test outcomes must not be
+used to tune prompts, examples, rules or application code.
+
+The primary comparison uses the historical automatic question-essence rules
+plus joint-row verification of accepted answers. Full-reference and governed
+visible-output agreement remain separate. A completed clarification counts as
+a non-match, not an infrastructure retry. Broken pipelines retain every attempt
+and restart; completed graphs are checkpointed before evaluator reads so a
+grading/read failure cannot trigger a new model answer. All 35 cases, including
+ambiguous cases, remain in the denominator. There are no presentation exceptions
+or reference edits in this test measurement.
+
+```powershell
+# From api/. Use a NEW output folder for a new, explicitly requested exposure.
+.venv/Scripts/python.exe -X utf8 -m eval.context_test prepare --out ../artifacts/context-test-2026-10-24
+.venv/Scripts/python.exe -X utf8 -m eval.context_test run --out ../artifacts/context-test-2026-10-24
+# Replays saved historical SQL, not historical model generation.
+.venv/Scripts/python.exe -X utf8 -m eval.context_test history --out ../artifacts/context-test-2026-10-24
+.venv/Scripts/python.exe -X utf8 -m eval.context_test report --out ../artifacts/context-test-2026-10-24
+```
+
+`scoring-amendment.json` records an evaluator correction discovered while
+checking the historical replay: the helper-name regex interpreted `no` inside
+`staff_with_no_absence` as an identifier marker and selected no requested fields.
+For a nonempty reference with zero selected fields, joint verification now
+requires **all** reference columns. This cannot broaden full-reference agreement.
+It restores the identical scalar answer in historical T24, is applied to both
+versions, and preserves original worker grades in `graded-results.json`.
+No completed model output was regenerated for this evaluator correction.
+The historical replay reproduces all 134 archived reference/generated
+column-value digests and the published 10/35 under joint verification.
+The same guard prevents a false positive on current T24: its count is **87**
+against the unchanged reference/historical count **49**, despite the historical
+automatic helper-name heuristic labelling it `EQUIVALENT`. Wrong counts are not
+presentation differences and receive no headline credit.
+
+**Completed live result:** historical **10/35 (28.57%)**, current **10/35
+(28.57%)**, with two gains (T05, T13) and two losses (T24, T27). The paired
+difference is 0.00 percentage points, case-bootstrap 95% interval [-11.43, 11.43],
+exact paired p=1.0. There is no measured net improvement on this cohort.
+Current full-reference and governed-visible agreement are also 10/35. All 35
+terminal responses completed in 35 attempts: 34 executed SQL and one unrelated
+clarification on T22. No pipeline restart or completed-output reroll occurred.
+One match, T13, is a both-empty result; nonempty-reference agreement is 9/34.
+All 35 final reference rechecks and context/model/index identity checks passed.
+Application source, settings and identity also match the earlier paired run's
+current arm; no test-driven application or configuration change was made.
+
+| Domain | Current reference matches |
+| --- | ---: |
+| Employee | 4/11 |
+| Leave | 4/9 |
+| Attendance | 1/9 |
+| Absence applications | 0/4 |
+| Movement | 1/2 |
+
+The actual calls include 44 GLM generator requests and 36 GLM critic requests.
+Thirty-five lightweight Granite requests were rejected as an invalid OpenRouter
+model ID and the existing intent verifier fallback proceeded. Critic terminal
+verdicts were 22 pass, 4 verified-fix, 6 skipped-simple, 1 fail-final,
+1 skipped-budget and 1 uncalled clarification. Nineteen pass/verified-fix cases
+still disagree with references; critic approval is not semantic proof.
+Median pipeline time is 33.20 seconds; median first-generation payload is
+46,987.5 characters and median selected tables is two. Reported usage totals
+1,468,462 tokens across 252 responses with usage; these are not an isolated
+latency/cost comparison with the historical run. There are no exact-question
+positive-example or known-mistake overlaps in the captured metadata snapshot.
+
+`artifacts/context-test-2026-10-24/index.html` links all 35 reports, actual
+reference/generated SQL, organized complete messages, raw/visible rows,
+chronologies, component traces, original/final grades, CSV, source/scope checks
+and the test access log. Offline verification checked 288 frozen source files,
+560 exact captured message downloads and 750 local links; 33 evaluator tests
+passed. Browser visual QA and independent business adjudication are not claimed.
+
+Reports preserve current datasource/reference convention disagreements instead
+of silently fixing the goldens. In particular, current v11 division/department
+and rank definitions differ from some older references, and current attendance
+rules use raw punches rather than automatically trusting PYATNYER summaries.
+These numbers therefore measure agreement with frozen references, not independent
+business-owner approval. Historical/current model routing and critic settings
+differ, and one pass cannot measure run-to-run variance.
+
+#### Post-test diagnostic review (2026-10-24; proposals at the time of review)
+
+Read-only inspection of the saved evidence found issues beyond a low aggregate
+score. No additional model/datasource runs, application changes or historical
+report/grade edits accompanied this review.
+
+- The optional planner-backed critic contract was **off**, with zero bound
+  requirements in all 35 states. `plan_mode=off`, `plan_critic=false` and
+  `sufficiency=false` do not describe an active verified answer contract.
+  The existing checker is narrow even when enabled; it is not a full HR
+  measure/population/grain compiler. Merely enabling the sufficiency flag
+  cannot register its currently unregistered graph node.
+- The `code_domain_grounding_enabled=false` setting disables an additional
+  legacy generator block, **not all grounding**. The separate structured
+  `ground_question` path still supplied code-domain text in 13 cases. However,
+  none of the saved states had resolved business-term bindings. Available
+  vocabulary and enforceable column-specific meaning are different properties.
+- Thirteen of the 25 mismatches had every reference table in selected context.
+  Table presence does not prove column sufficiency, but table pruning alone
+  cannot explain these cases. Twelve lacked a reference source, including
+  deliberate summary-to-punch policy differences and T22's early clarification;
+  those cannot all be labelled retrieval failures either.
+- T15 asks for employees awaiting approval, but generated application-level
+  rows with `PYLEVSTS IN ('RAS','APR')`; approved applications are not pending.
+  Its critic was skipped-simple. T13 used `PYLEVTYP='MT001'` despite a prohibition
+  on that fallback in the actual transmitted prompt, yet passed because both
+  result sets were empty. Execution agreement is not semantic verification.
+- Some references need independent review: T28 asks for approved applications
+  but returns every status; T29's pending question also references all statuses.
+  T23 silently fixes the shift's effective date to 2024-06-30; T12 freezes
+  "last year" to 2024. Ranking questions also introduce unasked reference limits.
+  These are evaluation-contract concerns, not automatic approval of generated SQL
+  or grounds to silently increase the historical/current score.
+
+Proposed order: validate provider/model compatibility and capture resolved
+per-stage model settings; obtain approved, versioned business definitions and
+explicit evaluation clocks; strengthen column-specific value bindings and
+verified measure/grain/population/date requirements; validate these in shadow
+before enforcing proven violations; reuse tested datasource-specific SQL
+fragments for complex attendance/leave definitions. Preserve advisory LLM-critic
+failure handling rather than blocking on every model opinion. Then ablate
+retrieval budgets, example selection and critic/model alternatives separately
+on development data. Preserve this exposed cohort as diagnostic evidence and
+use independently prepared fresh held-out cases for the next frozen evaluation.
+No accuracy gain is established for these proposals.
+
+#### Definitions, enforceable requirements and result judge implementation (2026-10-24)
+
+The follow-up implementation is described in
+[`NL_QUERY_PIPELINE.md`](../../NL_QUERY_PIPELINE.md#approved-definitions-and-answer-verification-2026-10-24).
+It fixes the private environment's stale Ollama intent-model override; actual
+live requests now use `google/gemini-2.5-flash` through OpenRouter. Tenant SQL
+generation and result judging both use the configured SQL model, observed here
+as `z-ai/glm-5.3-flash`. Model selection still passes through the tenant factory.
+
+Current scoped annotations supply business descriptions, grain, synonyms and
+column semantics with provenance. Their presence is not business-owner approval.
+Pending-review and unverified meanings cannot become mandatory bindings.
+The independent requirements stage resolves supported question claims against
+visible metadata; proved SQL violations receive one revision and then block
+execution. This is a narrow verifier, not a complete HR grain/population compiler
+or a resolution of conflicting leave/attendance definitions. The old optional
+planner-backed critic contract remains separate from the LLM semantic critic.
+
+The new judge receives governed result rows (at most 20), SQL, question,
+annotations, code grounding and current guidance. Default threshold is 0.8,
+with one generation revision for a low score with concrete issues. Every retry
+passes the existing guards again. Invalid/unavailable reviews never trigger a
+blind reroll; exhausted or unavailable reviews produce explicit warnings.
+Prior reviews accompany revisions to expose contradictory reviewer claims.
+Scores are model opinions, not calibrated correctness probabilities.
+
+Evidence is retained in
+[`artifacts/requirements-live-2026-10-24/index.html`](../../artifacts/requirements-live-2026-10-24/index.html):
+
+- Twelve completed production-graph development probes across four successive
+  versions of H01/H04/H13, using actual tenant metadata/models and Oracle.
+  Latest history-aware reviews scored 0.85/0.95/0.90; H04 exercised one judge
+  revision. Earlier unavailable reviews and an H01 status-filter reversal remain
+  visible. These selected iterative probes establish no accuracy gain.
+- The first prototype captured real node outputs but bound some model imports
+  before instrumentation; its missing generator/judge messages are disclosed,
+  not reconstructed. Subsequent rounds capture actual messages and responses.
+  Each round's manifest records its source hashes; later preview/scope repairs
+  mean the iterations are not one frozen-code benchmark.
+- A real SQL-preview failure exposed an obsolete scaffold's uninitialized
+  `selected` variable. The repaired preview succeeded, with shared definitions
+  and requirements, without executing generated SQL or running the result judge.
+  Both attempts remain in `preview-H04/`.
+- A final metadata-only scope probe permitted only PYEMPMAS despite two selected
+  tables: 86 columns loaded, including 73 enriched business descriptions. Unit
+  checks also cover empty grants and case-distinct identifier grants.
+- The combined relevant suite passed **548 tests**, with two explicitly
+  deselected failures independently reproduced against the frozen pre-change
+  application: an expectation that the legacy retrieval-sufficiency node is
+  registered, and a default-setting assertion overridden by the local legacy
+  code-grounding flag. Sanitized logs retain those failures. Mocked graph tests
+  verify regeneration, repeated guards, and publication of only the final rows.
+
+No new held-out accuracy result is claimed. The previous 35-case test, paired
+benchmark, adjudication reports, reference SQL and historical grades are unchanged.
+Business-definition conflicts and reviewer consistency remain limitations.
+
+From `api/`, new live development evidence requires a new output folder:
+
+```powershell
+.venv/Scripts/python.exe -X utf8 -m eval.requirements_live --out ../artifacts/requirements-live-new --ids H01,H04,H13
+# Offline report generation; no model or datasource requests.
+.venv/Scripts/python.exe -X utf8 -m eval.requirements_live_report --out ../artifacts/requirements-live-new
+.venv/Scripts/python.exe -m pytest tests/test_answer_requirements_and_judge.py tests/test_reasoning_steps.py -q
+```
+
+These probes invoke the production graph/service directly, not authenticated
+HTTP/UI, every permission combination, exports or previous-result reuse.
+They do not write feedback or query-history records. Local evidence contains
+the business data explicitly requested for review.
+
+#### Separate Qwen judge comparison (2026-10-24)
+
+The requested Qwen model resolves in the live OpenRouter catalog as
+`qwen/qwen3-coder-30b-a3b-instruct`, with structured-output support. The existing
+`RESULT_JUDGE_MODEL_OVERRIDE` routes it through the tenant factory's SQL provider
+without changing the generator. The setting is provider-specific, not a provider
+switch. Unit coverage exercises both the empty override and Qwen override.
+
+[`artifacts/qwen-judge-2026-10-24/index.html`](../../artifacts/qwen-judge-2026-10-24/index.html)
+retains two phases of four frozen-input reviews and two three-case live graph
+phases using H01/H04/H13. The first review schema allowed omitted arrays and
+Qwen emitted only scores. The corrected schema requires explicit `issues` and
+at least one evidence limitation. Score-only/incomplete reviews become unavailable;
+they do not trigger blind rerolls. Both schema versions and all outcomes remain.
+
+The replay runner sends the exact saved system/user content and governed samples
+from `requirements-live-2026-10-24/history-aware`, records actual Qwen responses,
+and does not generate or execute SQL. The second phase changes the output schema,
+not the captured message content; the full live phase also uses the clarified
+system contract. These are disclosed iterative probes, not a frozen accuracy
+comparison. Second-review inputs retain prior-review context, so they are not
+blind independent adjudications.
+
+Qwen's complete reviews contained concrete SQL-text errors: H04's lookup company
+and LV predicates were claimed missing despite being in JOIN ON; the revised
+H04 query was criticized for a PYLEVDEF join it no longer contained; H13 was
+criticized for a missing exclusive year-end bound that was present. The offline
+`review-assessment.json` preserves the reviewed SQL and checks those facts.
+Different model weights do not prove reduced bias or correctness. The local
+override is restored after experimentation; Qwen remains selectable for further
+comparison rather than replacing the default judge on this evidence.
+
+All six live graph probes completed without a final pipeline error. With the
+complete-review contract, H01 ended `low_score_final` at 0.4 (151 returned rows),
+H04 ended `unchanged` at 0.75 (16 rows), and H13 ended `low_score_final` at 0.4
+(one row), each after one judge revision. H13 also exercised recovery from an
+Oracle execution error. These final warnings are not counted as approvals or
+evidence that the returned SQL is wrong. The new report verifies 128 exact
+messages, 16 judge samples capped at 20 rows, and 172 local links across 14
+retained outcomes. Full live runs regenerate SQL and retrieve context anew, so
+only the saved-input replay holds the reviewed SQL/context/sample fixed.
+
+The post-change focused suite passed **71 tests**, including both override paths,
+incomplete-review rejection, bounded retries and final-only result publication.
+The original benchmark/test/adjudication grades and artifacts remain unchanged.
+
+```powershell
+# From api/. A process-local judge selection; generator configuration is unchanged.
+$env:RESULT_JUDGE_MODEL_OVERRIDE = 'qwen/qwen3-coder-30b-a3b-instruct'
+.venv/Scripts/python.exe -X utf8 -m eval.judge_comparison --source ../artifacts/requirements-live-2026-10-24/history-aware --out ../artifacts/qwen-replay-new
+.venv/Scripts/python.exe -X utf8 -m eval.requirements_live --out ../artifacts/qwen-live-new --ids H01,H04,H13
+Remove-Item Env:RESULT_JUDGE_MODEL_OVERRIDE
+# Offline rendering of the retained comparison folder:
+.venv/Scripts/python.exe -X utf8 -m eval.judge_comparison_report --out ../artifacts/qwen-judge-2026-10-24
+```
+
+### Context-management repair replay (2026-10-24)
+
+`artifacts/context-fixes-2026-10-24/` retains successive live iterations,
+including unsuccessful attempts, with original reference SQL beside actual
+generated SQL. `compact-v3` contains the twelve-case repaired cohort; `wide-v3`
+is a three-case table-budget comparison under the same v11 dialect; `live-6`
+and `compact-v2` retain the defects found during iteration. `runtime-final`
+is a separate three-case smoke run using the actual local environment, without
+settings overrides. These selected/repeated diagnostics are not a production
+accuracy estimate. Examples overlap several questions; candidate provenance
+and actual selection are visible in every report.
+
+The local environment and example profile enable pruning, hierarchical fusion,
+graph completion, selective context, `SQL_PROMPT_LAYOUT=context_v3`, a soft
+six-table ranking budget and the 12,000-character whole-query-rule budget.
+Source `retrieval_table_top_k` remains 12 for deployments without an explicit
+profile: compact behavior is an opt-in setting, validated here for ERA HR DB,
+not a claim about every registered datasource. Existing API processes must
+reload configuration to use changed environment values. Retry DDL/validation
+restores full column detail. Necessary authorized dependencies can exceed six.
+
+```powershell
+# From api/. Dry-run scoped dialect candidate (v11 is already installed here).
+.venv/Scripts/python.exe -m eval.apply_orbhrm_context
+# Apply only after reviewing the tracked candidate and previous version;
+# backs up the previous dialect and bumps the datasource cache context version.
+.venv/Scripts/python.exe -m eval.apply_orbhrm_context --apply --out ../artifacts/new-dialect-installation
+# New evidence folder; this command calls real tenant models and Oracle.
+.venv/Scripts/python.exe -X utf8 -m eval.context_audit_live --out ../artifacts/new-context-audit --cases E01,E04,E11 --attempts 3 --pause 5
+# Optional --settings-json supplies only whitelisted process-local experiment flags.
+.venv/Scripts/python.exe -X utf8 -m eval.context_audit_report --out ../artifacts/new-context-audit
+.venv/Scripts/python.exe -X utf8 -m eval.verify_context_audit --out ../artifacts/new-context-audit
+# Overview for the retained named iterations (requires their rendered summaries).
+.venv/Scripts/python.exe -X utf8 -m eval.context_fix_summary --out ../artifacts/context-fixes-2026-10-24
+```
+
+Resume an incomplete case with the same output folder and `--cases`; completed
+cases are skipped unless `--rerun-completed` is explicit. A fresh attempt gets
+its own directory; failures after transaction cleanup also restart the entire
+graph. The manifest hashes capture-start source; newer attempts additionally
+record application-file hashes. Changes made after capture are listed by
+offline source verification, rather than claiming the current tree is identical.
+
+The reader preserves real system/user roles, decoded section order and exact
+UTF-8 message downloads. Verification checks those bytes against model events
+and all local report links; it is not browser visual QA. Missing final state on
+an aborted attempt is labelled, not replaced with a fabricated state. Generated
+rows undergo normal masking while evaluator references are raw reads; strict
+mismatches involving masked cells remain mismatches, with the comparison
+boundary explained. Several goldens use older designation/division/status
+definitions; they were not rewritten to improve the score.
+
+Verification evidence distinguishes focused contract tests, broader tests and
+live runs. The baseline broader run uses an extracted HEAD snapshot with the
+same local configuration and excludes the same three live PostgreSQL/HTTP
+integration modules. Existing baseline failures remain visible; a failed broad
+suite is never described as passing. See `NL_QUERY_PIPELINE.md`'s 2026-10-24
+repair rationale and the artifact overview for measured results and limitations.
+
+### Current context-assembly audit (2026-10-23)
+
+`eval.context_audit_live` captures the current compiled graph against the live
+`ERA HR DB` registration, with real tenant models and read-only Oracle queries.
+It supplies reference SQL only to the evaluator, never to graph state. Twelve
+employee/leave/attendance cases retain loaded runtime flags; E13–E15 explicitly
+probe pruning or legacy grounding. These are selected diagnostics, not an
+unbiased accuracy benchmark or an authenticated HTTP/UI test. Table scope is
+unrestricted, with no sensitive-data clearance; query/chat history is not
+inserted, but ordinary model-usage accounting and normal index maintenance can
+run. No model responses, SQL faults or domain fixtures are substituted.
+
+```powershell
+# From api/. Choose a new output directory for a new audit.
+.venv/Scripts/python.exe -X utf8 -m eval.context_audit_live --out ../artifacts/context-audit-live-2026-10-23 --pause 15
+# Separate, labelled hierarchical-context probes; retain earlier attempts.
+.venv/Scripts/python.exe -X utf8 -m eval.context_audit_live --out ../artifacts/context-audit-live-2026-10-23 --cases E13,E14,E15 --hierarchical-probes --rerun-completed --pause 15
+# Offline rendering/packaging; no model or target calls.
+.venv/Scripts/python.exe -X utf8 -m eval.context_audit_report --out ../artifacts/context-audit-live-2026-10-23 --zip
+```
+
+Each attempt saves actual model message roles/content and visible outputs,
+embedding input texts/dimensions, component inputs/returns, node timings,
+credential-free final state, reference results and strict result comparisons.
+The renderer adds per-field stored-versus-rendered annotation audits, actual
+pruner decisions, candidate/selected examples, confirmed findings, domain/rule
+context, and per-attempt application logs including transformed executed SQL.
+Candidate eligibility reconstruction is labelled offline; it does not invent
+embedding ranks. An assembled critic prompt is distinguished from a prompt
+actually transmitted to a model. Hidden reasoning and provider/SDK-internal
+behavior are outside the trace.
+
+Failed full-pipeline attempts remain beside reruns; completed result mismatches
+are retained rather than rerun to obtain a desired score. A final analyzer plus
+executor completion establishes pipeline availability, not SQL correctness or
+successful semantic review. Explicit feature probes change process-local flags
+only and must not be pooled with the natural-runtime cases. Reusing an output
+folder resumes its cases, so use a fresh folder when changing datasource or
+application source/configuration; consult the manifest and per-attempt settings.
+
+The first live attempts exposed loaded configuration differences from source
+defaults: pruning, hierarchical fusion, graph-first and selective context were
+off, while integrated code-domain context was still populated independently of
+the older grounding flag. Hard-path semantic review returned `skipped_error`
+because its `get_chat(timeout=...)` call is incompatible with the current
+factory signature. These are observed runtime findings, not repaired behavior.
+See the generated audit's index, raw logs and exact configuration before drawing
+conclusions about newer annotation injection or reviewer availability.
+
+The retained audit completed all **18 live pipeline executions** across **15
+HTML reports** (12 natural-runtime cases and three reports retaining both
+feature-probe configurations). It captured 157 application chat requests with
+157 terminal callbacks. Offline evidence checks found all 131 checked nonempty
+schema/example/failure/dialect/rule/domain blocks in the corresponding actual
+generation prompts; the snapshotted context-bearing metadata tables remained
+unchanged. All executions reached the result analyzer, while reference
+mismatches and critic `skipped_error` outcomes remain explicit. This validates
+capture/assembly on this cohort, not the relevance or semantic truth of every
+injected instruction. `verification.json` records the checks and the absence of
+a connected browser for visual QA.
+
+**Offline report readability update (2026-10-24).** The renderer now displays
+decoded messages with their real roles, ordered prompt sections, individual
+schema tables and example/finding cards. Exact UTF-8 message downloads and
+SHA-256/character-range display maps preserve the original content; raw message
+envelopes remain available separately. This re-render does not rerun models or
+change captured application behavior. Selection diagnostics distinguish empty
+candidate pools from exclusions and weak topical matches. In particular E11's
+exact stored attendance-rate example was excluded because `_tables_in` counts
+Oracle's built-in `DUAL` as an out-of-manifest table. The confirmed-finding
+path's broad shared-table selection is separately visible. These runtime
+retrieval issues are documented, not repaired by changing the HTML display.
+
+Run from `api/` with the existing tenant configuration:
+
+```powershell
+.venv/Scripts/python.exe -X utf8 -m eval.prompt_trace_live --pause 20 --timeout 420
+```
+
+This diagnostic runner executes five sequential graph turns against the active
+`HR Database`: a standalone late-arrival count, its April follow-up, a top-three
+employee ranking, its February/top-two correction, and a Medical Leave
+application-count probe. Follow-ups consume the actual preceding output, with
+the same recap/SQL/routing projection as chat. Each turn includes real model
+calls, target SQL execution, visualization and narrative stages, followed by an
+independent read-only reference query. No chat/query-history rows are inserted;
+normal model-usage accounting still runs. This is graph-level evaluation, not
+an authenticated HTTP/UI test. Reference queries adapted from golden cases are
+labelled; their execution is not a new curated-dataset approval.
+
+The constructor callback records every application chat invocation reaching
+the factory, including direct `ainvoke`/`astream` calls that intent-only
+`model_request` diagnostics miss. Actual system/user/assistant message roles and
+complete content, visible responses/errors, model identity and graph node are
+written incrementally. Embedding calls record their input texts and returned
+dimensions, without vector dumps. No client configuration, credentials or hidden
+reasoning is exported. Provider-internal prompts and SDK-internal HTTP retries
+are outside this application-message trace. SQL generation currently sends one
+`HumanMessage`; its embedded instructions are not a separate system message.
+
+Outputs go to timestamped `artifacts/live-prompt-trace-*` directories at the
+repository root: one `E01.txt`–`E05.txt` per turn with the six review fields and
+all captured calls, `model-calls.jsonl`, full diagnostics, configuration/source
+hashes, results and a ZIP. Diagnostics use process-only text limits of two
+million characters rather than the production 65,536-character bound.
+The prompts may themselves contain business data supplied to narrative models;
+this is deliberate full-context evidence for the requested review.
+
+**Controlled coverage is explicit.** E01–E04 retain runtime feature settings.
+E05 uses the existing Medical Leave glossary entry, an approved `LT` code
+catalog, a harness-only code-only lookup association, and one invalid-column
+injection after the first real SQL-model response. The real syntax validator
+and graph retry then regenerate SQL. Both the untouched response and injected
+SQL are retained. These fixtures are never persisted or presented as natural
+model failures. This makes optional grounding/retry prompts inspectable when
+the runtime grounding flag is off and stored relationships lack discriminator
+rules. Compare the emitted configuration and actual component flags before
+claiming which mechanisms ran. The runner does not cover every graph branch
+(exports, schema browsing, saved-result DuckDB and public/authenticated surfaces
+need their own probes).
+
+**First live run (2026-10-15):** E01–E04 matched their independent reference
+results. E03/E04 each exercised a natural semantic-review revision. The E05
+controlled probe did not produce an accepted final query: its unqualified
+invalid-column injection passed the conservative static checker and reached
+Oracle (`ORA-00904`), exercising an execution retry. Later attempts were rejected
+by the code-filter guard despite the injected prompt's catalog values. It
+finished with `Could not reliably resolve the requested code values.` This is
+evidence of prompt/metadata/validator disagreement under the labelled fixture,
+not a natural model-failure rate or a successful grounding integration. The
+complete run is `artifacts/live-prompt-trace-20261015T060853Z` at repository root.
+
+## Independent Word-suite datasource-rules validation (2026-10-19)
+
+`eval.independent_validation` is a paced ORBHRM diagnostic, using the existing
+encrypted datasource registration and tenant model factory. It selects 28
+questions from `eval_dataset/NL-SQL_Test_Suite_ORBHRM.docx`. The retained
+extraction and case selection are in
+[`artifacts/accuracy-validation-2026-10-19`](../../artifacts/accuracy-validation-2026-10-19/).
+The Word text is evidence, not authority to execute writes: every reference
+passes the application's read-only SQL validation before target execution.
+
+The two conditions are the **same current code and repaired relationships**,
+with frozen datasource notes enabled or removed inside the process. This
+isolates the incremental prose contribution; it is not a rollback of the
+complete change package. No shared dialect row is toggled, and no chat/query
+history is inserted. This runs the compiled graph, not authenticated HTTP/UI,
+permission-matrix or conversational-follow-up tests.
+
+The retained experiment finished all 56 original graph runs on October 19.
+Its original source snapshot and hashes remain in the artifact folder. On
+October 21, only this diagnostic's independent executor was repaired: native
+references are normalized for Oracle, while captured candidate SQL is passed
+unchanged. Q27's original normalization failure is transparently reconciled
+using a successful exact-SQL recheck, without overwriting raw trial evidence.
+Preparation now also refuses to overwrite a folder with existing trials.
+
+The current harness therefore intentionally differs from the old frozen
+manifest. From `api/`, prepare a new output directory for another experiment:
+
+```powershell
+$validationOut = '../artifacts/accuracy-validation-new'
+if (Test-Path -LiteralPath $validationOut) { throw 'Choose a new output directory' }
+New-Item -ItemType Directory -Path $validationOut | Out-Null
+Copy-Item -LiteralPath '../artifacts/accuracy-validation-2026-10-19/document-cases.json' -Destination "$validationOut/document-cases.json"
+.venv/Scripts/python.exe -X utf8 -m eval.independent_validation prepare --out $validationOut
+.venv/Scripts/python.exe -X utf8 -m eval.independent_validation run --out $validationOut --pause 15
+```
+
+The output folder must already contain `manifest.json` and
+`prepared-cases.json`. `prepare` requires the extracted `document-cases.json`;
+use a new `--out` directory for a new experiment rather than overwriting the
+retained evidence. Preparation executes references and seven explicit
+interpretation alternatives before any candidate model calls. Source hashes
+must match at run startup; a code change requires a new prepared experiment.
+`--cases Q21 --repeat 2` adds repeat 2 for both conditions while retaining
+repeat 1. Replays are not substituted into the primary score.
+
+There is a 15-second pause before every graph invocation; the default deadline
+is 600 seconds per turn. Requests are sequential. Actual application chat
+messages, roles, visible responses/errors, purpose/model attribution and
+diagnostics are written incrementally. Hidden reasoning, provider-internal
+prompts, SDK-internal HTTP retries and embedding calls are outside this chat
+trace. Target SQL is independently re-executed for result comparison, so this
+is not a throughput/load benchmark. Prompt/result artifacts contain business
+data and are intended as the requested local review evidence.
+
+The retained analyzer/report builder requires the API environment but performs
+no model or target calls. From the repository root:
+
+```powershell
+api/.venv/Scripts/python.exe -X utf8 artifacts/accuracy-validation-2026-10-19/build_report.py
+```
+
+`report.html` links one readable trace per graph run, including complete SQL
+context before generation, system-role presence/absence, all retries, selected
+and reference tables. `summary.json` preserves project-matcher scores alongside
+an independent full-reference-value matcher, predeclared alternative-reference
+scores, provider-failure exclusions, reviewer-response availability and replay
+outcomes. Column-subset acceptance is diagnostic, not proof that all requested
+values were returned. Empty results and disputed business definitions still
+require manual review. See `manual-review.json`, `source-review.txt` and
+`assessment.txt` for those qualifications; a raw reference-match rate must not
+be called a business-approved production accuracy estimate.
+
+**Final evidence:** both conditions match 7/28 original references, and both
+match 8/28 predeclared interpretation alternatives. The exact paired p-value
+is 1.0; this small, partly disputed regression sample does not establish either
+a broad accuracy gain or equivalence. Current rules improve some specific
+behaviors (notably Q09/Q16/Q32), while company identity, output contracts and
+reviewer consistency remain unresolved. Two questions were replaced before
+model calls because the application's Oracle quoting path breaks `LEVEL`.
+Seven selected questions overlap eligible history examples. The report retains
+those limitations rather than treating reference matching as business truth.
+
+On October 21, source/model/relationship/note checks still matched the original
+setup before the evaluator fix, but the Oracle listener reported service
+`orbhrm` unregistered (`DPY-6001` / `ORA-12514`). No delayed model replay was
+started. Availability failures are recorded separately and do not replace any
+October 19 score. See `availability-and-replay-status.json`,
+`primary-completion.json`, and the readable `report.html` in the artifact folder.
+
+### Follow-up retrieval audit (2026-10-21)
+
+From `api/` (application imports require the API `.env`):
+
+```powershell
+.venv/Scripts/python.exe -X utf8 ../artifacts/accuracy-validation-2026-10-19/audit_retrieval.py
+```
+
+Consumes saved `model-calls.jsonl`, trial records and the read-only current
+`retrieval-metadata-inventory.json`; it makes no model or Oracle calls and does
+not change feedback or examples. Outputs `retrieval-audit.json` and
+`retrieval-review.txt`. The current metadata inventory is not a per-call
+historical snapshot; saved prompts are the direct evidence of injected blocks.
+
+The audit confirms identical updated retrieval blocks across all 28 original
+pairs. It also finds a false table-reference match in Oracle EXTRACT expressions
+(four of nine unique verified questions), nine empty few-shot blocks, and 15
+blocks containing lookup examples without current company-999 scope. Known
+mistake LIMIT-before-filter ordering and generic employee-token overlap remain
+unresolved. The 21 helper tests pass but do not verify those end-to-end selection
+properties. These are proposed runtime repairs, not additional live accuracy
+results or production changes. See the matching section in `NL_QUERY_PIPELINE.md`.

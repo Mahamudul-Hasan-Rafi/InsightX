@@ -36,7 +36,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any
 
 import sqlglot
 from sqlalchemy import select
@@ -62,11 +62,11 @@ logger = logging.getLogger(__name__)
 class ReuseOutcome:
     """`result` is None when nothing may be reused; `refusal` says why."""
 
-    result: Optional[dict[str, Any]]
-    refusal: str = ""        # "" | "none" | "unauthorized"
+    result: dict[str, Any] | None
+    refusal: str = ""  # "" | "none" | "unauthorized"
 
 
-def _conversation_uuid(conversation_id: str) -> Optional[uuid.UUID]:
+def _conversation_uuid(conversation_id: str) -> uuid.UUID | None:
     try:
         return uuid.UUID(str(conversation_id))
     except (ValueError, TypeError, AttributeError):
@@ -89,7 +89,9 @@ def _source_query(conv_uuid: uuid.UUID):
     )
 
 
-async def load_previous_result_meta(conversation_id: str, db: AsyncSession) -> PreviousResultMeta:
+async def load_previous_result_meta(
+    conversation_id: str, db: AsyncSession
+) -> PreviousResultMeta:
     """
     Column names and row count only — what the classifier may see. No
     authorization here on purpose: nothing is reused on the strength of this;
@@ -104,29 +106,35 @@ async def load_previous_result_meta(conversation_id: str, db: AsyncSession) -> P
     return PreviousResultMeta(True, int(msg.row_count or 0), tuple(msg.columns))
 
 
-def tables_permitted(sql: str, allowed_tables: Optional[set[str]], engine: str,
-                     schema_name: Optional[str] = None) -> bool:
+def tables_permitted(
+    sql: str,
+    allowed_tables: set[str] | None,
+    engine: str,
+    schema_name: str | None = None,
+) -> bool:
     """Current table grants still cover every table the stored SQL reads."""
     if allowed_tables is None:
-        return True                                  # unrestricted (admin)
+        return True  # unrestricted (admin)
     if not sql:
         return False
     try:
         if sqlglot.parse_one(sql, dialect=_DIALECT_MAP.get(engine, "postgres")) is None:
             return False
     except Exception:
-        return False                                 # fail closed — see module docstring
+        return False  # fail closed — see module docstring
     # schema_name: <schema>.DUAL is Oracle's dummy table (2026-10-18).
-    return not find_unauthorized_tables(sql, allowed_tables, engine=engine, schema_name=schema_name)
+    return not find_unauthorized_tables(
+        sql, allowed_tables, engine=engine, schema_name=schema_name
+    )
 
 
 def choose_visualization(
-    source_viz: Optional[dict],
-    source_created_at: Optional[datetime],
-    latest_viz: Optional[dict],
-    latest_created_at: Optional[datetime],
+    source_viz: dict | None,
+    source_created_at: datetime | None,
+    latest_viz: dict | None,
+    latest_created_at: datetime | None,
     latest_has_sql: bool,
-) -> Optional[dict]:
+) -> dict | None:
     """
     Prefer a chart re-rendered AFTER the source ran (a derived turn has no SQL),
     so "show it as a pie chart" followed by "export that" exports the pie.
@@ -148,14 +156,17 @@ async def load_reusable_result(
     tenant_id: str,
     datasource_id: str,
     schema_name: str,
-    allowed_tables: Optional[set[str]],
-    clearance: Optional[Clearance],
+    allowed_tables: set[str] | None,
+    clearance: Clearance | None,
     db: AsyncSession,
 ) -> ReuseOutcome:
     conv_uuid = _conversation_uuid(conversation_id)
     if conv_uuid is None:
         if conversation_id:
-            logger.warning("Unexpected non-UUID conversation_id for result reuse: %r", conversation_id)
+            logger.warning(
+                "Unexpected non-UUID conversation_id for result reuse: %r",
+                conversation_id,
+            )
         return ReuseOutcome(None, "none")
 
     source = (await db.execute(_source_query(conv_uuid))).scalar_one_or_none()
@@ -165,47 +176,69 @@ async def load_reusable_result(
     try:
         rows = json.loads(source.rows) if source.rows else []
     except (TypeError, ValueError):
-        logger.warning("Corrupt ChatMessage.rows for message %s — not reusable.", source.id)
+        logger.warning(
+            "Corrupt ChatMessage.rows for message %s — not reusable.", source.id
+        )
         rows = []
     if not rows:
         return ReuseOutcome(None, "none")
 
-    engine = (await db.execute(
-        select(Datasource.engine).where(
-            Datasource.id == uuid.UUID(str(datasource_id)), Datasource.tenant_id == tenant_id,
+    engine = (
+        await db.execute(
+            select(Datasource.engine).where(
+                Datasource.id == uuid.UUID(str(datasource_id)),
+                Datasource.tenant_id == tenant_id,
+            )
         )
-    )).scalar_one_or_none() or "postgresql"
+    ).scalar_one_or_none() or "postgresql"
 
     if not tables_permitted(source.sql or "", allowed_tables, engine, schema_name):
         logger.warning(
-            "Previous result %s not reused: its tables are no longer all permitted for this user.", source.id,
+            "Previous result %s not reused: its tables are no longer all permitted for this user.",
+            source.id,
         )
         return ReuseOutcome(None, "unauthorized")
 
     governance = await load_governance(
-        datasource_id=datasource_id, schema_name=schema_name, tenant_id=tenant_id, db=db, clearance=clearance,
+        datasource_id=datasource_id,
+        schema_name=schema_name,
+        tenant_id=tenant_id,
+        db=db,
+        clearance=clearance,
     )
     columns = list(source.columns or [])
     if not governance.is_empty:
-        col_sources, query_tables, _ = map_output_columns(source.sql or "", engine=engine)
-        # column_origins: a renamed value is masked by its source column (2026-10-18).
-        rows, _ = mask_rows(columns, rows, governance, column_sources=col_sources, query_tables=query_tables,
-                            column_origins=map_output_origins(source.sql or "", engine=engine))
-
-    latest = (await db.execute(
-        select(ChatMessage)
-        .where(
-            ChatMessage.conversation_id == conv_uuid,
-            ChatMessage.role == "assistant",
-            ChatMessage.rows.is_not(None),
-            ChatMessage.error_message.is_(None),
+        col_sources, query_tables, _ = map_output_columns(
+            source.sql or "", engine=engine
         )
-        .order_by(ChatMessage.created_at.desc())
-        .limit(1)
-    )).scalar_one_or_none()
+        # column_origins: a renamed value is masked by its source column (2026-10-18).
+        rows, _ = mask_rows(
+            columns,
+            rows,
+            governance,
+            column_sources=col_sources,
+            query_tables=query_tables,
+            column_origins=map_output_origins(source.sql or "", engine=engine),
+        )
+
+    latest = (
+        await db.execute(
+            select(ChatMessage)
+            .where(
+                ChatMessage.conversation_id == conv_uuid,
+                ChatMessage.role == "assistant",
+                ChatMessage.rows.is_not(None),
+                ChatMessage.error_message.is_(None),
+            )
+            .order_by(ChatMessage.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
     visualization = choose_visualization(
-        source.visualization, source.created_at,
-        latest.visualization if latest else None, latest.created_at if latest else None,
+        source.visualization,
+        source.created_at,
+        latest.visualization if latest else None,
+        latest.created_at if latest else None,
         bool(latest and latest.sql),
     )
 
@@ -215,12 +248,18 @@ async def load_reusable_result(
         if hist is not None and hist.tenant_id == tenant_id:
             question = hist.question or ""
 
-    return ReuseOutcome({
-        "question":      question or (source.content or "")[:120],
-        "narrative":     source.content or "",
-        "columns":       columns,
-        "rows":          rows,
-        "row_count":     source.row_count or len(rows),
-        "visualization": visualization,
-        "sql":           source.sql or "",
-    })
+    return ReuseOutcome(
+        {
+            "question": question or (source.content or "")[:120],
+            "narrative": source.content or "",
+            "columns": columns,
+            "rows": rows,
+            "row_count": source.row_count or len(rows),
+            "visualization": visualization,
+            "sql": source.sql or "",
+            # For the in-memory follow-up path (inmemory_result.py): the dialect
+            # the stored SQL is written in, and the columns redacted for this caller.
+            "engine": engine,
+            "schema_name": schema_name,
+        }
+    )

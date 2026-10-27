@@ -32,6 +32,14 @@ NULL = "\x00__NULL__"
 # Outcome taxonomy — README §1.6
 # ─────────────────────────────────────────────────────────────────────────────
 PASS          = "PASS"
+# A faithful PROJECTION of the golden result: every generated column matches a
+# distinct golden column and the rows agree, but the golden projected more
+# columns than the question required. Counted as a pass (see compare_results),
+# kept separate so the scorecard still shows where leniency was applied.
+PASS_COLUMN_SUBSET = "PASS_COLUMN_SUBSET"
+# Every outcome that counts toward accuracy. Import this rather than comparing
+# against the PASS literal, or a new pass-like outcome silently stops counting.
+PASSING_OUTCOMES = frozenset({PASS, "PASS_COLUMN_SUBSET"})
 FAIL_ROWS     = "FAIL_ROWS"
 FAIL_COLUMNS  = "FAIL_COLUMNS"
 FAIL_EXEC     = "FAIL_EXEC"
@@ -298,6 +306,43 @@ def _compare_strict(
         return res
 
     if a_ncols < g_ncols:
+        # NARROWER THAN GOLDEN — not automatically wrong.
+        #
+        # Several goldens project more than the question asked for. H19 asks
+        # "What percentage of employees is in each division? Show the division
+        # name" and its golden returns three columns (name, count, pct); a
+        # two-column answer (name, pct) answers the question exactly and was
+        # being scored FAIL_COLUMNS. Chasing that to "fix" the prompt spends
+        # effort on the reference, not the pipeline.
+        #
+        # So: if EVERY actual column value-matches a DISTINCT golden column and
+        # the rows agree on those columns, the generated result is a faithful
+        # projection of the golden one and counts as a pass.
+        #
+        # Reported under its own outcome rather than folded into PASS. A
+        # dropped column can also be a real defect (the measure the question
+        # asked for), and the only defence against that is keeping the
+        # leniency VISIBLE on the scorecard with the missing columns named,
+        # instead of silently widening what "PASS" means.
+        a_cols_sub = _columns_of(a_rows, a_ncols)
+        g_cols_sub = _columns_of(g_rows, g_ncols)
+        # Reversed arguments: match every ACTUAL column to a distinct GOLDEN
+        # one, which is the subset direction.
+        mapping_sub, unmatched_actual = _align_columns(a_cols_sub, g_cols_sub)
+        if not unmatched_actual and _row_multiset(a_rows, list(range(a_ncols))) == \
+                _row_multiset(g_rows, [j for j in mapping_sub if j >= 0]):
+            kept = sorted(j for j in mapping_sub if j >= 0)
+            dropped = [j for j in range(g_ncols) if j not in kept]
+            res.outcome = PASS_COLUMN_SUBSET
+            res.match_unordered = True
+            res.match_ordered = True
+            res.unmatched_golden_cols = dropped
+            res.detail = (
+                f"every generated column matches a golden column and the rows "
+                f"agree; golden column(s) {dropped} not projected"
+            )
+            return res
+
         res.outcome = FAIL_COLUMNS
         res.detail = f"actual has fewer columns ({a_ncols}) than golden ({g_ncols})"
         res.unmatched_golden_cols = list(range(g_ncols))

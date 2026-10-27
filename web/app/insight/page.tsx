@@ -1879,7 +1879,16 @@ function InsightChat() {
                   )}
                   {pendingTurn && (
                     <div className="msg-assistant fade-in">
-                      <div className="msg-avatar">
+                      {/* `is-thinking` only inside {pendingTurn && ...}, so its
+                          presence already means the turn is in flight — the same
+                          reasoning as `running` on ReasoningTrace below. Binding
+                          it to `isStreaming` would be wrong: that flips true only
+                          once narrative TOKENS arrive, which is after SQL
+                          generation, so the avatar would sit still through the
+                          slowest part of the turn — exactly when it should look
+                          alive. Completed messages above use a bare .msg-avatar
+                          and never animate. */}
+                      <div className="msg-avatar is-thinking">
                         <Icon name="sparkle" size={17} />
                       </div>
                       {streamingNarrative ? (

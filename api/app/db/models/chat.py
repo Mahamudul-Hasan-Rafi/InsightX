@@ -32,6 +32,7 @@ from sqlalchemy import (
     String,
     Text,
     TIMESTAMP,
+    case,
     func,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
@@ -68,7 +69,10 @@ class Conversation(Base):
     messages:   Mapped[list["ChatMessage"]] = relationship(
         "ChatMessage",
         back_populates="conversation",
-        order_by="ChatMessage.created_at",
+        # Deterministic — see message_order() at the bottom of this module.
+        # This relationship renders the UI transcript, where a tied pair
+        # returned answer-first shows the reply ABOVE the question.
+        order_by=lambda: message_order(),
         cascade="all, delete-orphan",
     )
 
@@ -106,7 +110,21 @@ class ChatMessage(Base):
     # one (legacy/shadow mode, deterministic greetings).
     route:        Mapped[Optional[str]] = mapped_column(String(40),  nullable=True)
     relation:     Mapped[Optional[str]] = mapped_column(String(20),  nullable=True)
-    sql:          Mapped[Optional[str]] = mapped_column(Text,        nullable=True)
+    # ── Decision provenance (alembic 0023) — WHY the route/relation above ─────
+    # Before these existed the reasons were logged and discarded, so explaining
+    # one misrouted turn meant reconstructing it from the stored SQL.
+    #   intent_source          deterministic | lightweight | verifier |
+    #                          lightweight_unverified | fallback | legacy
+    #   intent_escalations     alarm codes that summoned the verifier
+    #   intent_notes           rules that overrode the model / which detector fired
+    #   intent_prompt_version  contract.PROMPT_VERSION in force for this decision
+    # The two JSONB lists contain stable codes only, never user text. All four
+    # are NULL for rows written before 0023 and for turns no router decided.
+    intent_source:         Mapped[Optional[str]]  = mapped_column(String(30), nullable=True)
+    intent_escalations:    Mapped[Optional[list]] = mapped_column(JSONB,      nullable=True)
+    intent_notes:          Mapped[Optional[list]] = mapped_column(JSONB,      nullable=True)
+    intent_prompt_version: Mapped[Optional[str]]  = mapped_column(String(20), nullable=True)
+    sql:        Mapped[Optional[str]] = mapped_column(Text,        nullable=True)
     columns:      Mapped[Optional[list]] = mapped_column(ARRAY(Text), nullable=True)
     rows:         Mapped[Optional[str]] = mapped_column(Text,         nullable=True)   # JSON-encoded list[list]
     row_count:    Mapped[Optional[int]] = mapped_column(Integer,      nullable=True)
@@ -136,3 +154,60 @@ class ChatMessage(Base):
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP, nullable=False, server_default=func.now())
 
     conversation: Mapped["Conversation"] = relationship("Conversation", back_populates="messages")
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Message ordering — why `created_at` alone is not enough
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# A user message and the assistant reply to it are inserted in ONE transaction
+# and get the IDENTICAL `created_at`, to the microsecond. MEASURED on a live
+# conversation (2026-10-07):
+#
+#   16:58:40.826798  assistant   'The query shows that **31 employees joined...'
+#   16:58:40.826798  user        'How many employees joined the company in 2020?'
+#   17:00:00.223547  assistant   "Sorry - I can't answer that from this data..."
+#   17:00:00.223547  user        'what is the capital of Bangladesh?'
+#
+# Three of that conversation's four pairs came back ANSWER-FIRST. `ORDER BY
+# created_at` leaves tied rows in an order the planner may choose differently on
+# each execution, so this is intermittent rather than consistently wrong — which
+# is what makes it so hard to see.
+#
+# WHAT IT BROKE. context_policy.segment_current_topic() keeps the question that
+# opened a topic together with its answer via `msgs[boundary - 1]`, which assumes
+# a question sits immediately before its own reply. With a pair inverted,
+# `boundary - 1` is the PREVIOUS turn's question — so retrieval for "of them how
+# many are permanent?" embedded "what is the capital of Bangladesh?" (a question
+# the gate had already REFUSED) instead of "How many total employees are there
+# currently?", and PYADDMAS took a slot in the top 12.
+#
+# The same history list also feeds intent/history.py, awaiting_clarification(),
+# the conversational gate's {previous} block, and the PDF report's Q&A pairing;
+# the relationship below renders the transcript, where an inverted pair shows the
+# answer ABOVE the question.
+#
+# A CASE rather than `role.desc()`: that happens to work today only because
+# 'assistant' < 'user' alphabetically, and would break silently the moment a
+# third role ('system', 'tool') is added.
+#
+# NOT a complete ordering: two messages of the SAME role in one turn would still
+# tie. A monotonic per-conversation sequence column is the robust fix and needs a
+# migration; this covers every pair that exists today.
+
+
+def _role_rank():
+    """0 for the question, 1 for its answer."""
+    return case((ChatMessage.role == "user", 0), else_=1)
+
+
+def message_order(newest_first: bool = False):
+    """
+    Deterministic message ordering, for `.order_by(*message_order())`.
+
+    `newest_first=True` is for the "take the last N, then reverse" queries —
+    reversing an ambiguous sort does not make it unambiguous, so the tiebreak has
+    to be inverted too or the pair comes back the wrong way round.
+    """
+    if newest_first:
+        return (ChatMessage.created_at.desc(), _role_rank().desc())
+    return (ChatMessage.created_at.asc(), _role_rank().asc())

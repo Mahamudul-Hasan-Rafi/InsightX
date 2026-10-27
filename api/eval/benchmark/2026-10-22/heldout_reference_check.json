@@ -1,0 +1,613 @@
+[
+ {
+  "id": "T01",
+  "status": "ok",
+  "ms": 108,
+  "row_count": 1,
+  "columns": [
+   "current_staff"
+  ],
+  "sample": [
+   [
+    164
+   ]
+  ]
+ },
+ {
+  "id": "T02",
+  "status": "ok",
+  "ms": 8,
+  "row_count": 2,
+  "columns": [
+   "gender",
+   "staff"
+  ],
+  "sample": [
+   [
+    "MALE",
+    128
+   ],
+   [
+    "FEMALE",
+    36
+   ]
+  ]
+ },
+ {
+  "id": "T03",
+  "status": "ok",
+  "ms": 10,
+  "row_count": 1,
+  "columns": [
+   "division",
+   "staff"
+  ],
+  "sample": [
+   [
+    "DOTNET DEV. PLATFORMS",
+    18
+   ]
+  ]
+ },
+ {
+  "id": "T04",
+  "status": "ok",
+  "ms": 6,
+  "row_count": 37,
+  "columns": [
+   "pyempcde",
+   "pyempnam",
+   "pyjoindt"
+  ],
+  "sample": [
+   [
+    "000465",
+    "IFTEKHAR UDDIN AHMED",
+    "2024-01-10T00:00:00"
+   ],
+   [
+    "000466",
+    "SADIA ISLAM SWEETY",
+    "2024-01-10T00:00:00"
+   ]
+  ]
+ },
+ {
+  "id": "T05",
+  "status": "ok",
+  "ms": 5,
+  "row_count": 1,
+  "columns": [
+   "contract_staff"
+  ],
+  "sample": [
+   [
+    6
+   ]
+  ]
+ },
+ {
+  "id": "T06",
+  "status": "ok",
+  "ms": 20,
+  "row_count": 8,
+  "columns": [
+   "pyempcde",
+   "pyempnam"
+  ],
+  "sample": [
+   [
+    "000030",
+    "Mohammad Nazim Ullah"
+   ],
+   [
+    "000032",
+    "Maruf Pervaz Khan"
+   ]
+  ]
+ },
+ {
+  "id": "T07",
+  "status": "ok",
+  "ms": 5,
+  "row_count": 1,
+  "columns": [
+   "resigned"
+  ],
+  "sample": [
+   [
+    336
+   ]
+  ]
+ },
+ {
+  "id": "T08",
+  "status": "ok",
+  "ms": 9,
+  "row_count": 12,
+  "columns": [
+   "grade",
+   "staff"
+  ],
+  "sample": [
+   [
+    "SOFTWARE ENGINEERING",
+    75
+   ],
+   [
+    "SOFTWARE OPERATIONS",
+    40
+   ]
+  ]
+ },
+ {
+  "id": "T09",
+  "status": "ok",
+  "ms": 9,
+  "row_count": 1,
+  "columns": [
+   "cancelled_applications"
+  ],
+  "sample": [
+   [
+    49
+   ]
+  ]
+ },
+ {
+  "id": "T10",
+  "status": "ok",
+  "ms": 15,
+  "row_count": 1,
+  "columns": [
+   "leave_type",
+   "applications"
+  ],
+  "sample": [
+   [
+    "CASUAL LEAVE",
+    11842
+   ]
+  ]
+ },
+ {
+  "id": "T11",
+  "status": "ok",
+  "ms": 6,
+  "row_count": 1,
+  "columns": [
+   "approved_medical"
+  ],
+  "sample": [
+   [
+    163
+   ]
+  ]
+ },
+ {
+  "id": "T12",
+  "status": "ok",
+  "ms": 11,
+  "row_count": 43,
+  "columns": [
+   "division",
+   "annual_leave_rows"
+  ],
+  "sample": [
+   [
+    "ORACLE DEV. PLATFORMS",
+    76
+   ],
+   [
+    "SERVICE",
+    50
+   ]
+  ]
+ },
+ {
+  "id": "T13",
+  "status": "ok",
+  "ms": 10,
+  "row_count": 0,
+  "columns": [
+   "leave_type",
+   "applications"
+  ],
+  "sample": []
+ },
+ {
+  "id": "T14",
+  "status": "ok",
+  "ms": 10,
+  "row_count": 1,
+  "columns": [
+   "approved_casual"
+  ],
+  "sample": [
+   [
+    587
+   ]
+  ]
+ },
+ {
+  "id": "T15",
+  "status": "ok",
+  "ms": 9,
+  "row_count": 187,
+  "columns": [
+   "pyempcde",
+   "pyempnam"
+  ],
+  "sample": [
+   [
+    "000005",
+    "Mohammad Iqbal Hossain"
+   ],
+   [
+    "000011",
+    "Mohammad Al Mamun"
+   ]
+  ]
+ },
+ {
+  "id": "T16",
+  "status": "ok",
+  "ms": 4,
+  "row_count": 16,
+  "columns": [
+   "leave_type",
+   "yearly_entitlement_days"
+  ],
+  "sample": [
+   [
+    "ANNUAL LEAVE",
+    1.0
+   ],
+   [
+    "SPECIAL LEAVE WITH PAY",
+    0.0
+   ]
+  ]
+ },
+ {
+  "id": "T17",
+  "status": "ok",
+  "ms": 5,
+  "row_count": 1,
+  "columns": [
+   "employees_on_leave"
+  ],
+  "sample": [
+   [
+    117
+   ]
+  ]
+ },
+ {
+  "id": "T18",
+  "status": "ok",
+  "ms": 12,
+  "row_count": 1,
+  "columns": [
+   "holidays"
+  ],
+  "sample": [
+   [
+    26
+   ]
+  ]
+ },
+ {
+  "id": "T19",
+  "status": "ok",
+  "ms": 52,
+  "row_count": 5,
+  "columns": [
+   "pyempcde",
+   "pyempnam",
+   "late_days"
+  ],
+  "sample": [
+   [
+    "000203",
+    "Tauhidul Hoque",
+    179
+   ],
+   [
+    "000208",
+    "Sultan Ahmed",
+    176
+   ]
+  ]
+ },
+ {
+  "id": "T20",
+  "status": "ok",
+  "ms": 21,
+  "row_count": 1,
+  "columns": [
+   "late_arrivals"
+  ],
+  "sample": [
+   [
+    8361
+   ]
+  ]
+ },
+ {
+  "id": "T21",
+  "status": "ok",
+  "ms": 29,
+  "row_count": 1,
+  "columns": [
+   "avg_late_per_person"
+  ],
+  "sample": [
+   [
+    46.97
+   ]
+  ]
+ },
+ {
+  "id": "T22",
+  "status": "ok",
+  "ms": 20,
+  "row_count": 1,
+  "columns": [
+   "punch_records"
+  ],
+  "sample": [
+   [
+    267306
+   ]
+  ]
+ },
+ {
+  "id": "T23",
+  "status": "ok",
+  "ms": 6,
+  "row_count": 1,
+  "columns": [
+   "pysdlcde",
+   "shift_start",
+   "shift_end",
+   "late_after"
+  ],
+  "sample": [
+   [
+    "SC001",
+    "0930",
+    "1800",
+    "0941"
+   ]
+  ]
+ },
+ {
+  "id": "T24",
+  "status": "ok",
+  "ms": 28,
+  "row_count": 1,
+  "columns": [
+   "staff_with_no_absence"
+  ],
+  "sample": [
+   [
+    49
+   ]
+  ]
+ },
+ {
+  "id": "T25",
+  "status": "ok",
+  "ms": 40,
+  "row_count": 26,
+  "columns": [
+   "division",
+   "present_days",
+   "absent_days"
+  ],
+  "sample": [
+   [
+    "SOFT. OPERATION GENERAL",
+    243,
+    21
+   ],
+   [
+    "FINTECH",
+    222,
+    22
+   ]
+  ]
+ },
+ {
+  "id": "T26",
+  "status": "ok",
+  "ms": 36,
+  "row_count": 1,
+  "columns": [
+   "attendance_days"
+  ],
+  "sample": [
+   [
+    354
+   ]
+  ]
+ },
+ {
+  "id": "T27",
+  "status": "ok",
+  "ms": 43,
+  "row_count": 47,
+  "columns": [
+   "pyempcde",
+   "pyempnam",
+   "absent_days"
+  ],
+  "sample": [
+   [
+    "000099",
+    "Md. Nur Alam",
+    200
+   ],
+   [
+    "000342",
+    "MOHSIN KOBIR",
+    145
+   ]
+  ]
+ },
+ {
+  "id": "T28",
+  "status": "ok",
+  "ms": 8,
+  "row_count": 3,
+  "columns": [
+   "apply_status",
+   "applications"
+  ],
+  "sample": [
+   [
+    "APR",
+    3093
+   ],
+   [
+    "REJ",
+    32
+   ]
+  ]
+ },
+ {
+  "id": "T29",
+  "status": "ok",
+  "ms": 6,
+  "row_count": 3,
+  "columns": [
+   "apply_status",
+   "applications"
+  ],
+  "sample": [
+   [
+    "APR",
+    20908
+   ],
+   [
+    "NEW",
+    226
+   ]
+  ]
+ },
+ {
+  "id": "T30",
+  "status": "ok",
+  "ms": 9,
+  "row_count": 5,
+  "columns": [
+   "employee_code",
+   "pyempnam",
+   "applications"
+  ],
+  "sample": [
+   [
+    "000430",
+    "MD. NUR ALAM",
+    197
+   ],
+   [
+    "000456",
+    "MD. ABU BAKAR SIDDIQ",
+    99
+   ]
+  ]
+ },
+ {
+  "id": "T31",
+  "status": "ok",
+  "ms": 5,
+  "row_count": 1,
+  "columns": [
+   "movements"
+  ],
+  "sample": [
+   [
+    648
+   ]
+  ]
+ },
+ {
+  "id": "T32",
+  "status": "ok",
+  "ms": 9,
+  "row_count": 5,
+  "columns": [
+   "pyempcde",
+   "pyempnam",
+   "movements"
+  ],
+  "sample": [
+   [
+    "000344",
+    "FAHIM FAISAL",
+    95
+   ],
+   [
+    "000441",
+    "MD. MASUM BILLAH",
+    85
+   ]
+  ]
+ },
+ {
+  "id": "T33",
+  "status": "ok",
+  "ms": 9,
+  "row_count": 14,
+  "columns": [
+   "designation",
+   "staff"
+  ],
+  "sample": [
+   [
+    "Junior Executive",
+    62
+   ],
+   [
+    "Executive",
+    44
+   ]
+  ]
+ },
+ {
+  "id": "T34",
+  "status": "ok",
+  "ms": 5,
+  "row_count": 1,
+  "columns": [
+   "designations_in_use"
+  ],
+  "sample": [
+   [
+    14
+   ]
+  ]
+ },
+ {
+  "id": "T35",
+  "status": "ok",
+  "ms": 9,
+  "row_count": 14,
+  "columns": [
+   "division",
+   "staff"
+  ],
+  "sample": [
+   [
+    "Banking Dept.",
+    1
+   ],
+   [
+    "DATABASE ARCHITECTURE",
+    1
+   ]
+  ]
+ }
+]

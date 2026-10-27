@@ -21,7 +21,7 @@ from app.modules.nl_query import context_builder, table_reranker
 from app.modules.nl_query.column_retrieval import exact_identifiers, retrieve_columns
 from app.modules.nl_query.retrieval_errors import metadata_savepoint, RetrievalIndexUnavailable
 
-VERSION = "hierarchical-v1"
+VERSION = "hierarchical-v2-context-20261024"
 SEMANTIC_DEPTH = 24
 EXPANDED_DEPTH = 36
 
@@ -79,6 +79,17 @@ def configuration_fingerprint(options=None) -> str:
                "table_identity": settings.retrieval_normalized_table_identity_enabled,
                "column_index": settings.m3_column_index_enabled,
                "legacy_pruning": settings.ddl_column_pruning_enabled,
+               "table_top_k": settings.retrieval_table_top_k,
+               "prompt_layout": settings.sql_prompt_layout,
+               "requirements_mode": settings.query_requirements_mode,
+               "requirements_planner": settings.query_requirements_planner_enabled,
+               "definitions_budget": settings.query_definitions_max_chars,
+               "result_judge": settings.result_judge_enabled,
+               "result_judge_model": settings.result_judge_model_override,
+               "result_judge_threshold": settings.result_judge_threshold,
+               "result_judge_budget": settings.result_judge_max_retries,
+               "result_judge_regeneration_mode": settings.result_judge_regeneration_mode,
+               "review_evidence_policy": "review-evidence-v1/review-policy-v1",
                # 2026-10-18 — these change which tables / guidance blocks
                # reach the prompt, so an answer cached under another setting
                # must never be replayed.
@@ -116,7 +127,8 @@ async def effective_configuration_fingerprint(tenant_id, db, options=None) -> st
 def any_generation_retry(state: dict) -> bool:
     """Every existing regeneration path receives full detail, not only syntax."""
     return any(state.get(k, 0) for k in ("retry_count", "exec_retry_count",
-               "critic_retry_count", "empty_join_retry_count", "sparse_retry_count")) or bool(
+               "critic_retry_count", "empty_join_retry_count", "sparse_retry_count",
+               "requirements_retry_count", "result_judge_retry_count")) or bool(
                state.get("empty_result_hint") or state.get("critic_feedback") or
                state.get("syntax_error") or state.get("execution_error"))
 
@@ -296,7 +308,7 @@ async def _retrieve_hierarchical(datasource_id, schema_name, tenant_id, question
             allowed_tables=allowed_tables, diagnostics=trace)
         selected, reranker = await table_reranker.rerank_tables(
             datasource_id=datasource_id, schema_name=schema_name, tenant_id=tenant_id,
-            question=topic_question or question, fused=ranked, top_k=12, db=db,
+            question=topic_question or question, fused=ranked, top_k=settings.retrieval_table_top_k, db=db,
             allowed_tables=allowed_tables, clearance=clearance, enabled=opts.rerank)
         final = {t: i for i, t in enumerate(selected, 1)}
         for row in trace:
@@ -443,6 +455,7 @@ async def _retrieve_hierarchical(datasource_id, schema_name, tenant_id, question
                 plan_results = []
                 plan = None
 
+    compact = settings.retrieval_table_top_k < 12
     protected = list(required_pins)
     candidate_tables = list(semantic)
     join_paths = []
@@ -453,7 +466,10 @@ async def _retrieve_hierarchical(datasource_id, schema_name, tenant_id, question
             semantic_candidates=semantic, protected_tables=protected, allowed_tables=allowed_tables,
             clearance=clearance, max_hops=3 if retry else 2, top_k=12, max_extra=12)
         candidate_tables = graph["candidate_tables"]
-        protected = graph["protected_tables"]
+        # Graph expansion proposes candidates before reranking. In compact
+        # mode, speculative semantic endpoints must not occupy every protected
+        # slot. Complete and protect paths among the chosen endpoints below.
+        protected = list(required_pins) if compact else graph["protected_tables"]
         join_paths = graph["join_paths"]
         graph_diagnostics = graph["diagnostics"]
 
@@ -480,7 +496,8 @@ async def _retrieve_hierarchical(datasource_id, schema_name, tenant_id, question
                 required = component["tables"]
                 if len(set(candidate_tables) | set(required)) <= EXPANDED_DEPTH:
                     candidate_tables += [t for t in required if t not in candidate_tables]
-                    protected = sorted(set(protected) | set(required))
+                    if not compact:
+                        protected = sorted(set(protected) | set(required))
                     graph_diagnostics["admitted_components"].append(component)
                 else:
                     graph_diagnostics["rejected_components"].append({**component,
@@ -516,10 +533,29 @@ async def _retrieve_hierarchical(datasource_id, schema_name, tenant_id, question
 
     selected, rerank_diagnostics = await table_reranker.rerank_tables(
         datasource_id=datasource_id, schema_name=schema_name, tenant_id=tenant_id,
-        question=topic_question or question, fused=candidate_tables, top_k=12, db=db,
+        question=topic_question or question, fused=candidate_tables,
+        top_k=max(settings.retrieval_table_top_k, len(protected)), db=db,
         allowed_tables=allowed_tables, clearance=clearance, protected_tables=protected,
         candidate_depth=EXPANDED_DEPTH if opts.ranking_experiment else SEMANTIC_DEPTH,
-        enabled=opts.rerank)
+        enabled=opts.rerank, fill_budget=not compact)
+
+    if compact and opts.graph_first and selected:
+        # Reconnect only retained endpoints, preserving every selected table.
+        # Necessary bridges may exceed the soft ranking budget, up to the
+        # established twelve-table structural ceiling. Authorization and
+        # transformed-key validation stay inside trusted_graph.
+        graph = await expand_candidates(datasource_id, schema_name, tenant_id, db,
+            semantic_candidates=selected, protected_tables=selected,
+            allowed_tables=allowed_tables, clearance=clearance,
+            max_hops=3 if retry else 2, top_k=12, max_extra=12)
+        additions = [t for t in graph["protected_tables"] if t not in selected]
+        selected += additions
+        candidate_tables += [t for t in additions if t not in candidate_tables]
+        protected = list(dict.fromkeys(required_pins + additions))
+        join_paths = graph["join_paths"]
+        graph_diagnostics = {"candidate_expansion": graph_diagnostics,
+                             "selected_completion": graph["diagnostics"],
+                             "completion_added": additions}
 
     support: dict[str, list[dict]] = {}
     global_by_id = {}

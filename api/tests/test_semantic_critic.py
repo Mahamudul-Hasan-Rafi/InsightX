@@ -58,6 +58,15 @@ def test_pass_json_is_parsed():
     assert _parse_verdict('{"verdict":"pass","issues":[]}') == ("pass", [])
 
 
+def test_contradictory_pass_is_not_accepted_as_verified_review():
+    assert _parse_verdict('{"verdict":"pass","issues":["missing month"]}') == ("skipped_error", [])
+
+
+def test_structured_fail_without_duplicate_issues_keeps_finding():
+    assert _parse_verdict('{"verdict":"fail","issues":[],"findings":[{"message":"missing month"}]}') == (
+        "fail", ["missing month"])
+
+
 def test_markdown_fenced_json_is_parsed():
     v, issues = _parse_verdict('```json\n{"verdict":"fail","issues":["unrequested status filter"]}\n```')
     assert v == "fail" and issues == ["unrequested status filter"]
@@ -155,6 +164,26 @@ def test_critic_budget_is_independent_of_syntax_and_exec_budgets():
     assert "critic_retry_count" in src
     assert '"retry_count"' not in src, "critic must not write the syntax retry counter"
     assert '"exec_retry_count"' not in src, "critic must not write the exec retry counter"
+
+
+@pytest.mark.parametrize("content", ["", " \n\t", None])
+def test_empty_model_review_is_unavailable_and_still_executes(monkeypatch, content):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.modules.nl_query.agent.nodes import semantic_critic as sc
+
+    monkeypatch.setattr(sc.settings, "semantic_critic_enabled", True)
+    model = SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(content=content)))
+    monkeypatch.setattr(sc, "get_chat", AsyncMock(return_value=model))
+    out = asyncio.run(sc.semantic_critic_node({
+        "generated_sql": "SELECT COUNT(*) FROM employees",
+        "question": "How many employees?", "tenant_id": "tenant",
+    }, {"configurable": {"db": None}}))
+    assert out["critic_verdict"] == "skipped_error"
+    assert "no semantic confirmation" in out["review_caveats"][0]["why"]
+    assert route_critic(out) == "execute"
+    assert "critic_retry_count" not in out and "critic_feedback" not in out
 
 
 # ── B3 — re-verification pass (ORBHRM accuracy plan) ─────────────────────────
@@ -338,7 +367,7 @@ class _ReviewLLM:
         self.prompt = ""
 
     async def ainvoke(self, messages):
-        self.prompt = messages[0].content
+        self.prompt = messages[-1].content
         return SimpleNamespace(content=self.reply)
 
 
@@ -380,14 +409,11 @@ def test_reviewer_sees_the_rules_of_the_tables_the_sql_uses(monkeypatch):
     assert "rule: only company 200 rows are valid" in llm.prompt
 
 
-def test_feedback_presents_issues_as_notes_that_may_be_wrong(monkeypatch):
+def test_legacy_free_text_objections_remain_advisory_without_independent_proof(monkeypatch):
     (verdict, issues, feedback), _calls, _llm = _review_with(
         monkeypatch, '{"verdict":"fail","issues":["GRAIN - extra column (question: per employee)"]}')
-    assert verdict == "fail" and issues
-    assert "MAY BE WRONG" in feedback
-    assert "keep your SQL unchanged" in feedback
-    assert "Never drop a condition" in feedback and "documented table rule" in feedback
-    assert "fixing ONLY these issues" not in feedback       # the old, outranking wording
+    assert verdict == "advisory" and issues
+    assert feedback == ""
 
 
 # ── 4d — an unchanged "revision" skips verification and persists nothing ─────
@@ -411,9 +437,29 @@ def test_unchanged_revision_skips_review_and_persistence(monkeypatch):
              "critic_prior_issues": ["GRAIN - x"], "db_config": {"engine": "postgresql"}}
     out = asyncio.run(sc_mod.semantic_critic_node(state, {"configurable": {"db": None}}))
     assert out["critic_verdict"] == "fail_final" and out["critic_issues"] == ["GRAIN - x"]
-    assert out["review_caveats"] == [{"issue": "GRAIN - x"}]
+    assert out["review_caveats"][0]["issue"] == "GRAIN - x"
+    assert "SQL did not change" in out["review_caveats"][0]["why"]
     assert persisted == [] and "critic_feedback" not in out
     assert route_critic({**state, **out}) == "execute"
+
+
+def test_unavailable_recheck_keeps_the_prior_concern_visible(monkeypatch):
+    import asyncio
+    from app.modules.nl_query.agent.nodes import semantic_critic as sc
+
+    async def unavailable(*_args):
+        return "skipped_error", [], ""
+
+    monkeypatch.setattr(sc, "_review", unavailable)
+    monkeypatch.setattr(settings, "critic_fail_final_action", "warn")
+    out = asyncio.run(sc._verification_pass(
+        {"critic_prior_issues": ["The month filter is missing"]}, None,
+        "SELECT 1", 0,
+    ))
+    assert out["critic_verdict"] == "skipped_error"
+    assert out["review_caveats"][0]["issue"] == "The month filter is missing"
+    assert "could not complete the recheck" in out["review_caveats"][0]["why"]
+    assert route_critic(out) == "execute"
 
 
 def test_a_changed_revision_is_still_verified(monkeypatch):

@@ -21,6 +21,14 @@ from app.modules.nl_query.intent.deterministic import deterministic_conversation
     ("hello", "greeting"), ("Hi!", "greeting"), ("good morning", "greeting"),
     ("thanks", "acknowledgement"), ("Thank you so much!", "acknowledgement"),
     ("ok", "acknowledgement"), ("got it", "acknowledgement"),
+    ("Hello, who are you?", "platform_introduction"),
+    ("who are you?", "platform_introduction"),
+    ("Hi! What is your name?", "platform_introduction"),
+    ("What's your name?", "platform_introduction"),
+    ("Hey — introduce yourself.", "platform_introduction"),
+    ("Good morning, how can you help me?", "platform_introduction"),
+    ("What can you do?", "platform_introduction"),
+    ("What can you help me with?", "platform_introduction"),
 ])
 def test_whole_message_greetings_and_acks(msg, kind):
     assert deterministic_conversational(msg) == kind
@@ -31,6 +39,11 @@ def test_whole_message_greetings_and_acks(msg, kind):
     "thanks, now show deposits by branch",
     "ok show me accounts opened today",
     "hello world table",
+    "Hello, who are you? Also show payroll totals.",
+    "Who are you and how many employees are there?",
+    "What can you do with last month's payroll?",
+    "Who is employee 41?",
+    "What is your name column used for?",
 ])
 def test_greeting_words_inside_a_real_question_do_not_match(msg):
     assert deterministic_conversational(msg) is None

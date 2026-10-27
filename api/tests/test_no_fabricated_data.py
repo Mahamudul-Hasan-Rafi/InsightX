@@ -94,32 +94,52 @@ def _contract(route, **over):
                           clarification_question="", evidence=[], **over)
 
 
-def _reasons(route, question):
+def _reasons(route, question, asks_for_value=None):
     return escalation_reasons(_contract(route), previous_result=PreviousResultMeta(),
-                              export_format_hint="", question=question)
+                              export_format_hint="", question=question,
+                              asks_for_value=asks_for_value)
 
 
-@pytest.mark.parametrize("question", [
-    "show me attendance", "list the employees", "give me the leave records",
-    "display last month's payroll", "pull the attendance for May",
-])
-def test_a_fetch_request_on_the_chat_route_is_escalated(question):
-    assert "suspect:fetch_request_on_conversational" in _reasons("conversational", question)
+# THE SIGNAL IS NOW A MODEL JUDGEMENT, NOT A WORD LIST.
+#
+# These used to pass a question and rely on _DATA_REQUEST_RE / _FETCH_DATA_RE
+# matching it. MEASURED IN PRODUCTION (2026-10-07): "What is the population of
+# Uganda" matched neither, so no escalation fired, the verifier never ran, and
+# the user received a dump of all 62 annotated tables. "how many people are in
+# Bangladesh?" — the same shape — did match and was corrected. The set of ways
+# to ask for a value is open (population, revenue, GDP, price, balance), so
+# intent/conversational_gate.asks_for_a_value() makes the call and passes the
+# answer in. What is asserted here is the MAPPING; whether the model gets the
+# judgement right is scored by eval/gate_runner.py against real models.
 
 
-@pytest.mark.parametrize("question", [
-    "hi", "thanks", "what can you do?", "show me what you can do",
-    "who are you?", "can you explain how this works?",
-])
-def test_genuine_chit_chat_is_left_alone(question):
-    assert _reasons("conversational", question) == []
+@pytest.mark.parametrize("route", ["conversational", "schema_exploration"])
+def test_a_value_request_on_a_non_data_route_is_escalated(route):
+    assert f"suspect:data_request_on_{route}" in _reasons(route, "irrelevant", asks_for_value=True)
+
+
+@pytest.mark.parametrize("route", ["sql_query", "previous_result_action"])
+def test_a_value_request_on_a_data_route_is_not_escalated(route):
+    """The route is already right — there is nothing to double-check."""
+    assert not any(r.startswith("suspect:data_request") for r in
+                   _reasons(route, "show me attendance", asks_for_value=True))
+
+
+def test_genuine_chit_chat_is_left_alone():
+    assert _reasons("conversational", "what can you do?", asks_for_value=False) == []
+
+
+def test_no_judgement_means_no_signal():
+    """
+    None is not False. When the check could not run — model down, timeout, an
+    unparseable reply — the signal is simply absent, exactly as when the old
+    regex failed to match. An outage must cost what it always cost, never a
+    blocked turn.
+    """
+    assert _reasons("conversational", "what is the population of Uganda") == []
+    assert _reasons("schema_exploration", "what is the revenue of Apple", asks_for_value=None) == []
 
 
 def test_a_fetch_request_on_a_data_route_is_not_escalated():
     """The route is already right — nothing to double-check."""
     assert "suspect:fetch_request_on_conversational" not in _reasons("sql_query", "show me attendance")
-
-
-def test_the_quantity_check_still_works():
-    """The older signal, for questions that name a measure instead of a verb."""
-    assert "suspect:data_request_on_conversational" in _reasons("conversational", "how many employees are there?")

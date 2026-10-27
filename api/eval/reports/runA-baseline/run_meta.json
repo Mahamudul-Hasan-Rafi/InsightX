@@ -1,0 +1,24 @@
+{
+ "arm": "baseline",
+ "repeat": 3,
+ "overrides": {
+  "few_shot_enabled": {
+   "from": true,
+   "to": false
+  },
+  "known_mistakes_enabled": {
+   "from": true,
+   "to": false
+  },
+  "code_domain_grounding_enabled": {
+   "from": true,
+   "to": false
+  },
+  "query_rules_max_chars": {
+   "from": 12000,
+   "to": 0
+  }
+ },
+ "ids_file": "eval/benchmark/2026-10-22/dev_ids.json",
+ "gap": 20.0
+}

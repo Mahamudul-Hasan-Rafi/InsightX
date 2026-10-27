@@ -1,0 +1,155 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mxfile host="app.diagrams.net" modified="2026-09-21T00:00:00.000Z" agent="Codex C4 deployment reconstruction" version="24.7.17" type="device" compressed="false" c4NotationSource="C4 Notations.json">
+  <diagram id="insightx-deployment" name="Deployment Diagram">
+    <mxGraphModel dx="1500" dy="1800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1500" pageHeight="1800" math="0" shadow="0">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+
+        <!-- Title -->
+        <mxCell id="title" value="&lt;b style=&quot;font-size:22px&quot;&gt;Deployment Diagram — InsightX&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:12px;color:#666666&quot;&gt;Docker Compose · Azure DevOps CI/CD · Phase 1 (on-premise)&lt;/span&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontFamily=Helvetica;" vertex="1" parent="1">
+          <mxGeometry x="450" y="0" width="600" height="48" as="geometry"/>
+        </mxCell>
+
+        <!-- Operational notes -->
+        <mxCell id="note-env" value="&lt;b&gt;«deployment spec» env files&lt;/b&gt;&lt;br&gt;&lt;br&gt;api/.env → app container (env_file)&lt;br&gt;web/.env → web container (env_file)&lt;br&gt;&lt;br&gt;Required: CREDENTIAL_ENCRYPTION_KEY (64-hex), DATABASE_URL, KEYCLOAK_*, NEO4J_*, MINIO_*, OLLAMA_BASE_URL, MCP_*, NEXT_PUBLIC_BASE_URL / _SOCKET_URL" style="shape=note;size=18;whiteSpace=wrap;html=1;fillColor=#EEF6FF;strokeColor=#7DAFE8;fontColor=#23384D;align=left;verticalAlign=top;spacing=10;fontSize=10;" vertex="1" parent="1">
+          <mxGeometry x="0" y="52" width="260" height="178" as="geometry"/>
+        </mxCell>
+        <mxCell id="note-hardening" value="&lt;b&gt;⚠ Production hardening (Phase 1 gap)&lt;/b&gt;&lt;br&gt;&lt;br&gt;All traffic is HTTP (no TLS / reverse proxy in Compose). For production: front web/:5500 and app/:8091 with a TLS-terminating reverse proxy, and move PostgreSQL / Keycloak / Neo4j / Ollama / MinIO onto dedicated hosts." style="shape=note;size=18;whiteSpace=wrap;html=1;fillColor=#FFF9EA;strokeColor=#E8B558;fontColor=#5D4A1F;align=left;verticalAlign=top;spacing=10;fontSize=10;" vertex="1" parent="1">
+          <mxGeometry x="0" y="246" width="260" height="160" as="geometry"/>
+        </mxCell>
+        <mxCell id="note-runbook" value="&lt;b&gt;DEPLOYMENT RUNBOOK&lt;/b&gt;&lt;hr&gt;&lt;b&gt;1. Provision (once)&lt;/b&gt;&lt;br&gt;10.11.200.99: PostgreSQL 16 (pgvector + Apache AGE), Keycloak, Neo4j, Ollama (pull qwen3-coder:30b, llama3.1:8b, arctic-embed2)&lt;br&gt;10.11.200.30: MinIO (bucket 'insightx').&lt;br&gt;Keycloak: realm InsightX; client insightx; realm-admin service account; confidential client insightx-mcp (tenant_id mapper + scope insightx-ask_database).&lt;br&gt;&lt;b&gt;2. Configure&lt;/b&gt; — fill api/.env &amp;amp; web/.env from .env.example.&lt;br&gt;&lt;b&gt;3. Register CI/CD&lt;/b&gt; — import azure-pipeline.yml; add self-hosted agent to pool 'default'; upload id_rsa secure file; push to release/*.&lt;br&gt;&lt;b&gt;4. First / manual run&lt;/b&gt; — docker compose up -d --build&lt;br&gt;&lt;b&gt;5. Start MCP&lt;/b&gt; — from mcp/, run server.py with api venv Python (or systemd) → :8100.&lt;br&gt;&lt;b&gt;6. Verify&lt;/b&gt; — GET :8091/docs · Web :5500" style="shape=note;size=18;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#999999;fontColor=#333333;align=left;verticalAlign=top;spacing=10;fontSize=9;" vertex="1" parent="1">
+          <mxGeometry x="0" y="430" width="270" height="395" as="geometry"/>
+        </mxCell>
+
+        <!-- Azure DevOps cloud and CI/CD -->
+        <mxCell id="azure-cloud" value="&lt;b style=&quot;font-size:15px&quot;&gt;Azure DevOps&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;«cloud» SaaS&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#F7F7FF;strokeColor=#9FA8FF;strokeWidth=2;fontColor=#2D326A;align=center;verticalAlign=top;spacingTop=8;" vertex="1" parent="1">
+          <mxGeometry x="930" y="52" width="500" height="320" as="geometry"/>
+        </mxCell>
+        <mxCell id="repos-boundary" value="&lt;b&gt;Azure Repos&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;Git · release/* branches&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#9FA8FF;fontColor=#4E55A3;align=center;verticalAlign=top;spacingTop=7;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="955" y="95" width="450" height="100" as="geometry"/>
+        </mxCell>
+        <mxCell id="repository" value="&lt;b&gt;InsightX repository&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;«source artifact»&lt;br&gt;api/ · web/ · docker-compose.yml · azure-pipeline.yml&lt;/span&gt;" style="shape=folder;tabWidth=70;tabHeight=12;tabPosition=left;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#006DFF;strokeWidth=2;fontColor=#006DFF;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="980" y="128" width="400" height="58" as="geometry"/>
+        </mxCell>
+        <mxCell id="pipelines-boundary" value="&lt;b&gt;Azure Pipelines&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;azure-pipeline.yml · trigger: release/*&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#9FA8FF;fontColor=#4E55A3;align=center;verticalAlign=top;spacingTop=7;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="955" y="210" width="450" height="145" as="geometry"/>
+        </mxCell>
+        <mxCell id="deploy-job" value="&lt;b&gt;Stage Deploy / Job DeployToDev&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;«pipeline job»&lt;br&gt;InstallSSHKey (id_rsa) then SSH deploy script&lt;/span&gt;" style="shape=component;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#006DFF;strokeWidth=2;fontColor=#006DFF;align=center;verticalAlign=middle;spacingLeft=18;" vertex="1" parent="1">
+          <mxGeometry x="980" y="250" width="400" height="88" as="geometry"/>
+        </mxCell>
+
+        <!-- Client device -->
+        <mxCell id="client-tier" value="&lt;b style=&quot;font-size:14px&quot;&gt;Client Tier&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;«device» Corporate workstations&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#222222;strokeWidth=2;fontColor=#222222;align=center;verticalAlign=top;spacingTop=8;" vertex="1" parent="1">
+          <mxGeometry x="505" y="412" width="370" height="170" as="geometry"/>
+        </mxCell>
+        <mxCell id="external-mcp" value="&lt;b&gt;External MCP Client&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;[AI assistant / partner app]&lt;br&gt;Calls the governed ask_database tool&lt;/span&gt;" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#F5A23A;strokeWidth=2;fontColor=#C87710;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="525" y="465" width="165" height="100" as="geometry"/>
+        </mxCell>
+        <mxCell id="browser" value="&lt;div style=&quot;text-align:left;font-size:10px&quot;&gt;● ● ●&lt;/div&gt;&lt;b&gt;Web Browser&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;SPA + WebSocket client&lt;br&gt;Loads SPA :5500; Socket.IO :8091&lt;/span&gt;" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#006DFF;strokeWidth=2;fontColor=#006DFF;align=center;verticalAlign=middle;spacing=7;" vertex="1" parent="1">
+          <mxGeometry x="705" y="465" width="150" height="100" as="geometry"/>
+        </mxCell>
+
+        <!-- Build agent -->
+        <mxCell id="build-agent" value="&lt;b style=&quot;font-size:14px&quot;&gt;Self-hosted Build Agent&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;«execution environment» Azure Pipelines agent · pool 'default'&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;dashed=1;dashPattern=6 5;fillColor=none;strokeColor=#0788C8;strokeWidth=2;fontColor=#0788C8;align=center;verticalAlign=top;spacingTop=8;" vertex="1" parent="1">
+          <mxGeometry x="1015" y="395" width="355" height="155" as="geometry"/>
+        </mxCell>
+        <mxCell id="pipeline-runtime" value="&lt;b&gt;&gt;_ Pipeline runtime&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;«agent» Runs the DeployToDev job&lt;/span&gt;" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#006DFF;strokeWidth=2;fontColor=#006DFF;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="1050" y="445" width="285" height="85" as="geometry"/>
+        </mxCell>
+
+        <!-- Application host and Docker execution environment -->
+        <mxCell id="application-host" value="&lt;b style=&quot;font-size:16px&quot;&gt;Application Host — 10.11.200.99&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;«device» Linux VM (on-premise)&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#222222;strokeWidth=2;fontColor=#222222;align=center;verticalAlign=top;spacingTop=8;" vertex="1" parent="1">
+          <mxGeometry x="285" y="630" width="1145" height="895" as="geometry"/>
+        </mxCell>
+        <mxCell id="docker-engine" value="&lt;b style=&quot;font-size:15px&quot;&gt;Docker Engine&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;«execution environment» Compose project 'insightx' · bridge net insightx_default · restart: unless-stopped&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;dashed=1;dashPattern=6 5;fillColor=none;strokeColor=#0788C8;strokeWidth=2;fontColor=#0788C8;align=center;verticalAlign=top;spacingTop=8;" vertex="1" parent="1">
+          <mxGeometry x="320" y="680" width="650" height="400" as="geometry"/>
+        </mxCell>
+        <mxCell id="web-container" value="&lt;div style=&quot;text-align:left;font-size:10px&quot;&gt;● ● ●&lt;/div&gt;&lt;b&gt;web&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;«container» Next.js 16 · node:22-slim (standalone)&lt;br&gt;&lt;br&gt;Publish 5500:5500 · non-root nextjs(1001) · runtime env-injection then node server.js · depends_on app(healthy)&lt;/span&gt;" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#006DFF;strokeWidth=2;fontColor=#006DFF;align=center;verticalAlign=middle;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="350" y="730" width="255" height="140" as="geometry"/>
+        </mxCell>
+        <mxCell id="app-container" value="&lt;b&gt;&gt;_ app&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;«container» FastAPI + Socket.IO · python:3.11-slim&lt;br&gt;&lt;br&gt;Publish 8091:8091 · non-root appuser(1000) · uvicorn app.main:app · msodbcsql18 (MSSQL) · healthcheck GET /docs&lt;/span&gt;" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#006DFF;strokeWidth=2;fontColor=#006DFF;align=center;verticalAlign=middle;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="350" y="900" width="255" height="150" as="geometry"/>
+        </mxCell>
+        <mxCell id="secure-uploads" value="" style="group;html=1;" connectable="1" vertex="1" parent="1">
+          <mxGeometry x="655" y="770" width="255" height="150" as="geometry"/>
+        </mxCell>
+        <mxCell id="secure-body" value="" style="shape=trapezoid;perimeter=trapezoidPerimeter;direction=south;size=0.16;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#006DFF;strokeWidth=2;" connectable="0" vertex="1" parent="secure-uploads"><mxGeometry x="0" y="16" width="255" height="134" as="geometry"/></mxCell>
+        <mxCell id="secure-rim" value="" style="ellipse;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#006DFF;strokeWidth=2;" connectable="0" vertex="1" parent="secure-uploads"><mxGeometry x="0" y="0" width="255" height="34" as="geometry"/></mxCell>
+        <mxCell id="secure-label" value="&lt;b&gt;secure_uploads&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;«volume» local driver&lt;br&gt;→ /app/secure-uploads&lt;br&gt;&lt;br&gt;TLS certs / Oracle wallets / Kerberos keytabs&lt;/span&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontColor=#006DFF;fontSize=11;whiteSpace=wrap;" connectable="0" vertex="1" parent="secure-uploads"><mxGeometry x="12" y="37" width="231" height="100" as="geometry"/></mxCell>
+
+        <!-- Pre-provisioned infrastructure service group -->
+        <mxCell id="preprovisioned" value="&lt;b style=&quot;font-size:15px&quot;&gt;Pre-provisioned Infrastructure&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;«host services / separate containers» — NOT managed by Compose&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;dashed=1;dashPattern=7 5;fillColor=#FFFDF7;strokeColor=#E0B75C;strokeWidth=2;fontColor=#7C5D16;align=center;verticalAlign=top;spacingTop=8;" vertex="1" parent="1">
+          <mxGeometry x="320" y="1135" width="1090" height="360" as="geometry"/>
+        </mxCell>
+        <mxCell id="keycloak" value="&lt;b&gt;&gt;_ Keycloak&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;«service» :8083&lt;br&gt;&lt;br&gt;Identity Provider (OIDC / OAuth2)&lt;/span&gt;" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#006DFF;strokeWidth=2;fontColor=#006DFF;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="345" y="1185" width="185" height="125" as="geometry"/>
+        </mxCell>
+        <mxCell id="mcp-server" value="&lt;b&gt;&gt;_ MCP Server&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;«process» FastMCP :8100 (not containerised)&lt;br&gt;&lt;br&gt;Reuses api code; systemd / manual; Keycloak introspection&lt;/span&gt;" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#006DFF;strokeWidth=2;fontColor=#006DFF;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="565" y="1185" width="195" height="125" as="geometry"/>
+        </mxCell>
+        <mxCell id="postgres" value="&lt;b&gt;PostgreSQL 16&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;«service» :5432&lt;br&gt;Metadata DB · pgvector + Apache AGE&lt;/span&gt;" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=14;fillColor=#FFFFFF;strokeColor=#006DFF;strokeWidth=2;fontColor=#006DFF;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="790" y="1185" width="190" height="140" as="geometry"/>
+        </mxCell>
+        <mxCell id="neo4j" value="&lt;b&gt;Neo4j&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;«service» :7687&lt;br&gt;Knowledge-graph schema matching&lt;/span&gt;" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=14;fillColor=#FFFFFF;strokeColor=#006DFF;strokeWidth=2;fontColor=#006DFF;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="1010" y="1185" width="180" height="140" as="geometry"/>
+        </mxCell>
+        <mxCell id="ollama" value="&lt;b&gt;&gt;_ Ollama&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;«service» :11434&lt;br&gt;&lt;br&gt;Local LLM: qwen3-coder:30b · llama3.1:8b · arctic-embed2&lt;/span&gt;" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#006DFF;strokeWidth=2;fontColor=#006DFF;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="1220" y="1185" width="175" height="125" as="geometry"/>
+        </mxCell>
+
+        <!-- External database, storage device and cloud LLM -->
+        <mxCell id="enterprise-db" value="&lt;b&gt;Enterprise Data Sources&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;Oracle / PostgreSQL / SQL Server&lt;br&gt;runtime-registered per tenant&lt;/span&gt;" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=14;fillColor=#FFFFFF;strokeColor=#333333;strokeWidth=2;fontColor=#333333;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="320" y="1590" width="235" height="132" as="geometry"/>
+        </mxCell>
+        <mxCell id="storage-host" value="&lt;b style=&quot;font-size:14px&quot;&gt;Storage Host — 10.11.200.30&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;«device» Linux VM (on-premise)&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#222222;strokeWidth=2;fontColor=#222222;align=center;verticalAlign=top;spacingTop=8;" vertex="1" parent="1">
+          <mxGeometry x="605" y="1570" width="290" height="185" as="geometry"/>
+        </mxCell>
+        <mxCell id="minio" value="" style="group;html=1;" connectable="1" vertex="1" parent="1">
+          <mxGeometry x="630" y="1625" width="240" height="115" as="geometry"/>
+        </mxCell>
+        <mxCell id="minio-body" value="" style="shape=trapezoid;perimeter=trapezoidPerimeter;direction=south;size=0.16;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#006DFF;strokeWidth=2;" connectable="0" vertex="1" parent="minio"><mxGeometry x="0" y="14" width="240" height="101" as="geometry"/></mxCell>
+        <mxCell id="minio-rim" value="" style="ellipse;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#006DFF;strokeWidth=2;" connectable="0" vertex="1" parent="minio"><mxGeometry x="0" y="0" width="240" height="30" as="geometry"/></mxCell>
+        <mxCell id="minio-label" value="&lt;b&gt;MinIO&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;«service» :9000&lt;br&gt;S3-compatible object storage&lt;br&gt;(reports · charts · exports)&lt;/span&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontColor=#006DFF;fontSize=11;whiteSpace=wrap;" connectable="0" vertex="1" parent="minio"><mxGeometry x="10" y="31" width="220" height="70" as="geometry"/></mxCell>
+        <mxCell id="openrouter" value="&lt;b&gt;OpenRouter API&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10px&quot;&gt;«cloud» Optional per-tenant cloud LLM&lt;/span&gt;" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#FF3131;strokeWidth=2;fontColor=#D92727;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="1160" y="1590" width="235" height="130" as="geometry"/>
+        </mxCell>
+
+        <!-- Legend -->
+        <mxCell id="legend" value="&lt;b&gt;Legend&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#999999;dashed=1;dashPattern=6 4;align=left;verticalAlign=top;spacing=10;fontColor=#333333;" vertex="1" parent="1"><mxGeometry x="0" y="850" width="270" height="180" as="geometry"/></mxCell>
+        <mxCell id="leg-service" value="&gt;_" style="rounded=1;arcSize=8;fillColor=#FFFFFF;strokeColor=#006DFF;strokeWidth=2;fontColor=#006DFF;fontSize=10;" vertex="1" parent="1"><mxGeometry x="12" y="883" width="28" height="18" as="geometry"/></mxCell>
+        <mxCell id="leg-service-t" value="Container / service / volume (deployed unit)" style="text;html=1;strokeColor=none;fillColor=none;align=left;fontSize=9;" vertex="1" parent="1"><mxGeometry x="48" y="880" width="205" height="24" as="geometry"/></mxCell>
+        <mxCell id="leg-device" value="" style="rounded=0;fillColor=none;strokeColor=#222222;strokeWidth=2;" vertex="1" parent="1"><mxGeometry x="12" y="910" width="28" height="18" as="geometry"/></mxCell>
+        <mxCell id="leg-device-t" value="«device» — physical / virtual host" style="text;html=1;strokeColor=none;fillColor=none;align=left;fontSize=9;" vertex="1" parent="1"><mxGeometry x="48" y="907" width="205" height="24" as="geometry"/></mxCell>
+        <mxCell id="leg-env" value="" style="rounded=0;fillColor=none;strokeColor=#0788C8;strokeWidth=2;dashed=1;dashPattern=5 4;" vertex="1" parent="1"><mxGeometry x="12" y="937" width="28" height="18" as="geometry"/></mxCell>
+        <mxCell id="leg-env-t" value="«execution environment»" style="text;html=1;strokeColor=none;fillColor=none;align=left;fontSize=9;" vertex="1" parent="1"><mxGeometry x="48" y="934" width="205" height="24" as="geometry"/></mxCell>
+        <mxCell id="leg-pre" value="" style="rounded=0;fillColor=#FFFDF7;strokeColor=#E0B75C;strokeWidth=2;dashed=1;dashPattern=5 4;" vertex="1" parent="1"><mxGeometry x="12" y="964" width="28" height="18" as="geometry"/></mxCell>
+        <mxCell id="leg-pre-t" value="Pre-provisioned infra (not in Compose)" style="text;html=1;strokeColor=none;fillColor=none;align=left;fontSize=9;" vertex="1" parent="1"><mxGeometry x="48" y="961" width="205" height="24" as="geometry"/></mxCell>
+        <mxCell id="leg-ext" value="" style="rounded=1;arcSize=8;fillColor=#FFFFFF;strokeColor=#F5A23A;strokeWidth=2;" vertex="1" parent="1"><mxGeometry x="12" y="991" width="28" height="18" as="geometry"/></mxCell>
+        <mxCell id="leg-ext-t" value="External system / actor" style="text;html=1;strokeColor=none;fillColor=none;align=left;fontSize=9;" vertex="1" parent="1"><mxGeometry x="48" y="988" width="205" height="24" as="geometry"/></mxCell>
+        <mxCell id="leg-cloud" value="" style="rounded=0;fillColor=#F7F7FF;strokeColor=#9FA8FF;strokeWidth=2;" vertex="1" parent="1"><mxGeometry x="12" y="1018" width="28" height="18" as="geometry"/></mxCell>
+        <mxCell id="leg-cloud-t" value="«cloud» — SaaS / cloud service" style="text;html=1;strokeColor=none;fillColor=none;align=left;fontSize=9;" vertex="1" parent="1"><mxGeometry x="48" y="1015" width="205" height="24" as="geometry"/></mxCell>
+
+        <!-- Relationships -->
+        <mxCell id="e-repo-job" value="Push to release/* triggers [webhook]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#000000;fontColor=#333333;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="repository" target="deploy-job"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e-job-agent" value="Dispatches deploy job to [self-hosted pool]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#000000;fontColor=#333333;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="deploy-job" target="pipeline-runtime"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e-agent-host" value="SSH deploy: git reset to origin/branch; docker compose down / build (pull) / up -d; image prune [SSH :22 · key id_rsa]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#000000;fontColor=#333333;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;entryX=0.85;entryY=0;" edge="1" parent="1" source="pipeline-runtime" target="docker-engine"><mxGeometry relative="1" as="geometry"><mxPoint x="1260" y="590" as="offset"/></mxGeometry></mxCell>
+        <mxCell id="e-browser-web" value="Loads SPA; REST via /api/* rewrite [HTTP :5500]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#000000;fontColor=#333333;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=0.35;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="browser" target="web-container"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e-browser-app" value="Realtime chat [WebSocket · Socket.IO :8091]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#000000;fontColor=#333333;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=0.7;exitY=1;entryX=0.85;entryY=0;" edge="1" parent="1" source="browser" target="app-container"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="815" y="615"/><mxPoint x="570" y="615"/></Array></mxGeometry></mxCell>
+        <mxCell id="e-mcp-client" value="ask_database [MCP HTTP + OAuth 2.0 :8100]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#000000;fontColor=#333333;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=0;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="external-mcp" target="mcp-server"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="285" y="590"/><mxPoint x="285" y="1120"/><mxPoint x="662" y="1120"/></Array></mxGeometry></mxCell>
+        <mxCell id="e-web-app" value="Server-side proxy /api/* to app [HTTP :8091 · bridge net]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#000000;fontColor=#333333;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="web-container" target="app-container"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e-app-secure" value="Artifacts / secrets [/app/secure-uploads]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#000000;fontColor=#333333;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.35;entryX=0;entryY=0.65;" edge="1" parent="1" source="app-container" target="secure-uploads"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e-app-keycloak" value="OIDC / JWKS / Admin REST [HTTP :8083]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#000000;fontColor=#333333;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=0.15;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="app-container" target="keycloak"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e-mcp-keycloak" value="Token introspection [HTTP :8083]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#000000;fontColor=#333333;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=0;exitY=0.5;entryX=1;entryY=0.5;" edge="1" parent="1" source="mcp-server" target="keycloak"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e-app-pg" value="Metadata &amp;amp; embeddings [asyncpg :5432]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#000000;fontColor=#333333;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=0.45;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="app-container" target="postgres"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e-mcp-pg" value="Shared pipeline [asyncpg :5432]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#000000;fontColor=#333333;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.55;entryX=0;entryY=0.55;" edge="1" parent="1" source="mcp-server" target="postgres"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e-app-neo4j" value="Schema-match discovery [Bolt :7687]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#000000;fontColor=#333333;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=0.6;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="app-container" target="neo4j"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e-app-ollama" value="Local inference &amp;amp; embeddings [HTTP :11434]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#000000;fontColor=#333333;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=0.75;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="app-container" target="ollama"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e-app-minio" value="Artifacts [S3 :9000]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#000000;fontColor=#333333;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=0.3;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="app-container" target="minio"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="480" y="1560"/><mxPoint x="750" y="1560"/></Array></mxGeometry></mxCell>
+        <mxCell id="e-app-enterprise" value="Governed SQL execution [asyncpg / oracledb / pyodbc]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#000000;fontColor=#333333;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=0.05;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="app-container" target="enterprise-db"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="310" y="1560"/><mxPoint x="438" y="1560"/></Array></mxGeometry></mxCell>
+        <mxCell id="e-mcp-enterprise" value="Governed SQL (shared pipeline) [DB drivers]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#000000;fontColor=#333333;fontSize=10;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;exitX=0.5;exitY=1;entryX=0.7;entryY=0;" edge="1" parent="1" source="mcp-server" target="enterprise-db"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="662" y="1545"/><mxPoint x="484" y="1545"/></Array></mxGeometry></mxCell>
+        <mxCell id="e-app-openrouter" value="Cloud inference (optional) [HTTPS :443]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#000000;fontColor=#333333;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=0.9;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="app-container" target="openrouter"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="1420" y="1100"/><mxPoint x="1420" y="1570"/><mxPoint x="1278" y="1570"/></Array></mxGeometry></mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

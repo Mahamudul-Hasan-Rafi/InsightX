@@ -46,13 +46,25 @@ def test_pinning_is_unset_by_default():
     Production must keep provider fallbacks. allow_fallbacks=false turns a
     single provider outage into a hard failure on every question, so this is an
     eval-harness switch and nothing else.
+
+    Asserts the SHIPPED DEFAULT, not the value of the live `settings` object.
+    `settings` loads .env, and a checkout that is mid-measurement legitimately
+    has OPENROUTER_PINNED_PROVIDER set there — reading it here made the test
+    fail on exactly the machine the feature was built for, which says nothing
+    about whether the default is safe.
     """
-    assert settings.openrouter_pinned_provider is None
+    from app.core.config import Settings
+    assert Settings.model_fields["openrouter_pinned_provider"].default is None
+    assert Settings.model_fields["openrouter_pinned_models"].default == ""
 
 
 def test_the_routing_object_is_only_added_when_pinned():
     src = inspect.getsource(llm_factory)
-    assert "if settings.openrouter_pinned_provider:" in src
+    # The decision moved into pin_applies_to() so it can be unit-tested and so
+    # the pin can be scoped to the models it was validated for — see
+    # tests/test_context_audit_2026_10_23.py. The guard itself is unchanged.
+    assert "if pin_applies_to(model_name):" in src
+    assert "if not settings.openrouter_pinned_provider:" in src
 
 
 def test_pinning_merges_extra_body_rather_than_replacing_it():
@@ -62,7 +74,7 @@ def test_pinning_merges_extra_body_rather_than_replacing_it():
     call, and the merge is a textual property of the assignment.
     """
     src = inspect.getsource(llm_factory)
-    block = src[src.index("if settings.openrouter_pinned_provider:"):]
+    block = src[src.index("if pin_applies_to(model_name):"):]
     block = block[:block.index("if num_predict is not None:")]
     assert '**kwargs.get("extra_body", {})' in block, "extra_body is replaced, not merged"
     assert '"allow_fallbacks": False' in block

@@ -166,6 +166,8 @@ async def ask_database(
                 tenant_id=tenant_id,
                 user_id=user_id,
                 db=db,
+                # Labels the Langfuse trace as an MCP call (tracing only).
+                trace_entry="mcp",
             )
             # run_query() only flush()es — mirrors app/db/session.py's
             # get_db() dependency, which commits on success/rolls back on

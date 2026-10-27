@@ -40,6 +40,15 @@ class Rows:
     def scalar(self):
         return self.value
 
+    def scalars(self):
+        # SQLAlchemy projects the first column for the join-hub read. Keep
+        # that result API available so operational-failure tests reach their
+        # injected semantic-binding fault instead of failing in the mock.
+        values = [next(iter(row.values())) if isinstance(row, dict)
+                  else row[0] if isinstance(row, (list, tuple)) else row
+                  for row in self.rows]
+        return Rows(values)
+
 
 class TransactionDB:
     def __init__(self, *, fail=None, available=True, source=True, response=None):

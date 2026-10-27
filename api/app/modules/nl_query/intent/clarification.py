@@ -29,6 +29,10 @@ AMBIGUOUS_RESPONSE = (
 )
 
 TEMPLATES: dict[str, str] = {
+    "question_rewrite_unavailable": (
+        "I couldn't reliably connect that follow-up to your earlier question. "
+        "Please try again, or include the person, subject or period you mean."
+    ),
     "ambiguous": AMBIGUOUS_RESPONSE,
     "no_previous_result": (
         "I don't see an earlier result in this conversation that I can reuse. "
@@ -58,14 +62,20 @@ TEMPLATES: dict[str, str] = {
         "headcount, attendance or leave — broken down by what, and over which "
         "period?"
     ),
+    # Used when the datasource has no annotations to describe, so the reply
+    # cannot name what it DOES hold. Deliberately vaguer than the composed
+    # message in deterministic_gate._out_of_domain_message().
+    "out_of_domain": (
+        "Sorry — I answer questions about the data in your registered sources, so I "
+        "can't help with that one. What would you like to know about this data?"
+    ),
     "verifier_unavailable": (
         "I couldn't process that request reliably just now — part of the "
         "assistant is temporarily busy. Please try again in a moment."
     ),
     "classifier_unavailable": (
-        "I couldn't reliably work out what you're asking. Could you rephrase it "
-        "as a specific question — which measure, broken down by what, over which "
-        "period?"
+        "Sorry, I'm having trouble processing this request right now. "
+        "Please try again in a moment."
     ),
 }
 
@@ -80,7 +90,55 @@ def is_usable_question(text: Optional[str]) -> bool:
     return 10 <= len(t) <= 300 and "?" in t and not _UNSAFE_RE.search(t)
 
 
-def clarification_text(question: Optional[str], reason: Optional[str]) -> str:
+# ── Templates that name THIS datasource's subjects ───────────────────────────
+#
+# The two templates above that offer EXAMPLES had those examples hardcoded, each
+# written for whatever datasource its author had open — so they contradicted each
+# other and were wrong on most sources. MEASURED on the live deployment:
+#
+#   AMBIGUOUS_RESPONSE  "loan disbursements by branch", "accounts opened",
+#                       "deposits"                      -> shown on the HR source
+#   vague_request       "headcount, attendance or leave" -> shown on EKYC
+#
+# These replace them whenever the caller can supply the datasource's own subjects
+# (intent/conversational_gate.domain_blurb). STILL FIXED TEXT — the only thing
+# interpolated is a list of subjects read out of table_annotations, so the
+# "templates fire exactly when a model failed, so do not depend on a model for
+# wording" rule in this module's docstring is intact.
+#
+# With no subjects the originals are used unchanged, which is what keeps legacy
+# mode byte-identical: chat_node's legacy `intent == "ambiguous"` branch passes
+# none.
+SUBJECT_TEMPLATES: dict[str, str] = {
+    "ambiguous": (
+        "Your question is a bit unclear for me to generate a database query. "
+        "Could you rephrase it as a specific data question — which measure, "
+        "broken down by what, and over which period?\n"
+        "This data source covers: {subjects}."
+    ),
+    "vague_request": (
+        "I need a bit more to go on. Which measure would you like, broken down "
+        "by what, and over which period?\n"
+        "This data source covers: {subjects}."
+    ),
+}
+
+
+def clarification_text(
+    question: Optional[str],
+    reason: Optional[str],
+    subjects: str = "",
+) -> str:
+    """
+    What the user reads on a clarification turn.
+
+    `subjects` is this datasource's own subject list; omit it and every template
+    behaves exactly as before. Only the two templates that offer examples use it
+    — the rest ask for the missing detail without naming any data, so there is
+    nothing in them for a domain to be wrong about.
+    """
     if is_usable_question(question):
         return question.strip()
+    if subjects and reason in SUBJECT_TEMPLATES:
+        return SUBJECT_TEMPLATES[reason].format(subjects=subjects)
     return TEMPLATES.get(reason or "", AMBIGUOUS_RESPONSE)

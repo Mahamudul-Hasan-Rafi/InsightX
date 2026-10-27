@@ -37,14 +37,16 @@ from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import langfuse_tracing
 from app.core.config import settings
 from app.core.llm_factory import get_chat, resolve_model_name
 from app.core.clearance import Clearance
 from app.core.provider_errors import is_transient_provider_error, provider_error_category
 from app.db.models.nl_query import ERROR_KIND_OBJECT_NOT_FOUND, ERROR_KIND_TIMEOUT
 from app.modules.nl_query import context_builder
-from app.modules.nl_query.execution_errors import object_not_found_guidance
 from app.modules.nl_query import code_grounding
+from app.modules.nl_query.dialect import load_dialect
+from app.modules.nl_query.execution_errors import object_not_found_guidance
 from app.modules.nl_query.retrieval_errors import metadata_savepoint, RetrievalIndexUnavailable
 from app.modules.nl_query.agent.state import (
     MAX_EXECUTION_RETRIES,
@@ -52,9 +54,12 @@ from app.modules.nl_query.agent.state import (
     NLQueryState,
 )
 from app.modules.nl_query.intent.context_policy import sql_history_for
+from app.modules.nl_query.intent.diagnostics import emit, message_view
+from app.modules.nl_query.agent.sql_prompt_contract import generation_messages, system_instructions
 from app.modules.nl_query.intent.history import clarification_asked
 from app.modules.nl_query.knowledge_base.few_shot import fetch_few_shot_examples
 from app.modules.nl_query.knowledge_base.known_mistakes import fetch_known_mistakes
+from app.modules.nl_query.review_evidence import freeze
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +128,7 @@ async def sql_generator_node(
     datasource_id  = state["datasource_id"]
     schema_name    = state["schema_name"]
     tenant_id      = state["tenant_id"]
-    question       = state["question"]
+    question       = state.get("effective_question") or state["question"]
     selected_tables = state.get("selected_tables") or []
     db_config       = state.get("db_config") or {}
     engine          = db_config.get("engine", "postgresql")
@@ -148,6 +153,11 @@ async def sql_generator_node(
             tenant_id=tenant_id,
             question=question,
             db=db,
+            # The manifest the prompt is about to declare. Examples naming
+            # tables outside it contradict the "only use these tables" rule in
+            # the same prompt, so they are filtered rather than shown.
+            selected_tables=selected_tables,
+            engine=engine,
         )
     else:
         few_shot = ""
@@ -159,6 +169,11 @@ async def sql_generator_node(
             tenant_id=tenant_id,
             selected_tables=selected_tables,
             db=db,
+            # Used to drop past mistakes that share no topical term with THIS
+            # question — the block claims to show mistakes "on a similar
+            # question" and nothing was checking that.
+            question=question,
+            engine=engine,
         )
     else:
         known_mistakes = ""
@@ -166,13 +181,22 @@ async def sql_generator_node(
     # Phase 3 ESCALATION: prune only the FIRST attempt. Any retry sees the
     # full DDL, so a column pruning removed can never cause the same
     # failure twice. syntax_validator makes the IDENTICAL decision from the
-    # same retry_count, which is what keeps the two sets in parity.
+    # same any_generation_retry(state), which is what keeps the two sets in
+    # parity. That predicate also counts execution / critic / empty-result
+    # retries, not only syntax retries (retry_count). The pruning question is
+    # the RESOLVED one (effective_question, via `question` above), so a
+    # follow-up prunes against the complete request it stands for.
     from app.modules.nl_query.hierarchical_retrieval import (
         any_generation_retry, generation_context_mode, RetrievalOptions,
     )
-    _prune_question = state["question"] if not any_generation_retry(state) else None
-    context_options = {}
-    context_metrics = {}
+    _prune_question = question if not any_generation_retry(state) else None
+    # Hierarchical retrieval (Phase D): an optional context mode (e.g.
+    # "selective") with its column evidence, and graph-first trusted join
+    # paths. Both stay empty when those experiments are off, which leaves
+    # build_schema_context's arguments exactly as before. context_metrics is
+    # filled by build_schema_context and returned for the eval harness.
+    context_options: dict[str, Any] = {}
+    context_metrics: dict[str, Any] = {}
     mode = generation_context_mode(state)
     if mode:
         context_options.update(context_mode=mode, column_evidence=state.get("column_evidence"),
@@ -199,8 +223,13 @@ async def sql_generator_node(
     # turns, and a correction flags the answer being corrected. With no
     # relation (legacy/shadow mode) the history is passed through unchanged.
     messages = state.get("messages") or []
+    scoped_messages = sql_history_for(messages, state.get("relation", ""))
+    if state.get("followup_resolved"):
+        # Entity/filter/period are restored. Earlier requests must not compete
+        # with the resolved question or invite re-execution of previous SQL.
+        scoped_messages = []
     conversation_history = context_builder.format_conversation_history(
-        sql_history_for(messages, state.get("relation", ""))
+        scoped_messages
     )
 
     # The previous turn asked the user something and THIS message answers it.
@@ -208,13 +237,13 @@ async def sql_generator_node(
     # last one is a bare fragment ("May 2023") — so the relationship is stated
     # outright. Without it, the model either asks again (the pair loops) or
     # tries to build a query out of the fragment alone.
-    asked = clarification_asked(messages)
-    if asked and question:
+    asked = clarification_asked(scoped_messages)
+    if asked and state["question"]:
         conversation_history = (
             f"{conversation_history}\n" if conversation_history else ""
         ) + (
             f"[The assistant asked the user: {asked}]\n"
-            f"[The user answered: {question}]\n"
+            f"[The user answered: {state['question']}]\n"
             f"Answer the user's EARLIER question, using this answer to fill in "
             f"what was missing. The answer on its own is not the question."
         )
@@ -225,27 +254,61 @@ async def sql_generator_node(
     effective_sql_model = await resolve_model_name(
         purpose="sql", tenant_id=tenant_id, db=db,
     )
-    prompt_arguments = dict(
-        question=question,
+    # Curated, per-datasource instructions (Alembic 0025). Fail-open: a
+    # datasource with no reviewed dialect, or an unreachable metadata read,
+    # yields empty strings and the engine defaults apply unchanged.
+    dialect = await load_dialect(
+        datasource_id=str(datasource_id),
         schema_name=schema_name,
-        schema_context=schema_ctx,
-        join_paths=join_paths,
-        sql_model=effective_sql_model,
-        engine=engine,
-        conversation_history=conversation_history,
+        tenant_id=tenant_id,
+        db=db,
+    )
+    # Layout for THIS call. The eval harness may override per run via state so
+    # one process can measure every variant; nothing user-facing can set it.
+    layout = state.get("sql_prompt_layout") or settings.sql_prompt_layout
+
+    # Every input build_sql_prompt needs, held in ONE dict so every prompt this
+    # node builds is built from identical arguments: the first attempt, the
+    # v2-layout rebuild and the non-streamed recovery below (_assemble_prompt).
+    # Building any of them from a hand-copied argument list would let one path
+    # silently lose a block the others carry.
+    prompt_arguments = {
+        "question": question,
+        "schema_name": schema_name,
+        "schema_context": schema_ctx,
+        "join_paths": join_paths,
+        "sql_model": effective_sql_model,
+        "engine": engine,
+        "conversation_history": conversation_history,
+        # Curated per-datasource dialect (load_dialect above): the engine's
+        # syntax notes and the reviewed business rules. Both "" for a
+        # datasource with no reviewed dialect, leaving the engine defaults.
+        "dialect_syntax": dialect.syntax,
+        "dialect_rules": dialect.business_rules,
         # Value grounding (ORBHRM plan B1/B2), computed once by
         # table_selector_node. Both are "" for a datasource with no declared
         # lookup sources / bound glossary terms, which leaves the prompt
         # byte-identical to before.
-        code_domain_context=state.get("code_domain_context", "") or "",
-        resolved_terms_context=state.get("resolved_terms_context", "") or "",
+        "code_domain_context": state.get("code_domain_context", "") or "",
+        "resolved_terms_context": state.get("resolved_terms_context", "") or "",
         # Datasource query rules (table_selector_node). Part of
         # prompt_arguments, so EVERY prompt this node builds carries it: the
         # first attempt, every syntax / execution / critic retry (each re-runs
         # this node from state) and the non-streamed recovery below (which
         # rebuilds from these same arguments). "" when no rule applies.
-        query_rules_context=state.get("query_rules_context", "") or "",
-    )
+        "query_rules_context": state.get("query_rules_context", "") or "",
+    }
+    # Keep annotation provenance and verified requirements on EVERY generation
+    # path, including layout rebuilding and nonstreamed recovery.
+    from app.modules.nl_query.retrieval_semantics import render_semantic_contract
+    definition_blocks=[state.get('definitions_context') or '',
+                       render_semantic_contract(state.get('answer_requirements') or {})]
+    if state.get('query_as_of'):
+        definition_blocks.insert(0,'### Request reference clock\nUTC: '+state['query_as_of']+
+            '\nResolve relative calendar periods using this reference, applying any explicit datasource timezone convention. '
+            'Do not copy dates from historical examples.')
+    prompt_arguments['query_rules_context']='\n\n'.join(filter(None,
+        [prompt_arguments['query_rules_context'],*definition_blocks]))
     base_prompt = context_builder.build_sql_prompt(**prompt_arguments)
     prompt = base_prompt
     # M3 code-domain grounding - what the code columns' VALUES are.
@@ -348,17 +411,81 @@ async def sql_generator_node(
         prompt = prompt.rstrip() + "\n\n" + critic_feedback
         critic_chars = max(0, len(prompt) - before_critic)
         logger.info("Regenerating SQL with semantic-critic feedback.")
+    for name in ('requirements_feedback','result_judge_feedback'):
+        if state.get(name):prompt=prompt.rstrip()+'\n\n'+state[name]
     prompt_suffix = prompt[len(prompt_prefix) + len(base_prompt):]
 
-    # Part 0 (2026-10-18) — PROMPT COMPOSITION. First attempts measured 87-109k
-    # characters and every regeneration 134-161k, with nothing logging how
-    # those characters split between blocks. Measure before cutting anything:
-    # each figure comes from the block value this node already holds (no
-    # re-parse of the prompt). Nothing branches on it.
+    def _assemble_prompt() -> str:
+        """
+        The full prompt for THIS call's layout, built from the CURRENT
+        prompt_arguments plus the prepended blocks (prompt_prefix's parts) and
+        the appended retry/critic text (prompt_suffix). Used by the v2-layout
+        rebuild below and by the non-streamed recovery, which may first swap
+        the schema/join context in prompt_arguments — so both paths always
+        produce the same layout from the same inputs.
+
+        legacy: prefix + base + suffix, i.e. exactly how `prompt` was composed
+                above (and how the recovery path rebuilt it before layouts).
+        v2:     every block is handed to build_sql_prompt so the registry
+                decides where each goes. The retry/critic text is
+                prompt_suffix — the exact characters the appends added, in
+                their order. (Slicing it as prompt[len(base_prompt):] would be
+                wrong whenever a block was PREPENDED, which is the common case
+                once few-shot examples exist.)
+        """
+        if layout == "legacy":
+            return (prompt_prefix
+                    + context_builder.build_sql_prompt(**prompt_arguments)
+                    + prompt_suffix)
+        return context_builder.build_sql_prompt(
+            **prompt_arguments,
+            layout=layout,
+            grounding=grounding,
+            glossary=glossary_ctx,
+            few_shot=few_shot,
+            known_mistakes=known_mistakes,
+            retry_blocks=prompt_suffix.strip(),
+        )
+
+    # ── v2 layouts: rebuild with the blocks placed by the registry ──────────
+    #
+    # Everything above ran unchanged, so `legacy` is byte-identical to the
+    # pre-refactor prompt by CONSTRUCTION rather than by a fixture that might
+    # be wrong. For a v2 layout that work is discarded and the prompt is built
+    # once more, this time handing every block to build_sql_prompt so the
+    # registry decides where each one goes. It is built from prompt_arguments,
+    # so a v2 layout carries the same value grounding, resolved terms, query
+    # rules and dialect blocks as legacy does.
+    #
+    # Building twice costs a few string formats on a path that is about to
+    # spend seconds in an LLM call. Paying that to keep the control arm
+    # provably untouched is the right trade for an experiment whose entire
+    # value rests on the control being honest.
+    if layout != "legacy":
+        prompt = _assemble_prompt()
+
+    # ── Prompt composition (observability only, nothing branches on it) ──────
+    #
+    # Part 0 (2026-10-18). First attempts measured 87-109k characters and every
+    # regeneration 134-161k, with nothing logging how those characters split
+    # between blocks; until this existed the only recorded figure was the
+    # total, so a change that moved thousands of characters from one block to
+    # another was invisible in every scorecard and every captured trace. Each
+    # figure comes from the block value this node already holds (no re-parse of
+    # the prompt). Measured AFTER the layout rebuild, so `total` is what the
+    # model actually receives.
+    #
+    # `base` is build_sql_prompt's own legacy output (role, task, schema,
+    # joins, dialect notes, datasource rules, RULES, history, answer) measured
+    # BEFORE the prepends and appends around it, which is what makes the
+    # arithmetic check meaningful under legacy: the parts add up to the whole.
     prompt_composition = {
+        "system": len(system_instructions(engine)) if layout == "context_v3" else 0,
         "schema":         len(schema_ctx or ""),
         "joins":          len(context_builder.render_join_block(join_paths, schema_name, engine)),
         "rules":          len(prompt_arguments.get("query_rules_context") or ""),
+        "dialect":        (len(prompt_arguments.get("dialect_syntax") or "")
+                           + len(prompt_arguments.get("dialect_rules") or "")),
         "grounding":      (len(prompt_arguments.get("code_domain_context") or "")
                            + len(prompt_arguments.get("resolved_terms_context") or "")
                            + len(grounding or "")),
@@ -368,11 +495,24 @@ async def sql_generator_node(
         "history":        len(conversation_history or ""),
         "retry":          retry_chars,
         "critic":         critic_chars,
+        "base":           len(base_prompt or ""),
         "total":          len(prompt),
         "context_mode":   mode or "full",
         "selected_tables": len(selected_tables),
     }
-    logger.info("Prompt composition: %s", prompt_composition)
+    # The layout that ordered those blocks.
+    prompt_layout = layout
+    logger.info("Prompt composition (%s): %s", prompt_layout, prompt_composition)
+
+    emit("sql_context", route=state.get("route"), relation=state.get("relation"),
+         previous_filters=(state.get("intent_contract") or {}).get("previous_filters"),
+         input_history_count=len(messages), included_history_count=len(scoped_messages),
+         included_history=message_view(scoped_messages), assembled_history=conversation_history,
+         clarification_asked=asked, selected_tables=selected_tables,
+         model=effective_sql_model, retry_count=retry_count, exec_retry_count=exec_retry_count,
+         prompt=prompt, prompt_chars=len(prompt), schema_chars=len(schema_ctx),
+         context_components={"grounding": bool(grounding), "few_shot": bool(few_shot),
+                             "known_mistakes": bool(known_mistakes), "glossary": bool(glossary_ctx)})
 
     # M9 — LLM factory picks Ollama or OpenRouter (ChatOllama or ChatOpenAI)
     # based on this tenant's `provider_sql`. Streaming/tool-binding/cancel
@@ -437,8 +577,18 @@ async def sql_generator_node(
     # already existed for empty streams: exactly one extra call. Anything else
     # is re-raised immediately, exactly as before; retrying a bad request or an
     # auth failure would only double the latency of a certain failure.
+    # Langfuse: name this generation and attach how its prompt was assembled —
+    # the per-section sizes (the template "variables": schema, joins, rules,
+    # dialect, grounding, few-shot, known mistakes, glossary, history, retry and
+    # critic feedback) beside the exact system/user messages the trace records.
+    # No effect on the request.
+    langfuse_tracing.label_next_call(
+        "sql_generation", streamed=True, prompt_layout=layout,
+        prompt_composition=prompt_composition, selected_tables=selected_tables,
+        retry_count=retry_count, exec_retry_count=exec_retry_count,
+        critic_feedback_present=bool(state.get("critic_feedback")))
     try:
-        async for chunk in llm.astream([HumanMessage(content=prompt)]):
+        async for chunk in llm.astream(generation_messages(prompt, engine) if layout == "context_v3" else [HumanMessage(content=prompt)]):
             chunk_count += 1
             text = chunk.content if hasattr(chunk, "content") else ""
             if text:
@@ -518,9 +668,14 @@ async def sql_generator_node(
                         **{**context_options, "context_mode": "full"},
                     )
                 prompt_arguments.update(schema_context=schema_ctx, join_paths=join_paths)
-                prompt = prompt_prefix + context_builder.build_sql_prompt(**prompt_arguments) + prompt_suffix
+                # Same layout as the attempt that failed (legacy or v2).
+                prompt = _assemble_prompt()
                 context_metrics["detail_escalation_reason"] = "empty_stream"
-            resp = await llm.ainvoke([HumanMessage(content=prompt)])
+            langfuse_tracing.label_next_call(
+                "sql_generation (non-streamed recovery)", streamed=False,
+                prompt_layout=layout, prompt_composition=prompt_composition,
+                recovery_reason=context_metrics.get("detail_escalation_reason"))
+            resp = await llm.ainvoke(generation_messages(prompt, engine) if layout == "context_v3" else [HumanMessage(content=prompt)])
             raw_output = (getattr(resp, "content", "") or "").strip()
             if raw_output:
                 logger.info(
@@ -563,9 +718,34 @@ async def sql_generator_node(
         )
 
     logger.debug("Raw SQL output (first 300): %s", raw_output[:300])
+    # Build from the FINAL local variables: selective non-streamed recovery may
+    # have escalated schema/join detail after the first model call. No reviewer
+    # refetches examples/rules or reconstructs an earlier generation attempt.
+    generation_evidence = freeze(state, raw_output, {
+        "question": question, "schema": schema_ctx,
+        "joins": context_builder.render_join_block(join_paths, schema_name, engine),
+        "dialect_syntax": dialect.syntax, "dialect_rules": dialect.business_rules,
+        "query_rules": prompt_arguments.get("query_rules_context") or "",
+        "code_domains": prompt_arguments.get("code_domain_context") or "",
+        "resolved_terms": prompt_arguments.get("resolved_terms_context") or "",
+        "grounding": grounding, "glossary": glossary_ctx, "few_shot": few_shot,
+        "known_mistakes": known_mistakes, "history": conversation_history,
+        "retry": prompt_suffix.strip(),
+        "generation_contract": system_instructions(engine) if layout == "context_v3" else "",
+    }, engine=engine, model=effective_sql_model, layout=layout)
     return {
+        "generation_evidence": generation_evidence,
+        "critic_review_gate": {},
+        "result_judge_review_gate": {},
         "schema_context":    schema_ctx,
         "join_paths":        join_paths,
+        # Carried to the semantic critic — see state.dialect_rules.
+        "dialect_rules":     dialect.business_rules,
+        # Observability only (state.py) — lets a scorecard row say what the
+        # model was actually shown, and under which ordering. Nothing in the
+        # pipeline branches on either.
+        "prompt_composition": prompt_composition,
+        "prompt_layout":      prompt_layout,
         "few_shot_examples": few_shot,
         "generated_sql":     raw_output,
         # Publish the resolved model so the caller can persist it as
@@ -583,7 +763,7 @@ async def sql_generator_node(
         # critic_fail_final_action="warn"). A new statement — e.g. after an
         # execution retry — was never reviewed, so they must not stay attached.
         "review_caveats":    [],
-        "prompt_composition": prompt_composition,
+        "requirements_feedback": "", "result_judge_feedback": "", "result_judge_warning": "",
         # 2d (2026-10-18) — critic notes are used ONCE. They describe the
         # statement the critic reviewed; once they have been put into this
         # prompt, a later syntax / execution / empty-result retry must not

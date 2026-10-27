@@ -61,6 +61,7 @@ Graph routing summary
 from __future__ import annotations
 
 from typing import Literal
+from app.modules.nl_query.intent.diagnostics import trace_router
 
 from app.db.models.nl_query import ERROR_KIND_CRITIC_BLOCKED
 from app.modules.nl_query.agent.state import (
@@ -71,6 +72,7 @@ from app.modules.nl_query.agent.state import (
 )
 
 
+@trace_router
 def route_intent(
     state: NLQueryState,
 ) -> Literal["sql_pipeline", "previous_result", "conversation"]:
@@ -93,6 +95,7 @@ def route_intent(
     return "conversation"
 
 
+@trace_router
 def route_after_turn_detection(
     state: NLQueryState,
 ) -> Literal["viz_only", "export_only", "conversation", "classify"]:
@@ -117,6 +120,12 @@ def route_after_turn_detection(
     return "classify"
 
 
+@trace_router
+def route_question_resolution(state: NLQueryState) -> Literal["ready", "clarify"]:
+    return "clarify" if state.get("route") == "clarification_required" else "ready"
+
+
+@trace_router
 def route_previous_result(
     state: NLQueryState,
 ) -> Literal["export", "sql_pipeline", "done"]:
@@ -130,20 +139,50 @@ def route_previous_result(
     return "done"
 
 
+@trace_router
 def route_export(
     state: NLQueryState,
 ) -> Literal["export", "none"]:
     """
     Route after result_analyzer/chat_node. Sends the turn's result to
     export_tool_node when an export was requested AND the turn actually
-    produced something worth exporting — not after a failed/errored query,
-    since there's no meaningful result to report on.
+    produced something worth exporting.
+
+    "Worth exporting" needed THREE conditions, not one. MEASURED IN PRODUCTION
+    (2026-10-08): "Show me the distibution of active and resigned employees and
+    build an excel report" arrived while the Ollama host was cold. The
+    lightweight classifier timed out at 12,386 ms and the verifier at 30,014 ms,
+    so the turn fell back to `clarification_required` and told the user "I
+    couldn't reliably work out what you're asking." No SQL ever ran.
+
+    This function then exported anyway, and the UI showed a Download Excel button
+    under that apology — a 0-row file. The old guard only asked "did anything
+    ERROR?", and a clarification is not an error: `export_format` was still
+    "excel" from export_detector, `error_message` was empty, so it exported a
+    turn that had produced nothing at all.
+
+    A file offered beside "I don't understand you" is worse than no file: it
+    reads as though the question WAS answered, and the user has to open it to
+    discover otherwise.
     """
-    if state.get("export_format") and not state.get("error_message") and not state.get("execution_error"):
-        return "export"
-    return "none"
+    if not state.get("export_format"):
+        return "none"
+    if state.get("error_message") or state.get("execution_error"):
+        return "none"
+    # Routes that answer with PROSE, never data. chat_node serves all three, and
+    # it is chat_node's edge into this function that made the bug reachable.
+    if state.get("route") in ("clarification_required", "conversational", "schema_exploration"):
+        return "none"
+    # The mechanical backstop, and the one that still holds in legacy/shadow mode
+    # where `route` is never set. `columns` rather than `rows`: a query that ran
+    # and legitimately matched nothing still has a result SHAPE and is worth
+    # exporting as an empty sheet; a turn that never queried has neither.
+    if not state.get("columns") and not state.get("rows"):
+        return "none"
+    return "export"
 
 
+@trace_router
 def route_table_selection(
     state: NLQueryState,
 ) -> Literal["has_tables", "no_tables"]:
@@ -154,6 +193,7 @@ def route_table_selection(
     return "no_tables"
 
 
+@trace_router
 def route_after_retrieval_sufficiency(
     state: NLQueryState,
 ) -> Literal["ready", "retry", "clarify", "failed"]:
@@ -168,6 +208,7 @@ def route_after_retrieval_sufficiency(
     return "ready"
 
 
+@trace_router
 def route_safety(
     state: NLQueryState,
 ) -> Literal["safe", "unsafe", "retry"]:
@@ -188,6 +229,7 @@ def route_safety(
     return "retry"
 
 
+@trace_router
 def route_syntax(
     state: NLQueryState,
 ) -> Literal["valid", "retry", "failed"]:
@@ -212,6 +254,7 @@ def route_syntax(
     return "failed"
 
 
+@trace_router
 def route_execution(
     state: NLQueryState,
 ) -> Literal["success", "retry", "failed"]:
@@ -242,6 +285,7 @@ def route_execution(
     return "failed"
 
 
+@trace_router
 def route_critic(
     state: NLQueryState,
 ) -> Literal["execute", "revise", "blocked"]:
@@ -269,3 +313,15 @@ def route_critic(
             and state.get("error_kind") == ERROR_KIND_CRITIC_BLOCKED):
         return "blocked"
     return "execute"
+
+
+@trace_router
+def route_requirements(state: NLQueryState) -> Literal["ready", "revise", "blocked"]:
+    if state.get('requirements_verdict')=='blocked':return 'blocked'
+    if state.get('requirements_verdict')=='revise':return 'revise'
+    return 'ready'
+
+
+@trace_router
+def route_result_judge(state: NLQueryState) -> Literal["ready", "revise"]:
+    return 'revise' if state.get('result_judge_verdict')=='revise' else 'ready'

@@ -22,6 +22,8 @@ import pytest
 
 from app.core.config import settings
 from app.modules.nl_query import context_builder
+
+from app.modules.nl_query.agent.nodes import deterministic_gate as gate
 from app.modules.nl_query.agent.nodes import export_detector as ed
 from app.modules.nl_query.agent.nodes import result_analyzer as ra
 from app.modules.nl_query.intent.clarification import TEMPLATES, clarification_text
@@ -59,7 +61,7 @@ def _detector_state(question, messages=None):
 
 
 def _run_detector(question, messages=None):
-    return asyncio.run(ed.export_detector_node(
+    return asyncio.run(gate.deterministic_gate_node(
         _detector_state(question, messages), {"configurable": {"db": None}}))
 
 

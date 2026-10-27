@@ -97,6 +97,9 @@ from app.core.clearance import Clearance
 from app.core.config import settings
 from app.core.llm_factory import get_embed_fingerprint, get_embeddings
 from app.modules.nl_query import column_pruner
+# Section registry for the SQL prompt. Imported lazily-safe: prompt_layout
+# has no imports of its own beyond typing, so this cannot cycle back here.
+from app.modules.nl_query.agent import prompt_layout
 from app.modules.nl_query.column_governance import hide_restricted_columns
 from app.modules.nl_query.schema_graph import (
     build_schema_graph_sync, dedup_edges, edge_key, find_join_paths_sync,
@@ -796,8 +799,11 @@ async def index_schema(
         (tname, doc)
         for tname, doc in zip(table_names, doc_texts)
         if force or needs_reembed(
-            doc, existing_docs.get(tname), embed_fingerprint, existing_models.get(tname)
-        ) or tname in document_dirty or tname in identity_dirty
+            doc,
+            existing_docs.get(tname),
+            embed_fingerprint,
+            existing_models.get(tname),
+        )
     ]
     skipped_unchanged = len(table_names) - len(pending)
 
@@ -974,6 +980,26 @@ async def index_schema(
     else:
         age_status = "skipped (nothing changed)"
 
+    # ── The datasource's business profile ────────────────────────────────────
+    # Generated HERE rather than on the chat path, for the same reason embedding
+    # is: it is a model call keyed on content that only changes when annotations
+    # do, and indexing is already the operation where paying for one is expected.
+    # ensure_profile() no-ops when the inventory fingerprint is unchanged, so a
+    # repeat index costs nothing, and it swallows its own failures — a profile is
+    # wording, and must never fail an index that embedded successfully.
+    profiled = False
+    try:
+        from app.modules.nl_query.datasource_profile import ensure_profile
+
+        profile = await ensure_profile(
+            datasource_id=datasource_id, tenant_id=tenant_id,
+            schema_name=schema_name, db=db,
+        )
+        profiled = profile is not None and profile.is_usable()
+    except Exception as exc:                       # pragma: no cover - defensive
+        logger.info("Datasource profiling skipped (%s: %s).",
+                    type(exc).__name__, str(exc)[:120])
+
     return {
         # Tables present in the index after this run — NOT the number embedded.
         # Callers and the UI use this as "how much of the schema is queryable",
@@ -983,6 +1009,7 @@ async def index_schema(
         "skipped_unchanged": skipped_unchanged,
         "evicted_tables":    evicted,
         "age_graph":         age_status,
+        "profiled":          profiled,
         "column_index":      column_stats,
     }
 
@@ -1567,7 +1594,9 @@ async def _build_age_graph(
             str(ds_uuid),
             tenant_id,
         )
-        return f"ok ({result['edges']} edges)"
+        skipped = result.get("skipped_relationships", 0)
+        detail = f"; {skipped} invalid relationship(s) skipped" if skipped else ""
+        return f"ok ({result['edges']} edges{detail})"
     except Exception as e:
         logger.info("AGE graph build skipped: %s", e)
         return f"skipped ({type(e).__name__}: {e})"
@@ -2044,11 +2073,23 @@ async def get_known_columns(
     # other, a perfectly valid column reference would be reported as a
     # hallucination. Both call the SAME selector with the SAME arguments, so
     # they cannot drift.
-    keep = await column_pruner.select_ddl_columns(
+    # Applies in EVERY mode since 2026-10-23. It used to be gated on
+    # `mode == "legacy"`, which meant the shipped path (selective) never pruned
+    # a single column: selective bounds how much ANNOTATION each column gets
+    # while deliberately "retaining every visible column's existence", so all
+    # ~1,055 column names still rendered and the DDL stayed at 69% of the
+    # prompt — measured at 144,029 chars on one case with the flag ON.
+    #
+    # Reducing prose and dropping a column are different levers, and only the
+    # second one shrinks the column COUNT the model has to attend over. Both
+    # call sites changed together, which is what preserves the parity invariant
+    # described above: what the model is shown and what the hallucination
+    # checker accepts still come from one selector with one set of arguments.
+    keep = None if mode == "full" or (mode == "selective" and not question) else await column_pruner.select_ddl_columns(
         datasource_id=datasource_id, schema_name=schema_name,
         tenant_id=tenant_id, table_names=table_names,
         question=question, db=db,
-    ) if mode == "legacy" else None
+    )
     if keep is not None:
         known = {
             t: {c for c in cs if c.upper() in keep.get(t.upper(), set())}
@@ -2227,6 +2268,29 @@ def attach_join_rules(edges: list[dict], relationships: list[dict]) -> list[dict
         rule = rules.get(_key(edge))
         out.append({**edge, "join_condition": rule} if rule else edge)
     return out
+
+
+def _cap_prose(text: str, limit: int) -> str:
+    """
+    Trim semantic prose to `limit` characters on a word boundary.
+
+    Applied to column annotations and table-level description/semantics blocks,
+    which a census showed to be ~98% of the rendered DDL — mean 198 characters
+    per column line, with outliers at 1,140 (a column) and 4,015 (one table's
+    extended semantics). `limit <= 0` disables the cap, which is what makes the
+    change revertible from configuration alone.
+
+    The ellipsis is deliberate: a silently truncated sentence reads as a
+    complete one, and the model would treat a half-stated rule as the whole
+    rule. A visible marker tells it the text was shortened.
+    """
+    if limit <= 0 or not text or len(text) <= limit:
+        return text
+    cut = text[:limit]
+    sp = cut.rfind(" ")
+    if sp > limit * 0.6:
+        cut = cut[:sp]
+    return cut.rstrip(" ,;:-") + " …"
 
 
 def render_join_rule_lines(from_table: str, to_table: str, rule: str) -> list[str]:
@@ -2477,11 +2541,23 @@ async def build_schema_context(
     # Phase 3. The same selector get_known_columns calls — see the parity note
     # there. None means "show everything", which is the pre-Phase-3 DDL byte
     # for byte.
-    keep = await column_pruner.select_ddl_columns(
+    # Applies in EVERY mode since 2026-10-23. It used to be gated on
+    # `mode == "legacy"`, which meant the shipped path (selective) never pruned
+    # a single column: selective bounds how much ANNOTATION each column gets
+    # while deliberately "retaining every visible column's existence", so all
+    # ~1,055 column names still rendered and the DDL stayed at 69% of the
+    # prompt — measured at 144,029 chars on one case with the flag ON.
+    #
+    # Reducing prose and dropping a column are different levers, and only the
+    # second one shrinks the column COUNT the model has to attend over. Both
+    # call sites changed together, which is what preserves the parity invariant
+    # described above: what the model is shown and what the hallucination
+    # checker accepts still come from one selector with one set of arguments.
+    keep = None if mode == "full" or (mode == "selective" and not question) else await column_pruner.select_ddl_columns(
         datasource_id=datasource_id, schema_name=schema_name,
         tenant_id=tenant_id, table_names=table_names,
         question=question, db=db,
-    ) if mode == "legacy" else None
+    )
     if keep is not None:
         col_annots = {
             t: [c for c in cs if str(c.get("column_name", "")).upper()
@@ -2625,14 +2701,17 @@ async def build_schema_context(
 
         lines.append(f"-- Table: {schema_name}.{quoted_t}")
         if tdesc:
-            lines.append(f"-- Description: {tdesc}")
+            lines.append("-- Description: "
+                         + _cap_prose(str(tdesc), settings.ddl_table_prose_max_chars))
         if hierarchical:
             metadata = table_metadata.get(tname, {})
             for field, label in (("business_description", "Business description"),
                                  ("grain", "Grain"), ("semantic_role", "Role"),
                                  ("extended_annotation", "Extended table semantics")):
                 if metadata.get(field):
-                    lines.append("-- " + label + ": " + " ".join(str(metadata[field]).split()))
+                    lines.append("-- " + label + ": " + _cap_prose(
+                        " ".join(str(metadata[field]).split()),
+                        settings.ddl_table_prose_max_chars))
             for field, label in (("synonyms", "Synonyms"), ("business_domains", "Domains")):
                 values = sorted({s.strip() for s in metadata.get(field) or [] if s.strip()}, key=lambda s:(s.casefold(),s))
                 if values:
@@ -2680,6 +2759,10 @@ async def build_schema_context(
                 if hierarchical:
                     pair = tname.upper(), str(col["column_name"]).upper()
                     annot = _deep_column_annotation(col, full=mode == "full") if pair in detail_targets else ""
+                    # Cap the SEMANTIC text only. Runtime instructions and the
+                    # data-quality warning are prefixed below, after this, so
+                    # neither can be truncated away by the budget.
+                    annot = _cap_prose(annot, settings.ddl_column_annotation_max_chars)
                     # Sparse-population guardrails are runtime instructions,
                     # independent of semantic relevance. Keep them even for a
                     # compact-only column rather than losing a safety warning.
@@ -2687,7 +2770,8 @@ async def build_schema_context(
                     if runtime_warnings and runtime_warnings not in annot:
                         annot = f"{runtime_warnings} | {annot}" if annot else runtime_warnings
                 else:
-                    annot = _compact_annotation(col.get("annotation", ""))
+                    annot = _cap_prose(_compact_annotation(col.get("annotation", "")),
+                                       settings.ddl_column_annotation_max_chars)
                 # Phase C1 — prefix a data-quality warning (e.g. "⚠ MASKED:
                 # constant 1 for every row") to the annotation. It is placed
                 # BEFORE the compacted annotation so the 240-char annotation
@@ -3010,6 +3094,18 @@ def build_sql_prompt(
     sql_model:           str,
     engine:              str = "postgresql",
     conversation_history: str = "",
+    dialect_syntax:      str = "",
+    dialect_rules:       str = "",
+    # ── v2-layout inputs ─────────────────────────────────────────────────────
+    # Under `legacy` these blocks are prepended/appended by sql_generator and
+    # this function never sees them, so they default to "". A v2 layout needs
+    # them HERE because only the registry knows where each section belongs.
+    layout:          str = "legacy",
+    grounding:       str = "",
+    glossary:        str = "",
+    few_shot:        str = "",
+    known_mistakes:  str = "",
+    retry_blocks:    str = "",
     code_domain_context:  str = "",
     resolved_terms_context: str = "",
     query_rules_context:  str = "",
@@ -3043,16 +3139,43 @@ def build_sql_prompt(
     generated as a refinement of the previous turn's SQL, not a fresh,
     context-free query.
 
-    ORACLE CHANGES:
-      - Join conditions use double-quoted identifiers ("account"."customerId")
-        to match the Oracle DDL the model sees in schema_context.
-      - Oracle dialect notes explicitly explain the double-quoting requirement
-        with concrete examples, so the model understands WHY the syntax differs.
-      - The actual schema_name is embedded in the examples (EKYC."account")
-        rather than a generic placeholder.
+    Oracle joins and identifiers preserve the selected schema's DDL spelling.
+    Engine syntax notes must not assert datasource-specific casing or business
+    rules: uppercase and quoted mixed/lowercase schemas are both supported.
     """
     is_oracle = (engine == "oracle")
 
+    # Build join context with appropriate quoting.
+    # B1 (render side) — dedup again here, not only in schema_graph. The SQL
+    # fallback path and any caller that assembles join_paths by other means
+    # never passes through dedup_edges(), so this is the last gate before the
+    # same join condition can appear twice in the prompt.
+    join_lines: list[str] = []
+    for path in dedup_edges(join_paths):
+        from_col = path.get("from_column", "")
+        to_col   = path.get("to_column",   "")
+        from_tbl = path.get("from_table",  "")
+        to_tbl   = path.get("to_table",    "")
+        # An explicit condition WINS over the column pair. A relationship that
+        # carries one is precisely a relationship whose columns do NOT join
+        # with '=' (a composite or derived key — migration 025), so rendering
+        # the pair instead would hand the model a join that matches nothing.
+        if path.get("join_condition"):
+            join_lines.append(f"    {path['join_condition']}")
+        elif from_col and to_col:
+            if is_oracle:
+                # Both table and column names must be double-quoted for Oracle.
+                ft = _oracle_quote(from_tbl)
+                fc = _oracle_quote(from_col)
+                tt = _oracle_quote(to_tbl)
+                tc = _oracle_quote(to_col)
+                join_lines.append(
+                    f"    {schema_name}.{ft}.{fc} = {schema_name}.{tt}.{tc}"
+                )
+            else:
+                join_lines.append(
+                    f"    {schema_name}.{from_tbl}.{from_col} = {schema_name}.{to_tbl}.{to_col}"
+                )
     # Value grounding goes right after the DDL. See the docstring.
     schema_context = append_grounding_blocks(schema_context, code_domain_context, resolved_terms_context)
 
@@ -3062,53 +3185,64 @@ def build_sql_prompt(
     db_flavor = _DB_DISPLAY_NAMES.get(engine, engine.upper())
 
     if is_oracle:
-        # Oracle notes built dynamically so the actual schema name appears in
-        # examples.  This is more instructive than a generic placeholder.
-        #
-        # The identifier quoting rule is emphasised because it is the most
-        # common source of errors when querying Oracle schemas created with
-        # lowercase double-quoted names.
+        # Identifier case comes from the selected datasource DDL. Oracle
+        # schemas can contain uppercase or quoted mixed/lowercase names; an
+        # engine-wide prompt cannot truthfully assert one creation convention.
         sql_notes = (
-            f"Use Oracle SQL syntax.  CRITICAL RULES FOR THIS DATABASE:\n\n"
-            f"  1. DOUBLE-QUOTE ALL IDENTIFIERS (table names AND column names).\n"
-            f"     Oracle tables in this schema were created with lowercase quoted\n"
-            f"     names.  Without quotes, Oracle uppercases identifiers and fails\n"
-            f"     to find the table (ORA-00942).\n\n"
-            f"     CORRECT:   SELECT \"customerId\" FROM {schema_name}.\"account\"\n"
-            f"     WRONG:     SELECT customerId  FROM {schema_name}.account\n"
-            f"                                   ↑ Oracle looks for ACCOUNT → not found\n\n"
-            f"  2. Use {schema_name}.\"tablename\" format — never bare table names.\n\n"
-            f"  3. STRING COMPARISONS — for FREE TEXT and LABELS (names, descriptions,\n"
-            f"     words the user typed) wrap BOTH column and value in UPPER() for\n"
-            f"     case-insensitive matching.  Oracle string comparisons are\n"
-            f"     case-sensitive by default.\n\n"
-            f"     CORRECT:   WHERE UPPER(\"productType\") = UPPER('conventional')\n"
-            f"     WRONG:     WHERE \"productType\" = 'conventional'\n"
-            f"                      ↑ only matches exact case — 'Conventional' won't match\n\n"
-            f"     CODES, STATUSES, FLAGS and IDENTIFIERS (any value the schema documents\n"
-            f"     as a code or lists in a code domain) are compared EXACTLY, without\n"
-            f"     UPPER: WHERE \"status_code\" IN ('A', 'P'), never UPPER('200').\n\n"
-            f"  Other Oracle syntax rules:\n"
-            f"  - Row limits: FETCH FIRST N ROWS ONLY  (not LIMIT)\n"
-            f"  - Current date: SYSDATE or CURRENT_TIMESTAMP  (not NOW())\n"
-            f"  - Date truncation: TRUNC(\"dateColumn\")  (not DATE_TRUNC)\n"
-            f"  - String concat: \"col1\" || \"col2\"  (or CONCAT(a,b) for exactly 2 args)\n"
-            f"  - No BOOLEAN type: use 1/0 as per column descriptions\n"
-            f"  - Use ANSI JOIN syntax  (not Oracle (+) outer join syntax)\n"
-            # 4b (2026-10-18) — Oracle patterns, conditional by design: each
-            # applies only when equivalent. Measured attendance SQL timed out
-            # on functions over a large table's column inside correlated
-            # subqueries, and regenerations dropped conditions to go faster.
-            f"  Oracle patterns (use only when equivalent):\n"
-            f"  - Enumerate days only when needed: SELECT DATE 'yyyy-mm-dd' + LEVEL - 1 AS d FROM DUAL CONNECT BY LEVEL <= n.  Never CONNECT BY over table rows.\n"
-            f"  - Restrict a large event table by a range on its raw date column (col >= DATE '...' AND col < DATE '...'); when equivalent, pre-aggregate it to the needed grain in a CTE before joining.\n"
-            f"  - Express existence with EXISTS / NOT EXISTS; do not apply functions to a large table's column inside a correlated subquery (TRUNC(col) = outer.d) — compare against a pre-aggregated CTE instead.\n"
-            f"  - Never remove a condition to make a query faster."
+            "Use Oracle SQL syntax. Engine syntax rules:\n"
+            "  - Copy schema, table and column names exactly as shown in the DDL.\n"
+            "    Double-quoted identifiers preserve case; unquoted identifiers\n"
+            "    are folded to uppercase. Do not change case inside quotes.\n"
+            "  - Use the schema-qualified table names shown in the DDL.\n"
+            "  - Row limits: FETCH FIRST N ROWS ONLY (not LIMIT).\n"
+            "  - Current date/time: SYSDATE or CURRENT_TIMESTAMP (not NOW()).\n"
+            "  - Date truncation: TRUNC(date_column) (not DATE_TRUNC).\n"
+            "  - String concatenation: a || b; CONCAT accepts exactly two arguments.\n"
+            "  - Use the documented flag values and data types; do not assume\n"
+            "    that numeric flags are BOOLEAN columns.\n"
+            "  - Use ANSI JOIN syntax. Join keys, lookup discriminators and\n"
+            "    business filters come from this datasource's schema annotations\n"
+            "    and documented relationships, not from generic Oracle syntax.\n"
+            "Oracle patterns (use only when equivalent):\n"
+            "- Enumerate days only when required: SELECT DATE 'yyyy-mm-dd' + LEVEL - 1 AS d FROM DUAL CONNECT BY LEVEL <= n. Never CONNECT BY over table rows.\n"
+            "- Filter large event tables by half-open ranges on raw dates; pre-aggregate at the required grain before joining.\n"
+            "- Use EXISTS / NOT EXISTS for existence; avoid applying date functions inside large correlated scans. Never remove a condition to make a query faster.\n"
         )
     else:
         sql_notes = _DB_SQL_NOTES_STATIC.get(engine, "")
 
+    # ── Per-datasource dialect (Alembic 0025) ─────────────────────────────────
+    # Two fields, two destinations, deliberately not merged:
+    #
+    #   dialect_syntax  APPENDS to the engine block above. An engine has one
+    #                   syntax; a deployment can still have a local convention
+    #                   the engine does not imply (identifier casing is the
+    #                   motivating case). It appends rather than replaces so a
+    #                   datasource cannot silently lose the engine rules.
+    #
+    #   dialect_rules   gets its OWN section. Business vocabulary — what
+    #                   "approved" means, which column actually holds the leave
+    #                   type, which table must not be answered from — is not
+    #                   SQL syntax, and filing it under a heading that says
+    #                   "Dialect Notes" buries it where neither a reader nor
+    #                   the model expects to find it.
+    #
+    # Both are empty for every datasource with no curated row, which is why
+    # this costs nothing until somebody writes one.
+    if dialect_syntax:
+        sql_notes = f"{sql_notes}\n{dialect_syntax}" if sql_notes else dialect_syntax
+
     notes_block = f"\n### SQL Dialect Notes\n{sql_notes}\n" if sql_notes else ""
+
+    # Placed AFTER the join block and BEFORE the numbered RULES: these are
+    # facts about the data, so they belong next to the schema they describe,
+    # and ahead of the instructions that tell the model what to do with it.
+    dialect_block = (
+        f"\n### Datasource Rules — {schema_name}\n"
+        f"These are curated facts about THIS database. They override any\n"
+        f"assumption a column or table name would otherwise suggest.\n"
+        f"{dialect_rules}\n"
+    ) if dialect_rules else ""
 
     # ── Rules ─────────────────────────────────────────────────────────────────
     if is_oracle:
@@ -3116,7 +3250,7 @@ def build_sql_prompt(
             f"2. Only use the tables listed in the manifest above.  "
             f"Write ALL identifiers in double quotes as shown in the DDL: "
             f"{schema_name}.\"tablename\".\"columnname\".  "
-            f"NEVER write unquoted names: FROM account will FAIL in this database."
+            f"Preserve the exact identifier spelling and case shown in the DDL."
         )
     else:
         rule2 = (
@@ -3134,10 +3268,12 @@ def build_sql_prompt(
     rules_text = (query_rules_context or "").strip()
     if rules_text:
         rule3 = ("3. Join tables ONLY using the relationships under 'Join Relationships', "
-                 "or with a condition a DATA SOURCE RULE below gives (for example EXISTS / "
+                 "an explicit JOIN PATTERN documented on a schema column, "
+                 "or with a condition an applicable datasource query rule gives (for example EXISTS / "
                  "NOT EXISTS against a listed table, which needs no declared relationship).")
     else:
-        rule3 = "3. Join tables ONLY using the relationships under 'Join Relationships'."
+        rule3 = ("3. Join tables ONLY using the relationships under 'Join Relationships' "
+                 "or an explicit JOIN PATTERN documented on a schema column.")
 
     rules = (
         f"RULES — follow these exactly:\n"
@@ -3168,6 +3304,20 @@ def build_sql_prompt(
         f"silently finds nothing. Match EACH word of the name separately with LIKE, "
         f"joined by AND: WHERE UPPER(name_col) LIKE '%KARIM%' AND UPPER(name_col) "
         f"LIKE '%HOSSAIN%'. Keep exact '=' for codes, statuses and other fixed values.\n"
+        # Executable guessed codes caused 336 resigned employees to become 0.
+        f"   LOOKUP CODES — never guess the code for a natural-language label "
+        f"such as resigned or annual leave. Resolve the label using its documented "
+        f"lookup join/subquery, including any discriminator/composite-key rule. "
+        f"Only compare directly to a code when the user explicitly supplied it.\n"
+        # COUNT(applications) ranks frequency, not time taken. Explicitly state
+        # the default measure rather than making a complete question ambiguous.
+        f"   MOST LEAVE — 'who took most leave in a year' means greatest total "
+        f"leave duration, not most applications. Use approved/effective dates when "
+        f"the schema distinguishes approved leave from requested leave. Without "
+        f"an authoritative days field, sum inclusive calendar days overlapping "
+        f"the requested period (clip each interval to that period's boundaries). "
+        f"All leave types are included unless the user specifies one. "
+        f"COUNT records only when the user asks for the number of applications.\n"
         # Measured: "Who had the most absences in 2023?" produced a ranking over
         # EVERY year in the table — the year filter was simply left out — and
         # returned a lifetime total (1,153) as if it were the 2023 figure.
@@ -3270,9 +3420,63 @@ def build_sql_prompt(
 
     # ── Model-specific prompt formats ─────────────────────────────────────────
 
+    # Keep the measured leave-duration contract next to the final request, not
+    # buried among a large DDL and examples of COUNT(application) queries.
+    task_focus = ""
+    if (re.search(r"\b(?:took|taken|used|availed)\b.*\bmost\b.*\bleave\b", question, re.I)
+            and not re.search(r"\b(?:applications|requests|records|times|balance)\b", question, re.I)):
+        duration_hint = ("Use SUM(GREATEST(0, LEAST(end_date, period_end) - "
+                         "GREATEST(start_date, period_start) + 1)), with real schema column names. "
+                         if is_oracle else "Use this engine's date-duration functions to sum nonnegative "
+                         "inclusive calendar days clipped to the requested boundaries. ")
+        task_focus = ("REQUEST MEASURE: Rank by SUM of approved/effective leave days, not COUNT of "
+                      "applications. If dates define duration, clip each interval to the requested "
+                      "period before summing inclusive calendar days. " + duration_hint +
+                      "Use the request's actual boundaries (a whole year only when a whole year was requested). "
+                      "The zero clamp is necessary: "
+                      "non-overlapping intervals must contribute zero, never negative days. "
+                      "A leave type is optional; filter it only if the request specifies one.\n")
+
+    # ── v2 layouts: render named sections, let the registry order them ──────
+    #
+    # `legacy` falls through to the model-specific templates below UNCHANGED.
+    # Those interleave blocks with varying separators, so a uniform join could
+    # not reproduce them; keeping the old path makes byte-identity true by
+    # construction rather than by a hand-rewritten template that might be
+    # subtly wrong. The v2 sections reuse the exact strings computed above, so
+    # an A/B between layouts varies ORDER ONLY.
+    if layout != prompt_layout.LEGACY:
+        sections = {
+            prompt_layout.ROLE_TASK: (
+                f"You are a {db_flavor} SQL expert.\n"
+                "Generate ONE SQL SELECT statement that answers the question below."
+            ),
+            prompt_layout.DIALECT:          notes_block,
+            prompt_layout.CORE_RULES:       rules,
+            prompt_layout.SCHEMA:           f"### Database Schema (schema: {schema_name})\n{schema_context}",
+            prompt_layout.JOINS:            f"### Join Relationships\n{join_block}",
+            prompt_layout.GROUNDING:        grounding,
+            prompt_layout.GLOSSARY:         glossary,
+            prompt_layout.EXAMPLES:         few_shot,
+            prompt_layout.MISTAKES:         known_mistakes,
+            prompt_layout.DATASOURCE_RULES: dialect_block + rules_block,
+            prompt_layout.HISTORY:          history_block,
+            prompt_layout.TASK_FOCUS:       task_focus,
+            prompt_layout.QUESTION:         f"### Question\n{question}\n\n### Answer\nSQL QUERY:",
+            prompt_layout.RETRY:            retry_blocks,
+        }
+        if layout == "context_v3":
+            from app.modules.nl_query.agent.sql_prompt_contract import datasource_guidance
+            sections[prompt_layout.ROLE_TASK] = "### Generation Task\nUse the authorized evidence below to answer the resolved question."
+            sections[prompt_layout.DATASOURCE_RULES] = datasource_guidance(schema_name, dialect_rules, rules_text)
+        if layout == "v2b":
+            sections[prompt_layout.REMINDER] = prompt_layout.build_reminder(db_flavor)
+        return prompt_layout.assemble(sections, layout)
+
     if "sqlcoder" in sql_model.lower():
         return (
             f"### Task\n"
+            f"{task_focus}"
             f"Generate a SQL query to answer [QUESTION]: {question}\n\n"
             f"### Database Schema\n"
             f"The query will run on a {db_flavor} database "
@@ -3281,10 +3485,12 @@ def build_sql_prompt(
             f"### Join Relationships\n"
             f"{join_block}\n"
             f"{notes_block}"
+            f"{dialect_block}"
             f"### {rules}\n"
             f"{rules_block}"
             f"{history_block}\n"
             f"### Answer\n"
+            f"{task_focus}"
             f"Given the database schema, here is the complete SQL query that "
             f"answers [QUESTION]: {question}\n"
         )
@@ -3293,11 +3499,13 @@ def build_sql_prompt(
         return (
             f"[INST] You are a {db_flavor} SQL expert.\n"
             f"Generate a complete, valid SELECT query for the following question.\n\n"
+            f"{task_focus}"
             f"Question: {question}\n\n"
             f"Database schema ({db_flavor}, schema: {schema_name}):\n"
             f"{schema_context}\n"
             f"Join relationships:\n{join_block}\n"
             f"{notes_block}"
+            f"{dialect_block}"
             f"{rules}\n"
             f"{rules_block}"
             f"{history_block}\n"
@@ -3314,9 +3522,10 @@ def build_sql_prompt(
             f"Schema ({schema_name}):\n{schema_context}\n"
             f"Join relationships:\n{join_block}\n"
             f"{notes_block}"
+            f"{dialect_block}"
             f"{rules_block}"
             f"{history_block}"
-            f"Question: {question}\n"
+            f"{task_focus}Question: {question}\n"
             f"<|end_header_id|>\n\n"
             f"<|start_header_id|>assistant<|end_header_id|>\n"
         )
@@ -3334,9 +3543,10 @@ def build_sql_prompt(
             f"Schema ({schema_name}):\n{schema_context}\n"
             f"Join relationships:\n{join_block}\n"
             f"{notes_block}"
+            f"{dialect_block}"
             f"{rules_block}"
             f"{history_block}"
-            f"Question: {question}\n"
+            f"{task_focus}Question: {question}\n"
             f"<|im_end|>\n"
             f"<|im_start|>assistant\n"
         )
@@ -3348,9 +3558,10 @@ def build_sql_prompt(
         f"{schema_context}\n"
         f"JOIN RELATIONSHIPS:\n{join_block}\n"
         f"{notes_block}\n"
+        f"{dialect_block}"
         f"{rules}\n"
         f"{rules_block}"
         f"{history_block}\n"
-        f"QUESTION: {question}\n\n"
+        f"{task_focus}QUESTION: {question}\n\n"
         f"SQL QUERY:\n"
     )

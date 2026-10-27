@@ -29,6 +29,35 @@ HISTORY = [HumanMessage(content="applicants per district"),
            AIMessage(content="Dhaka has the most", additional_kwargs={"route": "sql_query", "has_result": True})]
 
 
+@pytest.mark.parametrize("question", ["Distribution of active and resigned employees", "Who took most leave in 2024?"])
+def test_unproven_dependency_is_reviewed_and_can_become_new_topic(question):
+    factory, light, verifier, requests = fakes(
+        [reply(relation="follow_up", previous_filters="keep")],
+        [reply(relation="new_topic", previous_filters="drop")])
+    decision = run(factory, question=question, messages=HISTORY, previous_result=RESULT)
+    assert decision.contract.relation == "new_topic"
+    assert decision.contract.previous_filters == "drop"
+    assert "cautious_relation:unproven_dependency" in decision.escalation_reasons
+    assert len(verifier.calls) == 1
+
+
+def test_implicit_employee_count_can_still_be_follow_up_after_review():
+    factory, light, verifier, requests = fakes(
+        [reply(relation="follow_up", previous_filters="keep")],
+        [reply(relation="follow_up", previous_filters="keep")])
+    decision = run(factory, question="how many are resigned?", messages=HISTORY, previous_result=RESULT)
+    assert decision.contract.relation == "follow_up"
+
+
+def test_empty_dependency_review_retains_valid_route_for_mandatory_resolution():
+    factory, light, verifier, requests = fakes(
+        [reply(relation="follow_up", previous_filters="keep")], [""])
+    decision = run(factory, question="What is Sayeed Anwar's blood group?", messages=HISTORY, previous_result=RESULT)
+    assert decision.contract.route == "sql_query" and decision.contract.relation == "follow_up"
+    assert decision.source == "lightweight_unverified"
+    assert "dependency_review_failed_used_lightweight" in decision.notes
+
+
 def reply(**over) -> str:
     base = dict(route="sql_query", relation="new_topic", analytical_operations=[], presentation_action="none",
                 chart_type="none", result_operation="none", requires_clarification=False,
@@ -52,12 +81,33 @@ class FakeLLM:
         return SimpleNamespace(content=item)
 
 
-def fakes(light_replies, verifier_replies=()):
-    light, verifier, requests = FakeLLM(light_replies), FakeLLM(verifier_replies), []
+def fakes(light_replies, verifier_replies=(), value_replies=None):
+    """
+    Three fake models, because classify_turn now makes three KINDS of local call.
+
+    The three are told apart by `model_override`, NOT by `prefer_local`.
+    prefer_local used to double as "which model is this" — the two small calls
+    forced local, the verifier did not — and that stopped being true when the
+    intent layer gained a provider switch (settings.intent_prefer_local). Both
+    small calls still PIN a model name; the verifier never does, because it
+    deliberately uses whatever the tenant configured for `narrative`.
+
+    The value check is then separated from the classifier by `format`: the
+    classifier passes a JSON schema, the value check passes none.
+
+    value_replies defaults to VALUE so the escalation under test actually fires;
+    pass ["STRUCTURE"] or [""] to simulate the other answers.
+    """
+    light = FakeLLM(light_replies)
+    verifier = FakeLLM(verifier_replies)
+    value = FakeLLM(list(value_replies) if value_replies is not None else ["VALUE"] * 8)
+    requests = []
 
     async def get_chat(**kwargs):
         requests.append(kwargs)
-        return light if kwargs.get("prefer_local") else verifier
+        if not kwargs.get("model_override"):
+            return verifier
+        return light if kwargs.get("format") else value
 
     return get_chat, light, verifier, requests
 
@@ -78,14 +128,28 @@ def test_clear_decision_is_accepted_without_the_verifier():
     assert d.to_state()["intent"] == "aggregation"
 
 
-def test_lightweight_call_is_local_schema_constrained_and_kept_warm():
+def test_lightweight_call_pins_its_model_and_is_schema_constrained():
     get_chat, *_rest, requests = fakes([reply()])
     run(get_chat)
     kw = requests[0]
-    assert kw["prefer_local"] is True
+    # The classifier pins its own model rather than taking the tenant's
+    # `narrative` pick — that is what keeps it a genuinely different model from
+    # the verifier, so escalation is a second opinion and not the same model
+    # asked twice.
+    assert kw["model_override"]
     assert kw["model_override"] == settings.intent_model
     assert isinstance(kw["format"], dict) and kw["format"]["required"]
-    assert kw["extra_kwargs"]["keep_alive"] == settings.intent_keep_alive
+    # keep_alive and num_ctx are OLLAMA options, so they travel ONLY on the local
+    # path. On the cloud path LangChain does not reject them — it moves them into
+    # model_kwargs and ships them in the request body as fields OpenRouter never
+    # asked for, with a UserWarning per call. Asserting the RULE rather than the
+    # constant is what lets the provider switch without this test lying.
+    from app.modules.nl_query.intent.conversational_gate import ollama_only_options
+
+    assert kw["extra_kwargs"] == ollama_only_options(settings.intent_prefer_local)
+    if settings.intent_prefer_local:
+        assert kw["extra_kwargs"]["keep_alive"] == settings.intent_keep_alive
+        assert kw["extra_kwargs"]["num_ctx"] == settings.intent_num_ctx
 
 
 # ── Controlled retry ─────────────────────────────────────────────────────────
@@ -104,6 +168,57 @@ def test_two_invalid_outputs_escalate_to_the_verifier():
     assert d.source == "verifier" and d.escalation_reasons == ["lightweight_invalid"]
     verifier_schema = requests[-1]["format"]["properties"]["route"]["enum"]
     assert "clarification_required" in verifier_schema
+
+
+def test_verifier_retries_an_empty_completion_within_the_same_budget():
+    get_chat, light, verifier, _ = fakes([TimeoutError()], ["", reply(route="conversational")])
+    d = run(get_chat, question="I am an employee and I am here to explore insights")
+    assert d.source == "verifier" and d.contract.route == "conversational"
+    assert d.verifier.validation == "retried_valid"
+    assert len(verifier.calls) == 2
+    assert "empty output" in verifier.calls[1][-1].content
+
+
+def test_verifier_retries_a_route_outside_candidates_but_never_accepts_it():
+    get_chat, _light, verifier, _ = fakes(
+        [reply(route="clarification_required")],
+        [reply(route="schema_exploration"), reply(route="sql_query")],
+    )
+    d = run(get_chat)
+    assert d.source == "verifier" and d.contract.route == "sql_query"
+    assert d.verifier.validation == "retried_valid"
+    assert "route outside candidates" in verifier.calls[1][-1].content
+
+
+def test_verifier_retries_a_transient_error_and_keeps_the_safe_fallback():
+    get_chat, _light, verifier, _ = fakes(
+        [TimeoutError()], [RuntimeError("temporary provider failure"), ""],
+    )
+    d = run(get_chat)
+    assert len(verifier.calls) == 2
+    assert d.source == "fallback" and d.contract.route == "clarification_required"
+
+
+def test_introduction_after_a_processing_fallback_is_an_independent_conversation():
+    from app.modules.nl_query.intent.history import awaiting_clarification, build_classifier_input
+
+    introduction = "I am an employee and I am here to explore insights and patterns."
+    history = [
+        HumanMessage(content=introduction),
+        AIMessage(content="I couldn't process your request reliably just now — the intent "
+                          "classification step didn't complete successfully. Please try again in a moment.",
+                  additional_kwargs={"route": "clarification_required"}),
+    ]
+    assert not awaiting_clarification(history)
+    context = build_classifier_input(question=introduction, messages=history,
+                                     previous_result=NO_RESULT)
+    assert "<outcome>asked_the_user_a_question</outcome>" not in context
+
+    get_chat, *_ = fakes([reply(route="conversational", relation="new_topic")],
+                         value_replies=["NEITHER"])
+    d = run(get_chat, question=introduction, messages=history)
+    assert d.source == "lightweight"
+    assert (d.contract.route, d.contract.relation) == ("conversational", "new_topic")
 
 
 # ── Failure paths never become a query ───────────────────────────────────────
@@ -152,12 +267,124 @@ def test_previous_result_action_without_a_result_escalates_and_excludes_that_rou
     assert "previous_result_action" not in requests[-1]["format"]["properties"]["route"]["enum"]
 
 
-@pytest.mark.parametrize("relation", ["correction", "topic_switch"])
-def test_cautious_relations_are_verified(relation):
+def test_correction_is_verified():
+    get_chat, _l, verifier, _ = fakes([reply(relation="correction")], [reply(relation="correction")])
+    d = run(get_chat, messages=HISTORY)
+    assert "cautious_relation:correction" in d.escalation_reasons
+    assert len(verifier.calls) == 1
+
+
+def test_a_topic_change_no_longer_costs_a_verifier_call():
+    # intent-v6: topic_switch is new_topic. Before, the label changed no context
+    # yet summoned the verifier on every topic change. A model still emitting
+    # the old label is translated, not escalated.
+    get_chat, _l, verifier, _ = fakes([reply(relation="topic_switch")])
+    d = run(get_chat, messages=HISTORY)
+    assert d.contract.relation == "new_topic"
+    assert d.escalation_reasons == [] and verifier.calls == []
+
+
+def test_filters_dropped_on_a_follow_up_is_an_explicit_review(monkeypatch):
+    # The model's two answers disagree: "follow_up" yet "drop the earlier
+    # restriction". The concrete answer wins (new_topic), and the review is now
+    # requested BY DESIGN rather than by the accident of writing topic_switch.
+    monkeypatch.setattr(clf.settings, "intent_escalate_on_filter_disagreement", True)
+    get_chat, _l, verifier, _ = fakes([reply(relation="follow_up", previous_filters="drop")],
+                                      [reply(relation="follow_up", previous_filters="drop")])
+    d = run(get_chat, question="give me distribution of active and resigned employees", messages=HISTORY)
+    assert clf.FILTER_DISAGREEMENT in d.escalation_reasons
+    assert len(verifier.calls) == 1
+    assert d.contract.relation == "new_topic"     # re-normalised: the verifier cannot undo it
+
+
+def test_filter_disagreement_review_can_be_switched_off(monkeypatch):
+    monkeypatch.setattr(clf.settings, "intent_escalate_on_filter_disagreement", False)
+    get_chat, _l, verifier, _ = fakes([reply(relation="follow_up", previous_filters="drop")])
+    d = run(get_chat, question="give me distribution of active and resigned employees", messages=HISTORY)
+    assert d.contract.relation == "new_topic" and verifier.calls == []
+
+
+def test_explicit_followup_can_drop_employee_filter_without_losing_measure():
+    get_chat, _l, verifier, _ = fakes([reply(relation="follow_up", previous_filters="drop")])
+    d = run(get_chat, question="What about all employees in June?", messages=HISTORY)
+    assert d.contract.relation == "follow_up"
+    assert d.contract.previous_filters == "drop"
+    assert clf.FILTER_DISAGREEMENT not in d.escalation_reasons
+    assert verifier.calls == []
+
+
+def test_presentation_is_derived_when_the_routing_model_omits_it():
+    chart = clf.IntentContract(route="previous_result_action", relation="follow_up",
+                               result_operation="rerender")
+    out, _ = clf.normalize(chart, has_history=True,
+                           previous_result=PreviousResultMeta(True, 3, ("DIVISION", "COUNT")),
+                           question="show that as a bar chart")
+    assert out.presentation_action == "chart"
+
+    export = clf.IntentContract(route="previous_result_action", relation="follow_up",
+                                result_operation="export")
+    out, _ = clf.normalize(export, has_history=True,
+                           previous_result=PreviousResultMeta(True, 3, ("DIVISION", "COUNT")),
+                           question="export that to excel")
+    assert out.presentation_action == "export_excel"
+
+
+@pytest.mark.parametrize("question", ["list them", "only the top 10 please",
+                                           "sort them by present days descending"])
+def test_rerender_requires_actual_chart_request(question):
+    wrong = clf.IntentContract(route="previous_result_action", relation="follow_up",
+                               result_operation="rerender")
+    out, _ = clf.normalize(wrong, has_history=True,
+                           previous_result=PreviousResultMeta(True, 18, ("EMPLOYEE", "DAYS")),
+                           question=question)
+    assert out.route == "sql_query" and out.result_operation is None
+
+
+def test_row_metadata_and_chart_words_repair_result_operation():
+    meta = clf.IntentContract(route="previous_result_action", relation="follow_up",
+                              result_operation="rerender")
+    out, _ = clf.normalize(meta, has_history=True,
+                           previous_result=PreviousResultMeta(True, 78, ("DIVISION", "COUNT")),
+                           question="how many rows did that return?")
+    assert out.route == "previous_result_action" and out.result_operation == "answer"
+
+    chart = clf.IntentContract(route="previous_result_action", relation="follow_up",
+                               result_operation="export")
+    out, _ = clf.normalize(chart, has_history=True,
+                           previous_result=PreviousResultMeta(True, 78, ("DIVISION", "COUNT")),
+                           question="and show it as a bar chart")
+    assert out.result_operation == "rerender" and out.presentation_action == "chart"
+
+
+def test_keep_with_new_topic_is_escalated():
+    get_chat, _l, verifier, _ = fakes([reply(relation="new_topic", previous_filters="keep")],
+                                      [reply(relation="follow_up", previous_filters="keep")])
+    d = run(get_chat, question="and in June?", messages=HISTORY)
+    assert "inconsistent:previous_filters_keep_on_new_topic" in d.escalation_reasons
+    assert len(verifier.calls) == 1
+
+
+def test_keep_or_drop_on_a_first_turn_is_cleared_not_escalated():
+    get_chat, _l, verifier, _ = fakes([reply(relation="new_topic", previous_filters="keep")])
+    d = run(get_chat)
+    assert d.contract.previous_filters is None
+    assert "previous_filters_cleared_no_history" in d.notes
+    assert verifier.calls == []
+
+
+def test_cautious_correction_is_verified():
+    relation = "correction"
     get_chat, _l, verifier, _ = fakes([reply(relation=relation)], [reply(relation=relation)])
     d = run(get_chat, messages=HISTORY)
     assert f"cautious_relation:{relation}" in d.escalation_reasons
     assert len(verifier.calls) == 1
+
+
+def test_legacy_topic_switch_is_new_topic_without_verifier():
+    get_chat, _l, verifier, _ = fakes([reply(relation="topic_switch")])
+    d = run(get_chat, messages=HISTORY)
+    assert d.contract.relation == "new_topic"
+    assert verifier.calls == []
 
 
 @pytest.mark.parametrize("route, question", [
@@ -173,23 +400,52 @@ def test_value_request_on_a_non_data_route_is_verified(route, question):
 
 
 def test_genuine_schema_question_is_not_escalated():
-    get_chat, _l, verifier, _ = fakes([reply(route="schema_exploration")])
+    # STRUCTURE, not VALUE: this asks which columns EXIST, so there is no
+    # value-request/schema-route contradiction to double-check and the turn
+    # finishes on the lightweight model.
+    get_chat, _l, verifier, _ = fakes([reply(route="schema_exploration")],
+                                      value_replies=["STRUCTURE"])
     d = run(get_chat, question="which columns does the applicant table have?")
     assert d.source == "lightweight" and verifier.calls == []
 
 
 def test_contradictory_fields_escalate():
-    get_chat, _l, verifier, _ = fakes([reply(result_operation="export", presentation_action="export_pdf")], [reply()])
-    d = run(get_chat)
+    # A previous_result_action that names no operation is still a contradiction.
+    get_chat, _l, verifier, _ = fakes([reply(route="previous_result_action", relation="follow_up")], [reply()])
+    d = run(get_chat, messages=HISTORY, previous_result=RESULT)
     assert any(r.startswith("inconsistent:") for r in d.escalation_reasons)
 
 
-def test_export_word_with_a_reuse_decision_disagrees_with_the_detector():
+def test_a_stray_result_operation_is_cleared_not_escalated():
+    # MEASURED: 15/15 such escalations confirmed the small model's sql_query
+    # route; the alarm only bought verifier calls (and verifier relation flips).
+    # The exact measured shape: sql_query with result_operation="answer".
+    get_chat, _l, verifier, _ = fakes([reply(result_operation="answer")])
+    d = run(get_chat)
+    assert d.contract.result_operation is None
+    assert "result_operation_cleared_off_route" in d.notes
+    assert verifier.calls == []
+
+
+def test_an_export_of_the_previous_result_is_a_legitimate_classifier_answer():
+    # Since the front-desk split, an export phrase the heuristic was not sure
+    # about reaches the classifier on purpose; exporting the previous result is
+    # a valid decision, not a disagreement.
     get_chat, *_ = fakes(
-        [reply(route="previous_result_action", relation="continuation", result_operation="export", presentation_action="export_pdf")],
-        [reply(relation="continuation")],
+        [reply(route="previous_result_action", relation="follow_up", result_operation="export", presentation_action="export_pdf")],
+        [reply(relation="follow_up")],
     )
     d = run(get_chat, messages=HISTORY, previous_result=RESULT, export_hint="pdf")
+    assert "disagreement:export_needs_fresh_data" not in d.escalation_reasons
+
+
+def test_export_word_with_a_non_export_reuse_disagrees_with_the_detector():
+    get_chat, *_ = fakes(
+        [reply(route="previous_result_action", relation="follow_up", result_operation="answer")],
+        [reply(relation="follow_up")],
+    )
+    d = run(get_chat, question="How many applicants are in these rows?", messages=HISTORY,
+            previous_result=RESULT, export_hint="pdf")
     assert "disagreement:export_needs_fresh_data" in d.escalation_reasons
 
 
@@ -208,6 +464,7 @@ def test_relation_without_history_is_forced_to_new_topic():
 
 
 def test_answer_over_a_large_result_becomes_a_query(monkeypatch):
+    monkeypatch.setattr(settings, "previous_result_inmemory_enabled", False)
     monkeypatch.setattr(settings, "result_answer_max_rows", 10)
     get_chat, *_ = fakes([reply(route="previous_result_action", relation="continuation", result_operation="answer")])
     d = run(get_chat, messages=HISTORY, previous_result=RESULT)
@@ -215,9 +472,9 @@ def test_answer_over_a_large_result_becomes_a_query(monkeypatch):
     assert "answer_result_too_large_rerouted_to_sql" in d.notes
 
 
-def test_answer_over_a_small_result_is_accepted():
+def test_explicit_answer_over_a_small_result_is_accepted():
     get_chat, *_ = fakes([reply(route="previous_result_action", relation="continuation", result_operation="answer")])
-    d = run(get_chat, messages=HISTORY, previous_result=RESULT)
+    d = run(get_chat, question="How many applicants are in these rows?", messages=HISTORY, previous_result=RESULT)
     state = d.to_state()
     assert state["route"] == "previous_result_action" and state["result_operation"] == "answer"
     assert state["intent"] == "previous_result_action"

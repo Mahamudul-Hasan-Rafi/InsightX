@@ -1,0 +1,538 @@
+{
+ "per_example": [
+  {
+   "id": "H43",
+   "gold": [
+    "ABSENT_APPROVAL_APPLICATION",
+    "PYACSLOG",
+    "PYATTSDL",
+    "PYCODMAS",
+    "PYEMPMAS",
+    "PYHOLTAB",
+    "PYLEVAPR",
+    "PYMOVDTL",
+    "PYWKNMAS"
+   ],
+   "candidates": 37,
+   "document_dense_rank": 0.333,
+   "identity_dense_rank": 0.444,
+   "lexical_rank": 0.333,
+   "fused_rank": 0.444,
+   "after_rerank_recall": 0.444,
+   "sent": 16
+  },
+  {
+   "id": "H45",
+   "gold": [
+    "ABSENT_APPROVAL_APPLICATION",
+    "PYACSLOG",
+    "PYATTSDL",
+    "PYEMPMAS",
+    "PYHOLTAB",
+    "PYLEVAPR",
+    "PYMOVDTL",
+    "PYWKNMAS"
+   ],
+   "candidates": 38,
+   "document_dense_rank": 0.5,
+   "identity_dense_rank": 0.5,
+   "lexical_rank": 0.25,
+   "fused_rank": 0.5,
+   "after_rerank_recall": 0.25,
+   "sent": 17
+  },
+  {
+   "id": "H47",
+   "gold": [
+    "ABSENT_APPROVAL_APPLICATION",
+    "PYACSLOG",
+    "PYATTSDL",
+    "PYEMPMAS",
+    "PYHOLTAB",
+    "PYLEVAPR",
+    "PYMOVDTL",
+    "PYWKNMAS"
+   ],
+   "candidates": 42,
+   "document_dense_rank": 0.25,
+   "identity_dense_rank": 0.5,
+   "lexical_rank": 0.25,
+   "fused_rank": 0.375,
+   "after_rerank_recall": 0.5,
+   "sent": 15
+  },
+  {
+   "id": "H17",
+   "gold": [
+    "ABSENT_APPROVAL_APPLICATION",
+    "PYACSLOG",
+    "PYCODMAS",
+    "PYEMPMAS",
+    "PYHOLTAB",
+    "PYLEVAPR"
+   ],
+   "candidates": 39,
+   "document_dense_rank": 0.667,
+   "identity_dense_rank": 0.5,
+   "lexical_rank": 0.333,
+   "fused_rank": 0.5,
+   "after_rerank_recall": 0.5,
+   "sent": 17
+  },
+  {
+   "id": "H31",
+   "gold": [
+    "ABSENT_APPROVAL_APPLICATION",
+    "PYACSENY"
+   ],
+   "candidates": 35,
+   "document_dense_rank": 1.0,
+   "identity_dense_rank": 1.0,
+   "lexical_rank": 1.0,
+   "fused_rank": 1.0,
+   "after_rerank_recall": 1.0,
+   "sent": 14
+  },
+  {
+   "id": "H13",
+   "gold": [
+    "ABSENT_APPROVAL_APPLICATION",
+    "PYACSLOG",
+    "PYATTSDL",
+    "PYEMPMAS",
+    "PYHOLTAB",
+    "PYLEVAPR",
+    "PYMOVDTL"
+   ],
+   "candidates": 38,
+   "document_dense_rank": 0.429,
+   "identity_dense_rank": 0.571,
+   "lexical_rank": 0.429,
+   "fused_rank": 0.429,
+   "after_rerank_recall": 0.429,
+   "sent": 17
+  },
+  {
+   "id": "H44",
+   "gold": [
+    "ABSENT_APPROVAL_APPLICATION",
+    "PYACSLOG",
+    "PYATTSDL",
+    "PYEMPMAS",
+    "PYHOLTAB",
+    "PYLEVAPR",
+    "PYMOVDTL",
+    "PYWKNMAS"
+   ],
+   "candidates": 38,
+   "document_dense_rank": 0.5,
+   "identity_dense_rank": 0.625,
+   "lexical_rank": 0.25,
+   "fused_rank": 0.5,
+   "after_rerank_recall": 0.25,
+   "sent": 16
+  },
+  {
+   "id": "H46",
+   "gold": [
+    "ABSENT_APPROVAL_APPLICATION",
+    "PYACSLOG",
+    "PYATTSDL",
+    "PYEMPMAS",
+    "PYHOLTAB",
+    "PYLEVAPR",
+    "PYMOVDTL",
+    "PYWKNMAS"
+   ],
+   "candidates": 40,
+   "document_dense_rank": 0.375,
+   "identity_dense_rank": 0.5,
+   "lexical_rank": 0.25,
+   "fused_rank": 0.375,
+   "after_rerank_recall": 0.375,
+   "sent": 15
+  },
+  {
+   "id": "H06",
+   "gold": [
+    "PYATTSDL"
+   ],
+   "candidates": 38,
+   "document_dense_rank": 1.0,
+   "identity_dense_rank": 1.0,
+   "lexical_rank": 1.0,
+   "fused_rank": 1.0,
+   "after_rerank_recall": 1.0,
+   "sent": 15
+  },
+  {
+   "id": "H29",
+   "gold": [
+    "ABSENT_APPROVAL_APPLICATION",
+    "PYACSLOG",
+    "PYATTSDL",
+    "PYCODMAS",
+    "PYEMPMAS",
+    "PYHOLTAB",
+    "PYMOVDTL"
+   ],
+   "candidates": 36,
+   "document_dense_rank": 0.429,
+   "identity_dense_rank": 0.429,
+   "lexical_rank": 0.286,
+   "fused_rank": 0.429,
+   "after_rerank_recall": 0.429,
+   "sent": 16
+  },
+  {
+   "id": "H73",
+   "gold": [
+    "ABSENT_APPROVAL_APPLICATION",
+    "PYACSLOG",
+    "PYATTSDL",
+    "PYEMPMAS",
+    "PYHOLTAB",
+    "PYMOVDTL"
+   ],
+   "candidates": 40,
+   "document_dense_rank": 0.333,
+   "identity_dense_rank": 0.667,
+   "lexical_rank": 0.5,
+   "fused_rank": 0.667,
+   "after_rerank_recall": 0.667,
+   "sent": 16
+  },
+  {
+   "id": "H08",
+   "gold": [
+    "ABSENT_APPROVAL_APPLICATION",
+    "PYACSLOG",
+    "PYATTSDL",
+    "PYEMPMAS",
+    "PYHOLTAB",
+    "PYMOVDTL"
+   ],
+   "candidates": 37,
+   "document_dense_rank": 0.5,
+   "identity_dense_rank": 0.5,
+   "lexical_rank": 0.333,
+   "fused_rank": 0.333,
+   "after_rerank_recall": 0.333,
+   "sent": 16
+  },
+  {
+   "id": "H37",
+   "gold": [
+    "PYATTSDL",
+    "PYHOLTAB",
+    "PYWKNMAS"
+   ],
+   "candidates": 36,
+   "document_dense_rank": 1.0,
+   "identity_dense_rank": 1.0,
+   "lexical_rank": 1.0,
+   "fused_rank": 1.0,
+   "after_rerank_recall": 0.667,
+   "sent": 14
+  },
+  {
+   "id": "H41",
+   "gold": [
+    "PYACSLOG"
+   ],
+   "candidates": 38,
+   "document_dense_rank": 1.0,
+   "identity_dense_rank": 1.0,
+   "lexical_rank": 1.0,
+   "fused_rank": 1.0,
+   "after_rerank_recall": 1.0,
+   "sent": 18
+  },
+  {
+   "id": "H62",
+   "gold": [
+    "PYEMPMAS",
+    "PYTRNBAK"
+   ],
+   "candidates": 43,
+   "document_dense_rank": 1.0,
+   "identity_dense_rank": 0.5,
+   "lexical_rank": 0.5,
+   "fused_rank": 0.5,
+   "after_rerank_recall": 0.0,
+   "sent": 16
+  },
+  {
+   "id": "H64",
+   "gold": [
+    "PYEMPMAS",
+    "PYSALHLD"
+   ],
+   "candidates": 38,
+   "document_dense_rank": 1.0,
+   "identity_dense_rank": 0.5,
+   "lexical_rank": 1.0,
+   "fused_rank": 1.0,
+   "after_rerank_recall": 0.5,
+   "sent": 13
+  },
+  {
+   "id": "H55",
+   "gold": [
+    "PYCODMAS",
+    "PYEMPMAS"
+   ],
+   "candidates": 45,
+   "document_dense_rank": 0.5,
+   "identity_dense_rank": 0.5,
+   "lexical_rank": 0.5,
+   "fused_rank": 0.5,
+   "after_rerank_recall": 0.5,
+   "sent": 13
+  },
+  {
+   "id": "H56",
+   "gold": [
+    "PYCODMAS",
+    "PYEMPMAS",
+    "PYGRWHDR"
+   ],
+   "candidates": 39,
+   "document_dense_rank": 0.667,
+   "identity_dense_rank": 0.667,
+   "lexical_rank": 0.667,
+   "fused_rank": 0.667,
+   "after_rerank_recall": 0.667,
+   "sent": 13
+  },
+  {
+   "id": "H03",
+   "gold": [
+    "PYEMPMAS"
+   ],
+   "candidates": 41,
+   "document_dense_rank": 1.0,
+   "identity_dense_rank": 1.0,
+   "lexical_rank": 1.0,
+   "fused_rank": 1.0,
+   "after_rerank_recall": 1.0,
+   "sent": 18
+  },
+  {
+   "id": "H72",
+   "gold": [
+    "PYACSLOG",
+    "PYEMPMAS"
+   ],
+   "candidates": 37,
+   "document_dense_rank": 0.5,
+   "identity_dense_rank": 0.5,
+   "lexical_rank": 0.5,
+   "fused_rank": 1.0,
+   "after_rerank_recall": 1.0,
+   "sent": 16
+  },
+  {
+   "id": "H14",
+   "gold": [
+    "PYEMPMAS"
+   ],
+   "candidates": 42,
+   "document_dense_rank": 1.0,
+   "identity_dense_rank": 1.0,
+   "lexical_rank": 1.0,
+   "fused_rank": 1.0,
+   "after_rerank_recall": 1.0,
+   "sent": 13
+  },
+  {
+   "id": "H38",
+   "gold": [
+    "PYCODMAS",
+    "PYEMPMAS"
+   ],
+   "candidates": 42,
+   "document_dense_rank": 0.5,
+   "identity_dense_rank": 0.5,
+   "lexical_rank": 0.5,
+   "fused_rank": 0.5,
+   "after_rerank_recall": 0.5,
+   "sent": 13
+  },
+  {
+   "id": "H68",
+   "gold": [
+    "PYEMPMAS",
+    "PYLEVDEF"
+   ],
+   "candidates": 36,
+   "document_dense_rank": 1.0,
+   "identity_dense_rank": 0.5,
+   "lexical_rank": 0.5,
+   "fused_rank": 0.5,
+   "after_rerank_recall": 1.0,
+   "sent": 16
+  },
+  {
+   "id": "H51",
+   "gold": [
+    "ABSENT_APPROVAL_APPLICATION",
+    "PYACSLOG",
+    "PYATTSDL",
+    "PYEMPMAS",
+    "PYHOLTAB",
+    "PYLEVAPR",
+    "PYMOVDTL",
+    "PYWKNMAS"
+   ],
+   "candidates": 36,
+   "document_dense_rank": 0.25,
+   "identity_dense_rank": 0.25,
+   "lexical_rank": 0.25,
+   "fused_rank": 0.125,
+   "after_rerank_recall": 0.125,
+   "sent": 12
+  },
+  {
+   "id": "H52",
+   "gold": [
+    "ABSENT_APPROVAL_APPLICATION",
+    "PYACSLOG",
+    "PYATTSDL",
+    "PYEMPMAS",
+    "PYHOLTAB",
+    "PYLEVAPR",
+    "PYMOVDTL",
+    "PYWKNMAS"
+   ],
+   "candidates": 37,
+   "document_dense_rank": 0.25,
+   "identity_dense_rank": 0.25,
+   "lexical_rank": 0.125,
+   "fused_rank": 0.125,
+   "after_rerank_recall": 0.25,
+   "sent": 12
+  },
+  {
+   "id": "H04",
+   "gold": [
+    "PYCODMAS"
+   ],
+   "candidates": 41,
+   "document_dense_rank": 1.0,
+   "identity_dense_rank": 0.0,
+   "lexical_rank": 1.0,
+   "fused_rank": 1.0,
+   "after_rerank_recall": 1.0,
+   "sent": 12
+  },
+  {
+   "id": "H76",
+   "gold": [
+    "PYHOLTAB",
+    "PYLEVAPR"
+   ],
+   "candidates": 38,
+   "document_dense_rank": 1.0,
+   "identity_dense_rank": 1.0,
+   "lexical_rank": 0.5,
+   "fused_rank": 0.5,
+   "after_rerank_recall": 0.5,
+   "sent": 12
+  },
+  {
+   "id": "H09",
+   "gold": [
+    "PYLEVAPR"
+   ],
+   "candidates": 36,
+   "document_dense_rank": 1.0,
+   "identity_dense_rank": 1.0,
+   "lexical_rank": 1.0,
+   "fused_rank": 1.0,
+   "after_rerank_recall": 1.0,
+   "sent": 16
+  },
+  {
+   "id": "H36",
+   "gold": [
+    "PYEMPMAS",
+    "PYLEVAPR"
+   ],
+   "candidates": 34,
+   "document_dense_rank": 0.5,
+   "identity_dense_rank": 0.5,
+   "lexical_rank": 0.5,
+   "fused_rank": 0.5,
+   "after_rerank_recall": 1.0,
+   "sent": 12
+  },
+  {
+   "id": "H40",
+   "gold": [
+    "PYEMPMAS",
+    "PYLEVAPR"
+   ],
+   "candidates": 36,
+   "document_dense_rank": 0.5,
+   "identity_dense_rank": 0.5,
+   "lexical_rank": 1.0,
+   "fused_rank": 0.5,
+   "after_rerank_recall": 0.5,
+   "sent": 16
+  }
+ ],
+ "means": {
+  "document_dense_rank": {
+   "recall@3": 0.3326719576719576,
+   "recall@5": 0.4667328042328042,
+   "recall@10": 0.6660714285714285,
+   "precision@3": 0.27777777777777773,
+   "precision@5": 0.25333333333333335,
+   "precision@10": 0.20333333333333334,
+   "ndcg@3": 0.4055414921079828,
+   "ndcg@5": 0.4523206615362808,
+   "ndcg@10": 0.518857841073509,
+   "mrr": 0.5590079365079366
+  },
+  "identity_dense_rank": {
+   "recall@3": 0.3894179894179894,
+   "recall@5": 0.4818121693121693,
+   "recall@10": 0.6134259259259259,
+   "precision@3": 0.36666666666666664,
+   "precision@5": 0.3,
+   "precision@10": 0.21333333333333335,
+   "ndcg@3": 0.5138305148422394,
+   "ndcg@5": 0.5364516370277508,
+   "ndcg@10": 0.5692773813456988,
+   "mrr": 0.7353174603174604
+  },
+  "lexical_rank": {
+   "recall@3": 0.3507275132275132,
+   "recall@5": 0.4669312169312169,
+   "recall@10": 0.5918650793650794,
+   "precision@3": 0.27777777777777773,
+   "precision@5": 0.24000000000000002,
+   "precision@10": 0.16666666666666666,
+   "ndcg@3": 0.4649934306578575,
+   "ndcg@5": 0.4889080106128582,
+   "ndcg@10": 0.5160746488188769,
+   "mrr": 0.7633730158730159
+  },
+  "fused_rank": {
+   "recall@3": 0.4671957671957672,
+   "recall@5": 0.5241402116402116,
+   "recall@10": 0.6322751322751323,
+   "precision@3": 0.4,
+   "precision@5": 0.29333333333333333,
+   "precision@10": 0.19666666666666668,
+   "ndcg@3": 0.5316211392920251,
+   "ndcg@5": 0.5320141540339048,
+   "ndcg@10": 0.5550278517252045,
+   "mrr": 0.67
+  }
+ },
+ "sent": {
+  "recall@10": 0.6128306878306878
+ }
+}

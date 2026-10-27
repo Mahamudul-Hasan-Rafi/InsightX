@@ -49,4 +49,33 @@ async def visualization_node(
         logger.warning("Visualization build failed (non-fatal): %s", exc)
         viz = None
 
-    return {"visualization": viz}
+    return {"visualization": viz, "viz_substitution_note": _substitution_note(
+        state.get("question", ""), (viz or {}).get("vizType", ""))}
+
+
+def _substitution_note(question: str, actual: str) -> str:
+    """
+    One sentence when the chart the user NAMED was swapped for another, "" otherwise.
+
+    The swap itself is correct and deliberate — a pie chart of 40 divisions is
+    unreadable, and a map needs coordinates the result does not have — but until
+    now it happened silently on this path. deterministic_gate already explains it
+    on a RE-RENDER ("A pie chart does not suit this data, so it is shown as a bar
+    chart instead."); a fresh question with the same wording got the substitute
+    chart and no explanation at all. Same event, explained in one path and silent
+    in the other, which reads as the assistant ignoring what was asked.
+
+    Deterministic, not model-written: the builder already knows both halves, and
+    the one thing this sentence must never do is be vague about which chart the
+    user actually got.
+    """
+    # Imported here rather than at module scope: the builder is a heavier import
+    # and this node already depends on it only through build_visualization.
+    from app.modules.nl_query.visualization_builder import _extract_requested_chart_type
+
+    requested = _extract_requested_chart_type(question or "")
+    if not requested or not actual or requested == actual:
+        return ""
+    pretty = lambda t: t.replace("_", " ")          # noqa: E731
+    return (f"A {pretty(requested)} does not suit this data, "
+            f"so it is shown as a {pretty(actual)} instead.")

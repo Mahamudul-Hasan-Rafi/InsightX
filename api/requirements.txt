@@ -17,6 +17,8 @@ asgiref==3.12.1
 asttokens==3.0.0
 asyncpg==0.31.0
 attrs==25.3.0
+# Transitive dependency of langfuse (export retry/backoff).
+backoff==2.2.1
 bidict==0.23.1
 bleach==6.2.0
 Bottleneck==1.6.0
@@ -40,6 +42,12 @@ dill==0.4.1
 diskcache==5.6.3
 distro==1.9.0
 docstring_parser==0.18.0
+# In-memory SQL over the PREVIOUS result for follow-up questions ("which
+# division has the most?") — app/modules/nl_query/inmemory_result.py. Chosen
+# over sqlite3 (stdlib) because SQLite's integer division (5/2 = 2) silently
+# corrupts exactly the share/percentage questions this exists to answer.
+# No transitive dependencies; pinned exactly like everything else here.
+duckdb==1.5.6
 elastic-transport==9.1.0
 elasticsearch==9.1.1
 et_xmlfile==2.0.0
@@ -48,6 +56,9 @@ fastapi==0.115.5
 filelock==3.29.1
 fonttools==4.63.0
 frozenlist==1.7.0
+# Transitive dependency of opentelemetry-exporter-otlp-proto-http (was
+# installed but unpinned before the 1.45 upgrade below).
+googleapis-common-protos==1.75.0
 fsspec==2026.2.0
 greenlet==3.5.1
 h11==0.16.0
@@ -82,6 +93,10 @@ langchain-ollama==1.1.0
 langchain-openai==1.1.0
 langchain-protocol==0.0.18
 langchain-text-splitters==1.1.2
+# Langfuse SDK — LLM prompt-quality tracing (app/core/langfuse_tracing.py).
+# 5.x is the line for Langfuse SERVER >= 4.59.0 (self-hosted at
+# 10.11.204.203:30001 runs 4.63.0). Requires OpenTelemetry >= 1.45 (above).
+langfuse==5.0.4
 langgraph==1.2.2
 langgraph-checkpoint==4.1.1
 langgraph-prebuilt==1.1.0
@@ -107,18 +122,26 @@ ollama==0.6.2
 openai==1.109.1
 opencv-python-headless==4.13.0.92
 openpyxl==3.1.5
-opentelemetry-api==1.29.0
-opentelemetry-exporter-otlp-proto-common==1.29.0
-opentelemetry-exporter-otlp-proto-http==1.29.0
-opentelemetry-instrumentation==0.50b0
-opentelemetry-instrumentation-asgi==0.50b0
-opentelemetry-instrumentation-fastapi==0.50b0
-opentelemetry-instrumentation-logging==0.50b0
-opentelemetry-instrumentation-sqlalchemy==0.50b0
-opentelemetry-proto==1.29.0
-opentelemetry-sdk==1.29.0
-opentelemetry-semantic-conventions==0.50b0
-opentelemetry-util-http==0.50b0
+# OpenTelemetry — one matched release set, moved TOGETHER (SDK 1.N pairs with
+# contrib/instrumentation 0.(N+21)b). Raised from 1.29.0/0.50b0 on 2026-10-25
+# because every OpenTelemetry-based langfuse SDK requires >= 1.33.1 and
+# langfuse 5.x (the SDK for Langfuse server >= 4.59) requires >= 1.45.0.
+# Resolved and `pip check`-clean in a fresh venv from this file; the two
+# exporter-* helper packages are new transitive requirements of 1.45.
+opentelemetry-api==1.45.1
+opentelemetry-exporter-http-transport==0.66b1
+opentelemetry-exporter-otlp-common==0.66b1
+opentelemetry-exporter-otlp-proto-common==1.45.1
+opentelemetry-exporter-otlp-proto-http==1.45.1
+opentelemetry-instrumentation==0.66b1
+opentelemetry-instrumentation-asgi==0.66b1
+opentelemetry-instrumentation-fastapi==0.66b1
+opentelemetry-instrumentation-logging==0.66b1
+opentelemetry-instrumentation-sqlalchemy==0.66b1
+opentelemetry-proto==1.45.1
+opentelemetry-sdk==1.45.1
+opentelemetry-semantic-conventions==0.66b1
+opentelemetry-util-http==0.66b1
 oracledb==4.0.1
 orjson==3.11.7
 ormsgpack==1.12.2

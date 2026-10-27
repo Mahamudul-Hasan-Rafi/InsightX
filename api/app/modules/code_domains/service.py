@@ -29,7 +29,9 @@ from sqlalchemy import Text, cast, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models.code_domain import CodeDomain, CodeLookupSource, CodeRowAnnotation
+from app.core import langfuse_tracing
+from app.db.models.code_domain import CodeDomain, CodeLookupSource
+from app.db.models.code_domain import CodeRowAnnotation
 
 logger = logging.getLogger(__name__)
 
@@ -351,6 +353,8 @@ async def propose_label(datasource_id: str, domain_id: str, tenant_id: str, db: 
         labels="\n".join(f"- {lbl}" for lbl in labels),
     )
     llm = await get_chat(purpose="annotation", tenant_id=tenant_id, db=db, temperature=0, num_predict=30)
+    # Names this model call in Langfuse traces (no effect on the request).
+    langfuse_tracing.label_next_call("code_domain_label_proposal", domain_id=domain_id)
     resp = await llm.ainvoke(prompt)
     raw = getattr(resp, "content", resp)
     proposal = _clean_label(raw if isinstance(raw, str) else str(raw))
@@ -388,6 +392,7 @@ async def reject_label(datasource_id: str, domain_id: str, tenant_id: str, db: A
     d.domain_label = None
     await db.flush()
     await db.refresh(d)
+    
     return _domain_dict(d, full_values=False)
 
 

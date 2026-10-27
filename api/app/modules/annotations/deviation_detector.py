@@ -57,8 +57,8 @@
 # this module's router.
 
 import logging
-from datetime import datetime, timezone
-from typing import Any, Optional
+from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy import update as sa_update
@@ -96,15 +96,16 @@ def baselined_table_names(
     is_indexable_table).
     """
     return {
-        tname for tname, cols in cols_by_table.items()
+        tname
+        for tname, cols in cols_by_table.items()
         if any(getattr(c, "last_verified_at", None) is not None for c in cols.values())
     }
 
 
 def is_genuine_new_column(
     *,
-    row_exists:         bool,
-    row_is_stale:       bool,
+    row_exists: bool,
+    row_is_stale: bool,
     table_is_baselined: bool,
 ) -> bool:
     """
@@ -159,9 +160,9 @@ def is_genuine_new_column(
 
 async def _scan(
     datasource_id: str,
-    schema_name:   str,
-    tenant_id:     str,
-    db:            AsyncSession,
+    schema_name: str,
+    tenant_id: str,
+    db: AsyncSession,
 ) -> dict[str, Any]:
     """
     Shared live-vs-stored diff, used by both detect_deviations() and
@@ -196,30 +197,41 @@ async def _scan(
     # annotatable "table_name" candidates here.
     live_table_names: set[str] = set(live_columns)
 
-    tbl_rows = (await db.execute(
-        select(TableAnnotation).where(
-            TableAnnotation.datasource_id == ds_uuid,
-            TableAnnotation.schema_name   == schema_name,
-            TableAnnotation.tenant_id     == tenant_id,
+    tbl_rows = (
+        (
+            await db.execute(
+                select(TableAnnotation).where(
+                    TableAnnotation.datasource_id == ds_uuid,
+                    TableAnnotation.schema_name == schema_name,
+                    TableAnnotation.tenant_id == tenant_id,
+                )
+            )
         )
-    )).scalars().all()
+        .scalars()
+        .all()
+    )
     tbl_by_name: dict[str, TableAnnotation] = {r.table_name: r for r in tbl_rows}
 
-    col_rows = (await db.execute(
-        select(ColumnAnnotation).where(
-            ColumnAnnotation.datasource_id == ds_uuid,
-            ColumnAnnotation.schema_name   == schema_name,
-            ColumnAnnotation.tenant_id     == tenant_id,
+    col_rows = (
+        (
+            await db.execute(
+                select(ColumnAnnotation).where(
+                    ColumnAnnotation.datasource_id == ds_uuid,
+                    ColumnAnnotation.schema_name == schema_name,
+                    ColumnAnnotation.tenant_id == tenant_id,
+                )
+            )
         )
-    )).scalars().all()
+        .scalars()
+        .all()
+    )
     cols_by_table: dict[str, dict[str, ColumnAnnotation]] = {}
     for r in col_rows:
         cols_by_table.setdefault(r.table_name, {})[r.column_name] = r
 
     # ── Tables ─────────────────────────────────────────────────────────────
     new_table_names = sorted(
-        n for n in live_table_names
-        if n not in tbl_by_name or tbl_by_name[n].is_stale
+        n for n in live_table_names if n not in tbl_by_name or tbl_by_name[n].is_stale
     )
     # Used only by reconcile_deviations() to decide needs_review, never
     # exposed on the public DeviationReport shape.
@@ -244,10 +256,9 @@ async def _scan(
     # tbl_by_name (as the first pass did) meant those orphaned columns were
     # never classified as dropped and never marked stale — so M3 kept using
     # them forever, which is exactly the failure this story exists to prevent.
-    tracked_table_names = {
-        n for n, r in tbl_by_name.items() if not r.is_stale
-    } | {
-        tname for tname, cols in cols_by_table.items()
+    tracked_table_names = {n for n, r in tbl_by_name.items() if not r.is_stale} | {
+        tname
+        for tname, cols in cols_by_table.items()
         if any(not c.is_stale for c in cols.values())
     }
     dropped_table_names = sorted(
@@ -262,9 +273,9 @@ async def _scan(
     # own new_column entry. Tables already in dropped_table_names are NOT
     # individually column-diffed (redundant with the one dropped_table
     # entry — their columns are cascaded to is_stale=True on reconcile).
-    new_columns:     list[dict] = []
+    new_columns: list[dict] = []
     dropped_columns: list[dict] = []
-    type_changed:    list[dict] = []
+    type_changed: list[dict] = []
 
     for tname in sorted(n for n in live_table_names if n not in dropped_table_set):
         live_cols = live_columns[tname]
@@ -277,7 +288,8 @@ async def _scan(
             logger.warning(
                 "Skipping column diff for %s.%s — no columns visible to the "
                 "connected database user",
-                schema_name, tname,
+                schema_name,
+                tname,
             )
             continue
 
@@ -289,87 +301,134 @@ async def _scan(
             cname = col["name"]
             row = stored_cols.get(cname)
             if row is None or row.is_stale or row.data_type is None:
-                new_columns.append({
-                    "table_name": tname, "column_name": cname, "new_type": col["type"],
-                    # Drift only counts against an established baseline — a
-                    # first scan records one instead of reporting against it.
-                    # The predicate is a module-level pure function so the
-                    # rule can be unit-tested without a live schema.
-                    "genuine": is_genuine_new_column(
-                        row_exists=row is not None,
-                        row_is_stale=bool(row is not None and row.is_stale),
-                        table_is_baselined=table_is_baselined,
-                    ),
-                })
+                new_columns.append(
+                    {
+                        "table_name": tname,
+                        "column_name": cname,
+                        "new_type": col["type"],
+                        # Drift only counts against an established baseline — a
+                        # first scan records one instead of reporting against it.
+                        # The predicate is a module-level pure function so the
+                        # rule can be unit-tested without a live schema.
+                        "genuine": is_genuine_new_column(
+                            row_exists=row is not None,
+                            row_is_stale=bool(row is not None and row.is_stale),
+                            table_is_baselined=table_is_baselined,
+                        ),
+                    }
+                )
             elif row.data_type != col["type"]:
-                type_changed.append({
-                    "table_name": tname, "column_name": cname,
-                    "old_type": row.data_type, "new_type": col["type"],
-                })
+                type_changed.append(
+                    {
+                        "table_name": tname,
+                        "column_name": cname,
+                        "old_type": row.data_type,
+                        "new_type": col["type"],
+                    }
+                )
 
         for cname, row in stored_cols.items():
             if row.is_stale or row.data_type is None:
                 continue
             if cname not in live_col_names:
-                dropped_columns.append({
-                    "table_name": tname, "column_name": cname, "old_type": row.data_type,
-                })
+                dropped_columns.append(
+                    {
+                        "table_name": tname,
+                        "column_name": cname,
+                        "old_type": row.data_type,
+                    }
+                )
 
     return {
-        "tbl_by_name":          tbl_by_name,
-        "cols_by_table":        cols_by_table,
-        "new_table_names":      new_table_names,
-        "dropped_table_names":  dropped_table_names,
-        "new_columns":          new_columns,
-        "dropped_columns":      dropped_columns,
-        "type_changed":         type_changed,
+        "tbl_by_name": tbl_by_name,
+        "cols_by_table": cols_by_table,
+        "new_table_names": new_table_names,
+        "dropped_table_names": dropped_table_names,
+        "new_columns": new_columns,
+        "dropped_columns": dropped_columns,
+        "type_changed": type_changed,
     }
 
 
-def _report_from_scan(scan: dict[str, Any], datasource_id: str, schema_name: str) -> dict:
+def _report_from_scan(
+    scan: dict[str, Any], datasource_id: str, schema_name: str
+) -> dict:
     """Build a DeviationReport-shaped dict from a _scan() result."""
     new_tables = [
-        {"deviation_type": "new_table", "table_name": n, "column_name": None, "old_type": None, "new_type": None}
+        {
+            "deviation_type": "new_table",
+            "table_name": n,
+            "column_name": None,
+            "old_type": None,
+            "new_type": None,
+        }
         for n in scan["new_table_names"]
     ]
     dropped_tables = [
-        {"deviation_type": "dropped_table", "table_name": n, "column_name": None, "old_type": None, "new_type": None}
+        {
+            "deviation_type": "dropped_table",
+            "table_name": n,
+            "column_name": None,
+            "old_type": None,
+            "new_type": None,
+        }
         for n in scan["dropped_table_names"]
     ]
     new_columns = [
-        {"deviation_type": "new_column", "table_name": c["table_name"], "column_name": c["column_name"],
-         "old_type": None, "new_type": c["new_type"]}
+        {
+            "deviation_type": "new_column",
+            "table_name": c["table_name"],
+            "column_name": c["column_name"],
+            "old_type": None,
+            "new_type": c["new_type"],
+        }
         for c in scan["new_columns"]
     ]
     dropped_columns = [
-        {"deviation_type": "dropped_column", "table_name": c["table_name"], "column_name": c["column_name"],
-         "old_type": c["old_type"], "new_type": None}
+        {
+            "deviation_type": "dropped_column",
+            "table_name": c["table_name"],
+            "column_name": c["column_name"],
+            "old_type": c["old_type"],
+            "new_type": None,
+        }
         for c in scan["dropped_columns"]
     ]
     type_changed = [
-        {"deviation_type": "type_changed", "table_name": c["table_name"], "column_name": c["column_name"],
-         "old_type": c["old_type"], "new_type": c["new_type"]}
+        {
+            "deviation_type": "type_changed",
+            "table_name": c["table_name"],
+            "column_name": c["column_name"],
+            "old_type": c["old_type"],
+            "new_type": c["new_type"],
+        }
         for c in scan["type_changed"]
     ]
-    total = len(new_tables) + len(dropped_tables) + len(new_columns) + len(dropped_columns) + len(type_changed)
+    total = (
+        len(new_tables)
+        + len(dropped_tables)
+        + len(new_columns)
+        + len(dropped_columns)
+        + len(type_changed)
+    )
 
     return {
-        "datasource_id":   datasource_id,
-        "schema_name":     schema_name,
-        "new_tables":      new_tables,
-        "dropped_tables":  dropped_tables,
-        "new_columns":     new_columns,
+        "datasource_id": datasource_id,
+        "schema_name": schema_name,
+        "new_tables": new_tables,
+        "dropped_tables": dropped_tables,
+        "new_columns": new_columns,
         "dropped_columns": dropped_columns,
-        "type_changed":    type_changed,
-        "total_count":     total,
+        "type_changed": type_changed,
+        "total_count": total,
     }
 
 
 async def detect_deviations(
     datasource_id: str,
-    schema_name:   str,
-    tenant_id:     str,
-    db:            AsyncSession,
+    schema_name: str,
+    tenant_id: str,
+    db: AsyncSession,
 ) -> dict:
     """
     Read-only. Diffs the live schema against stored annotations and returns a
@@ -381,9 +440,9 @@ async def detect_deviations(
 
 async def refresh_key_flags(
     datasource_id: str,
-    schema_name:   str,
-    tenant_id:     str,
-    db:            AsyncSession,
+    schema_name: str,
+    tenant_id: str,
+    db: AsyncSession,
 ) -> int:
     """
     Copy PRIMARY KEY / FOREIGN KEY roles from the live schema onto
@@ -411,22 +470,32 @@ async def refresh_key_flags(
     except Exception as exc:
         logger.warning(
             "Could not read key constraints for %s.%s (%s) — key flags left unchanged.",
-            datasource_id, schema_name, type(exc).__name__,
+            datasource_id,
+            schema_name,
+            type(exc).__name__,
         )
         return 0
 
-    rows = (await db.execute(
-        select(ColumnAnnotation).where(
-            ColumnAnnotation.datasource_id == service._parse_uuid(datasource_id),
-            ColumnAnnotation.tenant_id     == tenant_id,
-            ColumnAnnotation.schema_name   == schema_name,
+    rows = (
+        (
+            await db.execute(
+                select(ColumnAnnotation).where(
+                    ColumnAnnotation.datasource_id
+                    == service._parse_uuid(datasource_id),
+                    ColumnAnnotation.tenant_id == tenant_id,
+                    ColumnAnnotation.schema_name == schema_name,
+                )
+            )
         )
-    )).scalars().all()
+        .scalars()
+        .all()
+    )
 
     updated = 0
     for row in rows:
         is_pk, is_fk = live_keys.get(
-            ((row.table_name or "").upper(), (row.column_name or "").upper()), (False, False),
+            ((row.table_name or "").upper(), (row.column_name or "").upper()),
+            (False, False),
         )
         # A column that LOST its constraint is reset too — a key flag is a
         # statement about the live schema, not an annotation someone wrote.
@@ -437,15 +506,20 @@ async def refresh_key_flags(
 
     if updated:
         await db.flush()
-        logger.info("Refreshed key flags on %d column(s) of %s.%s", updated, datasource_id, schema_name)
+        logger.info(
+            "Refreshed key flags on %d column(s) of %s.%s",
+            updated,
+            datasource_id,
+            schema_name,
+        )
     return updated
 
 
 async def reconcile_deviations(
     datasource_id: str,
-    schema_name:   str,
-    tenant_id:     str,
-    db:            AsyncSession,
+    schema_name: str,
+    tenant_id: str,
+    db: AsyncSession,
 ) -> dict:
     """
     Re-detects fresh, then applies EVERY deviation found in one commit:
@@ -468,9 +542,9 @@ async def reconcile_deviations(
     """
     ds_uuid = service._parse_uuid(datasource_id)
     scan = await _scan(datasource_id, schema_name, tenant_id, db)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
-    tbl_by_name   = scan["tbl_by_name"]
+    tbl_by_name = scan["tbl_by_name"]
     cols_by_table = scan["cols_by_table"]
 
     # ── new_table: insert, or revive an existing stale row ──────────────────
@@ -481,7 +555,7 @@ async def reconcile_deviations(
     new_tables_created = 0
     genuine_new_tables = 0
     for tname in scan["new_table_names"]:
-        tbl_row: Optional[TableAnnotation] = tbl_by_name.get(tname)
+        tbl_row: TableAnnotation | None = tbl_by_name.get(tname)
         if tbl_row is None:
             tbl_row = TableAnnotation(
                 datasource_id=ds_uuid,
@@ -499,9 +573,9 @@ async def reconcile_deviations(
             # it — a client-side default isn't assigned until flush).
             tbl_by_name[tname] = tbl_row
         else:
-            tbl_row.is_stale     = False
+            tbl_row.is_stale = False
             tbl_row.needs_review = True
-            genuine_new_tables  += 1
+            genuine_new_tables += 1
         new_tables_created += 1
 
     # Populate .id on every TableAnnotation stub just added above so the
@@ -524,10 +598,10 @@ async def reconcile_deviations(
             sa_update(ColumnAnnotation)
             .where(
                 ColumnAnnotation.datasource_id == ds_uuid,
-                ColumnAnnotation.schema_name   == schema_name,
-                ColumnAnnotation.tenant_id     == tenant_id,
-                ColumnAnnotation.table_name    == tname,
-                ColumnAnnotation.is_stale      == False,  # noqa: E712
+                ColumnAnnotation.schema_name == schema_name,
+                ColumnAnnotation.tenant_id == tenant_id,
+                ColumnAnnotation.table_name == tname,
+                ColumnAnnotation.is_stale == False,
             )
             .values(is_stale=True)
         )
@@ -538,34 +612,36 @@ async def reconcile_deviations(
     for c in scan["new_columns"]:
         tname, cname, new_type = c["table_name"], c["column_name"], c["new_type"]
         genuine = c.get("genuine", True)
-        col_row: Optional[ColumnAnnotation] = cols_by_table.get(tname, {}).get(cname)
+        col_row: ColumnAnnotation | None = cols_by_table.get(tname, {}).get(cname)
         parent_tbl = tbl_by_name.get(tname)
         if col_row is None:
-            db.add(ColumnAnnotation(
-                datasource_id=ds_uuid,
-                tenant_id=tenant_id,
-                schema_name=schema_name,
-                table_name=tname,
-                column_name=cname,
-                annotation=None,
-                pii_flag=False,
-                sensitivity_tag=None,
-                data_type=new_type,
-                last_verified_at=now,
-                needs_review=genuine,
-                is_stale=False,
-                # Soft link — parent_tbl may be a pre-existing row, the
-                # stub just created (and flushed) above in this same call,
-                # or None on a table nobody has ever annotated at all.
-                table_annotation_id=parent_tbl.id if parent_tbl else None,
-            ))
+            db.add(
+                ColumnAnnotation(
+                    datasource_id=ds_uuid,
+                    tenant_id=tenant_id,
+                    schema_name=schema_name,
+                    table_name=tname,
+                    column_name=cname,
+                    annotation=None,
+                    pii_flag=False,
+                    sensitivity_tag=None,
+                    data_type=new_type,
+                    last_verified_at=now,
+                    needs_review=genuine,
+                    is_stale=False,
+                    # Soft link — parent_tbl may be a pre-existing row, the
+                    # stub just created (and flushed) above in this same call,
+                    # or None on a table nobody has ever annotated at all.
+                    table_annotation_id=parent_tbl.id if parent_tbl else None,
+                )
+            )
         else:
             # Revival/re-baseline only — annotation/pii_flag/sensitivity_tag
             # are a human's prior work and must survive untouched.
-            col_row.data_type        = new_type
+            col_row.data_type = new_type
             col_row.last_verified_at = now
-            col_row.needs_review     = genuine
-            col_row.is_stale         = False
+            col_row.needs_review = genuine
+            col_row.is_stale = False
             # Self-heal: this table may have just gained a TableAnnotation
             # row for the first time (the new_table loop above).
             col_row.table_annotation_id = parent_tbl.id if parent_tbl else None
@@ -583,9 +659,9 @@ async def reconcile_deviations(
     type_changes_applied = 0
     for c in scan["type_changed"]:
         col_row = cols_by_table[c["table_name"]][c["column_name"]]
-        col_row.data_type        = c["new_type"]
+        col_row.data_type = c["new_type"]
         col_row.last_verified_at = now
-        col_row.needs_review     = True
+        col_row.needs_review = True
         type_changes_applied += 1
 
     await db.flush()
@@ -610,12 +686,14 @@ async def reconcile_deviations(
         from app.db.models.datasource import Datasource
         from app.modules.notifications import service as notification_service
 
-        ds_name = (await db.execute(
-            select(Datasource.name).where(
-                Datasource.id == ds_uuid,
-                Datasource.tenant_id == tenant_id,
+        ds_name = (
+            await db.execute(
+                select(Datasource.name).where(
+                    Datasource.id == ds_uuid,
+                    Datasource.tenant_id == tenant_id,
+                )
             )
-        )).scalar_one_or_none()
+        ).scalar_one_or_none()
 
         await notification_service.notify_schema_drift(
             tenant_id=tenant_id,
@@ -629,18 +707,20 @@ async def reconcile_deviations(
     # Key roles are refreshed from the live schema on every reconcile, after
     # the stubs above exist so brand-new columns get their flags in the same
     # pass. Best effort — see refresh_key_flags().
-    key_flags_updated = await refresh_key_flags(datasource_id, schema_name, tenant_id, db)
+    key_flags_updated = await refresh_key_flags(
+        datasource_id, schema_name, tenant_id, db
+    )
 
     applied = _report_from_scan(scan, datasource_id, schema_name)
     return {
-        "datasource_id":                datasource_id,
-        "schema_name":                  schema_name,
-        "applied":                      applied,
-        "key_flags_updated":            key_flags_updated,
-        "new_tables_created":           new_tables_created,
-        "dropped_tables_marked_stale":  dropped_tables_marked_stale,
-        "new_columns_applied":          new_columns_applied,
+        "datasource_id": datasource_id,
+        "schema_name": schema_name,
+        "applied": applied,
+        "key_flags_updated": key_flags_updated,
+        "new_tables_created": new_tables_created,
+        "dropped_tables_marked_stale": dropped_tables_marked_stale,
+        "new_columns_applied": new_columns_applied,
         "dropped_columns_marked_stale": dropped_columns_marked_stale,
-        "type_changes_applied":         type_changes_applied,
-        "total_applied":                applied["total_count"],
+        "type_changes_applied": type_changes_applied,
+        "total_applied": applied["total_count"],
     }

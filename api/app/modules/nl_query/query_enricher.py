@@ -59,6 +59,7 @@ import re
 from langchain_core.messages import HumanMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import langfuse_tracing
 from app.core.llm_factory import get_chat
 
 logger = logging.getLogger(__name__)
@@ -212,6 +213,8 @@ async def enrich_question(
             prefer_local=True,
             model_override=ENRICH_MODEL,
         )
+        # Names this model call in Langfuse traces (no effect on the request).
+        langfuse_tracing.label_next_call("query_enricher")
         reply = await asyncio.wait_for(
             llm.ainvoke([HumanMessage(content=_PROMPT.format(
                 question=question,

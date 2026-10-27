@@ -1,0 +1,428 @@
+{
+ "H01": {
+  "cols": [
+   "pyempcde",
+   "pyempnam"
+  ],
+  "rows": 479,
+  "sample": [
+   [
+    "000001",
+    "Zohora Begum"
+   ]
+  ]
+ },
+ "H02": {
+  "cols": [
+   "pyempcde",
+   "pyempnam",
+   "designation",
+   "division"
+  ],
+  "rows": 1,
+  "sample": [
+   [
+    "000032",
+    "Maruf Pervaz Khan",
+    "Executive Vice President",
+    "SOFTWARE OPERATIONS"
+   ]
+  ]
+ },
+ "H22": {
+  "cols": [
+   "pyempcde"
+  ],
+  "rows": 22,
+  "sample": [
+   [
+    "000017"
+   ]
+  ]
+ },
+ "H25": {
+  "cols": [
+   "pyempcde",
+   "pyempnam",
+   "current_designation",
+   "last_change_designation"
+  ],
+  "rows": 91,
+  "sample": [
+   [
+    "000358",
+    "RAHAT AHMED",
+    "DG789",
+    "DG724"
+   ]
+  ]
+ },
+ "H27": {
+  "cols": [
+   "pyempcde",
+   "pyempnam",
+   "current_grade",
+   "last_change_grade"
+  ],
+  "rows": 1,
+  "sample": [
+   [
+    "000461",
+    "AFIF ABDUL FATTAH",
+    "GR49",
+    "GR041"
+   ]
+  ]
+ },
+ "H33": {
+  "cols": [
+   "pybnscde",
+   "pybnsmon",
+   "pybnsyrs",
+   "pybnsamt",
+   "pypstflg"
+  ],
+  "rows": 34,
+  "sample": [
+   [
+    "ER017",
+    "09",
+    "2008",
+    1.0,
+    "Y"
+   ]
+  ]
+ },
+ "H34": {
+  "cols": [
+   "active_employee_count"
+  ],
+  "rows": 1,
+  "sample": [
+   [
+    166
+   ]
+  ]
+ },
+ "H57": {
+  "cols": [
+   "opening_headcount",
+   "joiners",
+   "leavers_before_last_day",
+   "closing_headcount"
+  ],
+  "rows": 1,
+  "sample": [
+   [
+    152,
+    37,
+    28,
+    161
+   ]
+  ]
+ },
+ "H59": {
+  "cols": [
+   "opening_hc",
+   "closing_hc",
+   "leavers",
+   "attrition_rate_pct"
+  ],
+  "rows": 1,
+  "sample": [
+   [
+    152,
+    161,
+    28,
+    17.89
+   ]
+  ]
+ },
+ "H65": {
+  "cols": [
+   "employees_currently_on_hold"
+  ],
+  "rows": 1,
+  "sample": [
+   [
+    77
+   ]
+  ]
+ },
+ "H11": {
+  "cols": [
+   "total_encashable_balance"
+  ],
+  "rows": 1,
+  "sample": [
+   [
+    4705
+   ]
+  ]
+ },
+ "H15": {
+  "cols": [
+   "pct_cancelled"
+  ],
+  "rows": 1,
+  "sample": [
+   [
+    3.22
+   ]
+  ]
+ },
+ "H16": {
+  "cols": [
+   "pyempnam",
+   "designation",
+   "pylevcde",
+   "pyyrlbal"
+  ],
+  "rows": 4,
+  "sample": [
+   [
+    "Dil Afroz",
+    "Vice President",
+    "LV001",
+    20.0
+   ]
+  ]
+ },
+ "H21": {
+  "cols": [
+   "division_code",
+   "approved_leave_records"
+  ],
+  "rows": 25,
+  "sample": [
+   [
+    "DV335",
+    119
+   ]
+  ]
+ },
+ "H32": {
+  "cols": [
+   "pylevtyp",
+   "approved_applications",
+   "avg_days_advance_notice"
+  ],
+  "rows": 18,
+  "sample": [
+   [
+    "CL001",
+    12067,
+    2.6
+   ]
+  ]
+ },
+ "H75": {
+  "cols": [
+   "leave_working_days",
+   "leave_calendar_days"
+  ],
+  "rows": 1,
+  "sample": [
+   [
+    65,
+    87
+   ]
+  ]
+ },
+ "H53": {
+  "cols": [
+   "employee_code",
+   "employee_name",
+   "medical_leave_days"
+  ],
+  "rows": 1,
+  "sample": [
+   [
+    "000383",
+    "AHNAF TAHSEEN PRINCE",
+    23
+   ]
+  ]
+ },
+ "H28": {
+  "cols": [
+   "pydocnum",
+   "pylevcat",
+   "required_stages",
+   "actual_stages_defined"
+  ],
+  "rows": 1,
+  "sample": [
+   [
+    "00030",
+    "SL001",
+    2,
+    3
+   ]
+  ]
+ },
+ "H18": {
+  "cols": [
+   "pycatcde",
+   "approved_absences"
+  ],
+  "rows": 2,
+  "sample": [
+   [
+    "CT001",
+    413
+   ]
+  ]
+ },
+ "H74": {
+  "cols": [
+   "employees_with_absence"
+  ],
+  "rows": 1,
+  "sample": [
+   [
+    52
+   ]
+  ]
+ },
+ "H70": {
+  "cols": [
+   "late_days",
+   "late_hours"
+  ],
+  "rows": 1,
+  "sample": [
+   [
+    84,
+    83.76
+   ]
+  ]
+ },
+ "H20": {
+  "cols": [
+   "employee_code",
+   "reason",
+   "absent_from",
+   "absent_to"
+  ],
+  "rows": 2000,
+  "sample": [
+   [
+    "000384",
+    "XL002",
+    "2023-02-20T00:00:00",
+    "2023-02-20T00:00:00"
+   ]
+  ]
+ },
+ "H24": {
+  "cols": [
+   "pyempcde",
+   "pyempnam",
+   "late_count"
+  ],
+  "rows": 2,
+  "sample": [
+   [
+    "000386",
+    "Mr. Md. Serajul Islam",
+    111
+   ]
+  ]
+ },
+ "H05": {
+  "cols": [
+   "reason_code",
+   "pydatfrm",
+   "pydateto",
+   "applicant_remarks"
+  ],
+  "rows": 78,
+  "sample": [
+   [
+    "XL001",
+    "2018-09-03T00:00:00",
+    "2018-09-03T00:00:00",
+    "ACMP"
+   ]
+  ]
+ },
+ "H30": {
+  "cols": [
+   "pyempcde",
+   "pyempnam",
+   "designation",
+   "total_days"
+  ],
+  "rows": 39,
+  "sample": [
+   [
+    "000308",
+    "MD. ATIQUR RAHMAN",
+    "JR. SOFTWARE ENGINEER",
+    31
+   ]
+  ]
+ },
+ "H39": {
+  "cols": [
+   "working_days"
+  ],
+  "rows": 1,
+  "sample": [
+   [
+    237
+   ]
+  ]
+ },
+ "H69": {
+  "cols": [
+   "scheduled_days",
+   "present_days"
+  ],
+  "rows": 1,
+  "sample": [
+   [
+    245,
+    180
+   ]
+  ]
+ },
+ "H71": {
+  "cols": [
+   "days_after_7pm",
+   "days_after_9pm",
+   "overtime_hours"
+  ],
+  "rows": 1,
+  "sample": [
+   [
+    154,
+    18,
+    323
+   ]
+  ]
+ },
+ "H07": {
+  "cols": [
+   "error_count"
+  ],
+  "rows": 1,
+  "sample": [
+   [
+    1347
+   ]
+  ]
+ },
+ "H12": {
+  "cols": [
+   "anomalous_rows"
+  ],
+  "rows": 1,
+  "sample": [
+   [
+    136
+   ]
+  ]
+ }
+}

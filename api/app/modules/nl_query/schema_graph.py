@@ -98,15 +98,25 @@ def build_schema_graph_sync(
     conn = _make_age_conn(database_url)
     nodes = 0
     edges = 0
+    skipped = 0
 
     try:
         with conn.cursor() as cur:
             for rel in relationships:
-                schema    = _safe(rel["schema_name"])
-                from_tbl  = _safe(rel["from_table"])
-                to_tbl    = _safe(rel["to_table"])
-                from_col  = _safe(rel["from_column"])
-                to_col    = _safe(rel["to_column"])
+                try:
+                    schema, from_tbl, to_tbl, from_col, to_col = (
+                        _safe(rel.get(key)) for key in (
+                            "schema_name", "from_table", "to_table", "from_column", "to_column"))
+                except (ValueError, TypeError):
+                    # This is a derived, optional projection of annotations.
+                    # One malformed imported identifier must not roll back all
+                    # otherwise valid join paths. Never repair or interpolate
+                    # it: exclude that edge, preserve the source for review,
+                    # and surface how many relationships were skipped.
+                    skipped += 1
+                    logger.warning("AGE relationship skipped: invalid table/column identifier (%r -> %r).",
+                                   rel.get("from_table"), rel.get("to_table"))
+                    continue
                 rel_type  = rel.get("relationship_type", "many-to-one")
                 ds_id     = str(datasource_id)
                 t_id      = str(tenant_id)
@@ -178,7 +188,7 @@ def build_schema_graph_sync(
 
         conn.commit()
         logger.info("AGE graph built: %d node upserts, %d edge upserts.", nodes, edges)
-        return {"nodes": nodes, "edges": edges}
+        return {"nodes": nodes, "edges": edges, "skipped_relationships": skipped}
 
     except Exception as e:
         conn.rollback()

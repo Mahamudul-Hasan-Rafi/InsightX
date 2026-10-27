@@ -1,0 +1,790 @@
+{
+ "H03": {
+  "automatic_verdict": "EQUIVALENT",
+  "class": "AUTO_CORRECT",
+  "detail": {},
+  "question": "How many employees joined the company in 2020?"
+ },
+ "H04": {
+  "automatic_verdict": "EQUIVALENT",
+  "class": "AUTO_CORRECT",
+  "detail": {},
+  "question": "List all leave types and their yearly day entitlement."
+ },
+ "H06": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {},
+   "unmatched_generated": [
+    "late_cutoff_time"
+   ],
+   "omitted_reference": [
+    "pysdlcde",
+    "pystrtim",
+    "pyendtim",
+    "pylattim"
+   ],
+   "omitted_flags": {
+    "pysdlcde": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": true,
+     "essential": false
+    },
+    "pystrtim": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "pyendtim": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "pylattim": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    }
+   }
+  },
+  "question": "What is the late-arrival cutoff time for the SC001 schedule as of March 2024?"
+ },
+ "H08": {
+  "automatic_verdict": "EQUIVALENT",
+  "class": "AUTO_CORRECT",
+  "detail": {},
+  "question": "What is the total number of late arrivals recorded across all employees in 2023?"
+ },
+ "H09": {
+  "automatic_verdict": "EQUIVALENT",
+  "class": "AUTO_CORRECT",
+  "detail": {},
+  "question": "Which employee had the most approved leave applications in 2022?"
+ },
+ "H13": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {},
+   "unmatched_generated": [
+    "late_days_2023",
+    "absent_days_2023"
+   ],
+   "omitted_reference": [
+    "late_days",
+    "absent_days"
+   ],
+   "omitted_flags": {
+    "late_days": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "absent_days": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    }
+   }
+  },
+  "question": "How many days was employee 000241 late in 2023, and how many days was he absent?"
+ },
+ "H14": {
+  "automatic_verdict": "EXACT",
+  "class": "AUTO_CORRECT",
+  "detail": {},
+  "question": "Which employees have never been assigned a bank account number on file?"
+ },
+ "H17": {
+  "automatic_verdict": "WRONG_ROWS",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "why": "row counts differ"
+  },
+  "question": "For every employee absent at least once in 2023, show their designation and division."
+ },
+ "H29": {
+  "automatic_verdict": "WRONG_ROWS",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "why": "row counts differ"
+  },
+  "question": "What is the average number of late arrivals in 2023, broken down by employee home district?"
+ },
+ "H31": {
+  "automatic_verdict": "WRONG_ROWS",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "why": "row counts differ"
+  },
+  "question": "Compare full-day out-of-station duty applications against partial-day absence approvals per employee for 2022 \u2014 which employees used both?"
+ },
+ "H36": {
+  "automatic_verdict": "EQUIVALENT",
+  "class": "AUTO_CORRECT",
+  "detail": {},
+  "question": "How many leave days did Mohammad Nazim Ullah take between 01-01-2024 and 31-12-2024?"
+ },
+ "H37": {
+  "automatic_verdict": "EQUIVALENT",
+  "class": "AUTO_CORRECT",
+  "detail": {},
+  "question": "How many scheduled working hours are there between 01-01-2023 and 31-12-2023?"
+ },
+ "H38": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {},
+   "unmatched_generated": [
+    "gender",
+    "employee_count"
+   ],
+   "omitted_reference": [
+    "pyempsex",
+    "employee_count"
+   ],
+   "omitted_flags": {
+    "pyempsex": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "employee_count": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    }
+   }
+  },
+  "question": "Break down ERA's current employees by gender \u2014 how many are male and how many are female?"
+ },
+ "H40": {
+  "automatic_verdict": "EXACT",
+  "class": "AUTO_CORRECT",
+  "detail": {},
+  "question": "How many distinct types of leave did Rahat Ahmed take between 01-01-2024 and 31-12-2024?"
+ },
+ "H41": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {
+    "days_past_7pm": "days_after_7pm",
+    "days_past_9pm": "days_after_9pm"
+   },
+   "unmatched_generated": [
+    "employee_code",
+    "total_overtime_days"
+   ],
+   "omitted_reference": [
+    "overtime_days"
+   ],
+   "omitted_flags": {
+    "overtime_days": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    }
+   }
+  },
+  "question": "For employee 000030 in 2024, how many overtime days were there \u2014 split by days they stayed past 6:30 pm and past 9 pm?"
+ },
+ "H43": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {},
+   "unmatched_generated": [
+    "employee code",
+    "employee name",
+    "designation",
+    "division",
+    "department",
+    "scheduled days",
+    "present days",
+    "absent days",
+    "late count",
+    "worked hours",
+    "overtime days (after 7 pm)",
+    "after 9 pm days",
+    "overtime hours",
+    "annual leave",
+    "medical leave",
+    "casual leave",
+    "special leave (with pay)",
+    "maternity leave",
+    "special leave (without pay)",
+    "other leave",
+    "total leave (hr report)",
+    "leave utilization %",
+    "attendance rate %"
+   ],
+   "omitted_reference": [
+    "employee id",
+    "employee name",
+    "designation",
+    "division",
+    "division name",
+    "department",
+    "department name",
+    "scheduled working days",
+    "present (days)",
+    "on leave (days)",
+    "absent (days)",
+    "scheduled working hours",
+    "actual worked hours",
+    "late count (days)",
+    "late hours",
+    "attendance rate %",
+    "absence %",
+    "avg. worked hours/day",
+    "avg. hours missed/day",
+    "avg late per month",
+    "avg late time per day",
+    "days stayed after 7:00 pm",
+    "days stayed after 9:00 pm",
+    "total overtime days",
+    "total overtime hours",
+    "avg. overtime hours/day",
+    "annual leave (20 days)",
+    "medical leave (14 days)",
+    "casual leave (10 days)",
+    "special leave",
+    "total leave",
+    "leave utilization rate %",
+    "avg_worked_hours_per_day",
+    "avg_missed_hours_per_day",
+    "overtime_hours_exact"
+   ],
+   "omitted_flags": {
+    "employee id": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "employee name": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "designation": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "division": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "division name": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "department": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "department name": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "scheduled working days": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "present (days)": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "on leave (days)": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "absent (days)": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "scheduled working hours": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "actual worked hours": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "late count (days)": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "late hours": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "attendance rate %": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "absence %": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "avg. worked hours/day": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "avg. hours missed/day": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "avg late per month": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "avg late time per day": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "days stayed after 7:00 pm": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "days stayed after 9:00 pm": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "total overtime days": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "total overtime hours": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "avg. overtime hours/day": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "annual leave (20 days)": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "medical leave (14 days)": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "casual leave (10 days)": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "special leave": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "total leave": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "leave utilization rate %": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "avg_worked_hours_per_day": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "avg_missed_hours_per_day": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "overtime_hours_exact": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    }
+   }
+  },
+  "question": "Give me the attendance details of everyone for 2024 \u2014 scheduled days, present days, absences, late count, worked hours, overtime and leave by category, exactly like the yearly attendance report."
+ },
+ "H44": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {
+    "late_days_count": "late_days"
+   },
+   "unmatched_generated": [
+    "total_late_hours"
+   ],
+   "omitted_reference": [
+    "employee_code",
+    "employee_name",
+    "late_hours",
+    "avg_minutes_late_when_late"
+   ],
+   "omitted_flags": {
+    "employee_code": {
+     "helper_id": true,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": false
+    },
+    "employee_name": {
+     "helper_id": false,
+     "name_like": true,
+     "echoes_question": true,
+     "essential": false
+    },
+    "late_hours": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "avg_minutes_late_when_late": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    }
+   }
+  },
+  "question": "How many times was Mohammad Nazim Ullah late in 2024, and what were his total late hours?"
+ },
+ "H45": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {},
+   "unmatched_generated": [
+    "absent_date"
+   ],
+   "omitted_reference": [
+    "employee_code",
+    "employee_name",
+    "absent_date",
+    "total_absent_days"
+   ],
+   "omitted_flags": {
+    "employee_code": {
+     "helper_id": true,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": false
+    },
+    "employee_name": {
+     "helper_id": false,
+     "name_like": true,
+     "echoes_question": true,
+     "essential": false
+    },
+    "absent_date": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "total_absent_days": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    }
+   }
+  },
+  "question": "How many days was Mohammad Nazim Ullah absent in 2024, and on which dates?"
+ },
+ "H46": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {
+    "employee_code": "employee_code",
+    "employee_name": "employee_name",
+    "late_days": "late_days"
+   },
+   "unmatched_generated": [
+    "designation",
+    "division"
+   ],
+   "omitted_reference": [
+    "late_rank",
+    "late_hours"
+   ],
+   "omitted_flags": {
+    "late_rank": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "late_hours": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    }
+   }
+  },
+  "question": "Who was late the most in 2024? Give me the top 10."
+ },
+ "H47": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "SUBSET_CORRECT",
+  "detail": {
+   "matched": {
+    "employee_code": "employee_code"
+   },
+   "unmatched_generated": [],
+   "omitted_reference": [
+    "employee_name",
+    "absent_days"
+   ],
+   "omitted_flags": {
+    "employee_name": {
+     "helper_id": false,
+     "name_like": true,
+     "echoes_question": false,
+     "essential": true
+    },
+    "absent_days": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    }
+   }
+  },
+  "question": "Which employees had at least one absence in 2024?"
+ },
+ "H51": {
+  "automatic_verdict": "EQUIVALENT",
+  "class": "AUTO_CORRECT",
+  "detail": {},
+  "question": "How many employees took more than 15 days of leave in 2024?"
+ },
+ "H52": {
+  "automatic_verdict": "WRONG_ROWS",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "why": "row counts differ"
+  },
+  "question": "Who took the most leave in 2023, and who took the least?"
+ },
+ "H55": {
+  "automatic_verdict": "WRONG_ROWS",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "why": "row counts differ"
+  },
+  "question": "How many employees are there in the HR department?"
+ },
+ "H56": {
+  "automatic_verdict": "WRONG_ROWS",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "why": "row counts differ"
+  },
+  "question": "How many employees got a promotion in July 2024, and who were they?"
+ },
+ "H62": {
+  "automatic_verdict": "EXACT",
+  "class": "AUTO_CORRECT",
+  "detail": {},
+  "question": "What training has Mohammad Nazim Ullah done, and has he been sent abroad for anything?"
+ },
+ "H64": {
+  "automatic_verdict": "EMPTY_MISMATCH",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "why": "row counts differ"
+  },
+  "question": "Is Mohammad Nazim Ullah's salary currently on hold, and since when?"
+ },
+ "H68": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {
+    "leave_code": "permitted_leave_code"
+   },
+   "unmatched_generated": [
+    "leave_type_name"
+   ],
+   "omitted_reference": [
+    "employee_name",
+    "leave_rule_code",
+    "blocks_negative_balance",
+    "falls_back_to_leave_code"
+   ],
+   "omitted_flags": {
+    "employee_name": {
+     "helper_id": false,
+     "name_like": true,
+     "echoes_question": true,
+     "essential": false
+    },
+    "leave_rule_code": {
+     "helper_id": true,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": false
+    },
+    "blocks_negative_balance": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "falls_back_to_leave_code": {
+     "helper_id": true,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": false
+    }
+   }
+  },
+  "question": "What leave types is Mohammad Nazim Ullah even eligible to apply for, under their assigned leave rule?"
+ },
+ "H72": {
+  "automatic_verdict": "EXACT",
+  "class": "AUTO_CORRECT",
+  "detail": {},
+  "question": "List all employees who stayed after 9 PM on more than 5 days in 2023."
+ },
+ "H73": {
+  "automatic_verdict": "WRONG_ROWS",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {
+    "emp_code": "pyempcde",
+    "employee_name": "pyempnam",
+    "late_days": "late_days"
+   },
+   "unmatched_generated": [
+    "designation"
+   ],
+   "omitted_reference": [],
+   "omitted_flags": {}
+  },
+  "question": "Who were the 10 employees most often late in 2023?"
+ },
+ "H76": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {
+    "medical_leave_days": "medical_leave",
+    "casual_leave_days": "casual_leave",
+    "special_leave_days": "special_leave"
+   },
+   "unmatched_generated": [
+    "annual_leave_days",
+    "total_leave_days",
+    "leave_utilisation_pct"
+   ],
+   "omitted_reference": [
+    "annual_leave",
+    "total_leave",
+    "leave_utilization_pct"
+   ],
+   "omitted_flags": {
+    "annual_leave": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "total_leave": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "leave_utilization_pct": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    }
+   }
+  },
+  "question": "How many days of annual, medical, casual and special leave did employee 000161 take in 2023, and what is her leave utilisation?"
+ }
+}

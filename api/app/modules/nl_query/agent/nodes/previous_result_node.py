@@ -16,13 +16,11 @@ HOW A FOLLOW-UP QUESTION IS ANSWERED
   1. Reload the source result through previous_result.load_reusable_result,
      which re-checks table permissions and re-applies column masking for the
      CURRENT caller.
-  2. If the result is too large (settings.result_answer_max_rows / _max_chars),
-     route to SQL generation: a GROUP BY / ORDER BY is cheaper, faster and more
-     reliable than a model reading hundreds of rows.
-  3. Otherwise the tenant's narrative model answers using ONLY those rows. It is
-     told to reply with a sentinel when the rows cannot answer the question
-     (other columns, another period, a filter not applied), and the sentinel
-     sends the turn to SQL generation instead of producing a guess.
+  2. By default, execute a validated SELECT over those rows in an ephemeral
+     DuckDB table. The SQL engine computes values; the narrative model phrases
+     the computed answer with number/label checks.
+  3. Incomplete results, missing data, rejected SQL or execution failures route
+     to the main SQL pipeline. The narrative-only path is an explicit opt-out.
 
 Nothing here writes rows to the turn's message, so the ORIGINAL query remains
 "the previous result" for the next follow-up.
@@ -39,12 +37,15 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.config import get_stream_writer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import langfuse_tracing
 from app.core.clearance import Clearance
 from app.core.config import settings
 from app.core.llm_factory import get_chat
 from app.modules.nl_query.agent.nodes.export_detector import format_label
 from app.modules.nl_query.agent.state import NLQueryState
 from app.modules.nl_query.intent.clarification import clarification_text
+from app.modules.nl_query.intent.diagnostics import emit
+from app.modules.nl_query.inmemory_result import answer_from_previous
 from app.modules.nl_query.intent.contract import EXPORT_FORMAT_BY_ACTION
 from app.modules.nl_query.previous_result import load_reusable_result
 from app.modules.nl_query.visualization_builder import build_visualization
@@ -79,10 +80,11 @@ def is_needs_new_query(answer: str) -> bool:
 
 def _to_sql_pipeline(state: NLQueryState, why: str) -> dict[str, Any]:
     logger.info("Previous-result follow-up routed to SQL generation (%s).", why)
+    emit("previous_result_fallback", reason=why, route="sql_query", relation=state.get("relation") or "follow_up")
     return {
         "route":            "sql_query",
         "intent":           "data_retrieval",
-        "relation":         state.get("relation") or "continuation",
+        "relation":         state.get("relation") or "follow_up",
         "result_operation": "",
         "intent_reason":    f"previous result cannot answer this ({why}); running a new query",
     }
@@ -148,6 +150,27 @@ async def previous_result_node(state: NLQueryState, config: RunnableConfig) -> d
         }
 
     # ── answer ───────────────────────────────────────────────────────────────
+    # In-memory SQL over the previous result (inmemory_result.py): the SQL
+    # model writes a SELECT over a throwaway copy of these rows and the numbers
+    # come from the engine, not from a model reading the table. Any refusal —
+    # truncated / limited source, invalid SQL, timeout, NEEDS_NEW_QUERY — runs
+    # the real query instead; the model-reads-the-table path below is used only
+    # while the feature flag is off.
+    if settings.previous_result_inmemory_enabled:
+        outcome = await answer_from_previous(
+            prior=prior, question=state.get("question", ""),
+            tenant_id=state["tenant_id"], db=db,
+        )
+        if not outcome.answer:
+            return _to_sql_pipeline(state, f"in-memory: {outcome.refusal}")
+        get_stream_writer()({"chunk": outcome.answer})
+        return {
+            "narrative":         outcome.answer,
+            "narrative_summary": outcome.answer.split(". ")[0].strip()[:150],
+        }
+
+    emit("previous_result_context", engine="narrative", reason="DuckDB explicitly disabled",
+         question=state.get("question", ""), source_row_count=len(prior["rows"]))
     table = render_result_table(prior["columns"], prior["rows"])
     if not fits_answer_budget(len(prior["rows"]), table):
         return _to_sql_pipeline(state, "result too large to read")
@@ -163,6 +186,8 @@ async def previous_result_node(state: NLQueryState, config: RunnableConfig) -> d
         )
         # Not streamed token-by-token: the reply may be the sentinel, which must
         # never flash into the chat bubble before being replaced by a new query.
+        # Names this model call in Langfuse traces (no effect on the request).
+        langfuse_tracing.label_next_call("previous_result_answer")
         reply = await llm.ainvoke([SystemMessage(content=_ANSWER_SYSTEM_PROMPT), HumanMessage(content=user)])
         answer = str(getattr(reply, "content", "") or "").strip()
     except Exception as exc:

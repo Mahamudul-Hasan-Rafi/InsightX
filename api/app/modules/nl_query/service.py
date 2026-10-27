@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 from langchain_core.messages import BaseMessage
@@ -43,6 +44,7 @@ from app.modules.datasources.service import (
     get_datasource_runtime_config,
     get_datasource_name,
 )
+from app.core import langfuse_tracing
 from app.core.clearance import Clearance
 from app.modules.nl_query import context_builder
 from app.modules.nl_query.agent.graph import get_graph
@@ -115,7 +117,14 @@ def _initial_state(
     """
     from app.modules.nl_query.hierarchical_retrieval import RetrievalOptions
     return {
+        # Prompt instrumentation, seeded empty and filled by sql_generator.
+        # Observability only - nothing branches on either (state.py).
+        "prompt_composition": {},
+        "prompt_layout":      "",
+        # "" = use settings.sql_prompt_layout (eval harness overrides it).
+        "sql_prompt_layout":  "",
         "question":         question,
+        "query_as_of": datetime.now(timezone.utc).isoformat(),
         "datasource_id":    datasource_id,
         "schema_name":      schema_name,
         "tenant_id":        tenant_id,
@@ -131,10 +140,15 @@ def _initial_state(
         "relation":               "",
         "intent_contract":        None,
         "intent_source":          "",
+        "intent_escalations":     [],
+        "intent_notes":           [],
+        "intent_prompt_version":  "",
+        "intent_diagnostic_id":   str(uuid.uuid4()),
         "clarification_question": "",
         "clarification_reason":   "",
         "result_operation":       "",
         "selected_tables":  [],
+        "join_context_tables": [],
         "schema_context":   "",
         "join_paths":       [],
         "few_shot_examples": "",
@@ -175,6 +189,12 @@ def _initial_state(
         "retrieval_plan_diagnostics": {},
         "retrieval_shadow": {},
         "grounded_semantic_contract": {},
+        "definition_catalog": {}, "definitions_context": "", "answer_requirements": {},
+        "requirements_diagnostics": {}, "requirements_verdict": "", "requirements_issues": [],
+        "requirements_feedback": "", "requirements_retry_count": 0,
+        "result_judge_verdict": "", "result_judge_score": None, "result_judge_retry_count": 0,
+        "result_judge_prior_sql": "", "result_judge_history": [], "result_judge_feedback": "",
+        "result_judge_warning": "",
         "retrieval_diagnostics": [],
         "reranker_diagnostics": {},
         "retrieval_status": "",
@@ -254,8 +274,11 @@ async def _assert_datasource_exists(
     Checking first turns that into the module's ordinary "not found" error,
     which callers already map to a clean 404/in-band chat error.
     """
-    if await get_datasource_name(datasource_id, tenant_id, db) is None:
+    name = await get_datasource_name(datasource_id, tenant_id, db)
+    if name is None:
         raise ValueError(f"Data source '{datasource_id}' not found.")
+    # Returned so callers can label traces with it without a second lookup.
+    return name
 
 
 async def run_query(
@@ -267,6 +290,7 @@ async def run_query(
     db:             AsyncSession,
     allowed_tables: set[str] | None = None,
     clearance: Clearance | None = None,
+    trace_entry: str = "rest",
 ) -> dict[str, Any]:
     """
     Full NL-to-SQL pipeline via LangGraph.
@@ -279,8 +303,12 @@ async def run_query(
 
     allowed_tables: from guards.get_allowed_tables(current_user). None means
     unrestricted (admin bypass).
+
+    trace_entry: which surface called this ("rest", "external_api", "mcp") —
+    only labels the Langfuse trace (app/core/langfuse_tracing.py).
     """
-    await _assert_datasource_exists(datasource_id, tenant_id, db)
+    datasource_name = await _assert_datasource_exists(datasource_id, tenant_id, db)
+    lf_turn = langfuse_tracing.NOOP
 
     ds_uuid  = uuid.UUID(datasource_id)
     history  = NLQueryHistory(
@@ -302,7 +330,18 @@ async def run_query(
             clearance=clearance,
         )
         config = RunnableConfig(configurable={"db": db})
+        state["intent_diagnostic_id"] = query_id
+        # One Langfuse trace per question. A no-op handle when tracing is off.
+        lf_turn = langfuse_tracing.start_turn(
+            name=f"nl-query:{trace_entry}", entry=trace_entry, question=question,
+            tenant_id=tenant_id, user_id=user_id, datasource_id=datasource_id,
+            datasource_name=datasource_name, schema_name=schema_name,
+            diagnostic_id=query_id,
+        )
+        config = lf_turn.apply(config)
         result = await graph.ainvoke(state, config=config)
+        lf_turn.finish(output=langfuse_tracing.turn_summary(result),
+                       level="WARNING" if result.get("error_message") else None)
 
         # Propagate error from graph nodes.
         #
@@ -355,9 +394,12 @@ async def run_query(
             "visualization": result.get("visualization"),
         }
 
-    except RuntimeError:
+    except RuntimeError as exc:
+        # finish() is idempotent: a no-op when the trace already closed above.
+        lf_turn.finish(error=exc)
         raise
     except Exception as exc:
+        lf_turn.finish(error=exc)
         # Rolled back by get_db when this re-raise reaches the router, so no
         # error_kind (e.g. "provider_error") is written: it would never persist.
         history.error_message = str(exc)
@@ -385,7 +427,7 @@ async def generate_sql_preview(
     allowed_tables: from guards.get_allowed_tables(current_user). None means
     unrestricted (admin bypass).
     """
-    await _assert_datasource_exists(datasource_id, tenant_id, db)
+    datasource_name = await _assert_datasource_exists(datasource_id, tenant_id, db)
 
     ds_uuid  = uuid.UUID(datasource_id)
     history  = NLQueryHistory(
@@ -398,6 +440,26 @@ async def generate_sql_preview(
     db.add(history)
     await db.flush()
     query_id = str(history.id)
+
+    # Langfuse: the preview calls pipeline stages directly (no graph run), so
+    # it is traced as an OPERATION — model calls attach through the
+    # llm_factory seam to whichever stage span below is open. A no-op handle
+    # when tracing is off.
+    lf_op = langfuse_tracing.start_operation(
+        "nl-query:generate-preview", user_id=user_id,
+        tags=("entry:rest-generate", f"datasource:{datasource_name}", f"schema:{schema_name}"),
+        input={"question": question},
+        metadata={"tenant_id": tenant_id, "datasource_id": datasource_id,
+                  "schema_name": schema_name, "diagnostic_id": query_id},
+    )
+
+    async def _stage(name: str, node_fn) -> dict[str, Any]:
+        """Run one pipeline stage inside a Langfuse stage span (input: the
+        decision-relevant state; output: what the stage added)."""
+        with langfuse_tracing.trace_stage(name, input=state) as set_output:
+            delta = await node_fn(state, runtime)
+            set_output(delta)
+            return delta
 
     try:
         # Same index-freshness guarantee the graph's context_loader applies.
@@ -418,6 +480,9 @@ async def generate_sql_preview(
         from app.modules.nl_query.agent.nodes.table_selector import table_selector_node
         from app.modules.nl_query.agent.nodes.sql_generator import sql_generator_node
 
+        # The shared generator builds schema and dialect AFTER selection.
+        # Legacy scaffolding here read `selected` before assignment and made
+        # every preview fail before it reached the actual generation path.
         # One immutable server-side snapshot supplies preview, selector and
         # generator. Authorization/clearance are derived from authenticated
         # arguments; the preview request cannot provide retrieval overrides.
@@ -426,18 +491,18 @@ async def generate_sql_preview(
         state["db_config"] = config
         options = RetrievalOptions.resolve(state["retrieval_options"])
         runtime = {"configurable":{"db":db, "retrieval_options":options}}
-        state.update(await table_selector_node(state, runtime))
+        state.update(await _stage("table_selector", table_selector_node))
 
         if options.sufficiency and not state.get("error_message"):
             from app.modules.nl_query.agent.nodes.retrieval_sufficiency import retrieval_sufficiency_node
-            state.update(await retrieval_sufficiency_node(state, runtime))
+            state.update(await _stage("retrieval_sufficiency", retrieval_sufficiency_node))
             status = (state.get("retrieval_sufficiency") or {}).get("status")
             if status == "retry":
                 # At most one wider retrieval pass, reusing the selector's
                 # request-local vectors. No generation or target execution
                 # has happened while this evidence is being checked.
-                state.update(await table_selector_node(state, runtime))
-                state.update(await retrieval_sufficiency_node(state, runtime))
+                state.update(await _stage("table_selector", table_selector_node))
+                state.update(await _stage("retrieval_sufficiency", retrieval_sufficiency_node))
                 status = (state.get("retrieval_sufficiency") or {}).get("status")
             if status in {"clarify", "failed", "error", "retry"}:
                 raise RuntimeError(state.get("clarification_question") or state.get("error_message")
@@ -449,7 +514,17 @@ async def generate_sql_preview(
         # The shared generator owns selective/full context, trusted join
         # validation, every A/B/C grounding block and context-size metrics.
         # Reusing it avoids a second preview prompt that can drift from chat.
-        state.update(await sql_generator_node(state, runtime))
+        from app.modules.nl_query.query_requirements import query_requirements_node, checked_requirements_node
+        state.update(await _stage("query_requirements", query_requirements_node))
+        # Preview shares definitions and the same one-revision requirement
+        # budget, but never executes target SQL or invokes a result judge.
+        for _ in range(2):
+            state.update(await _stage("sql_generator", sql_generator_node))
+            preview_validation=validate_sql((state.get('generated_sql') or '').strip(),engine=engine)
+            if not preview_validation.is_valid:break
+            state['generated_sql']=preview_validation.sql
+            state.update(await _stage("requirements_check", checked_requirements_node))
+            if state.get('requirements_verdict')!='revise':break
         if state.get("error_message"):
             raise RuntimeError(state["error_message"])
         effective_sql_model = state.get("sql_model") or ""
@@ -478,6 +553,8 @@ async def generate_sql_preview(
         history.model_used      = effective_sql_model
         await db.flush()
 
+        lf_op.finish(output={"sql": sql_to_show, "tables_used": selected,
+                             "model_used": effective_sql_model, "warning": warning})
         return {
             "query_id":    query_id,
             "sql":         sql_to_show,
@@ -487,6 +564,7 @@ async def generate_sql_preview(
         }
 
     except Exception as exc:
+        lf_op.finish(error=exc)
         # Rolled back by get_db when this re-raise reaches the router, so no
         # error_kind is written: it would never persist.
         history.error_message = str(exc)
@@ -774,6 +852,8 @@ async def _generate_narrative(
             temperature=0.3,
             num_predict=512,
         )
+        # Names this model call in Langfuse traces (no effect on the request).
+        langfuse_tracing.label_next_call("execute_narrative_fallback")
         response = await llm.ainvoke([
             SystemMessage(content="You are a concise data analyst. Summarise the result in 2-3 sentences."),
             HumanMessage(content=user_msg),
@@ -798,4 +878,3 @@ def _history_to_dict(h: NLQueryHistory) -> dict[str, Any]:
         "error_message":   h.error_message,
         "created_at":      h.created_at.isoformat() if h.created_at else None,
     }
-

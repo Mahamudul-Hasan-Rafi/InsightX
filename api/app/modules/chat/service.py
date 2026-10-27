@@ -13,10 +13,8 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.db.models.chat import ChatMessage, Conversation
-from app.db.models.nl_query import (
-    CANCELLED_BY_USER_MESSAGE, ERROR_KIND_CANCELLED, NLQueryHistory,
-)
+from app.db.models.chat import ChatMessage, Conversation, message_order
+from app.db.models.nl_query import NLQueryHistory
 from app.db.session import AsyncSessionLocal
 from app.modules.artifacts.service import save_report_artifact
 from app.modules.glossary.service import fetch_terms_for_prompt, format_glossary_context, mark_applied
@@ -28,10 +26,21 @@ from app.modules.nl_query.result_cache import (
 from app.modules.nl_query.agent.graph import get_graph
 from app.modules.nl_query.intent.contract import legacy_intent_to_route
 from app.modules.nl_query.service import _initial_state
-from app.modules.nl_query.execution_errors import turn_error_kind
+from app.core import langfuse_tracing
 from app.core.clearance import Clearance
+from app.core.config import settings
 
 logger = logging.getLogger(__name__)
+
+
+def _published_result(node_name: str, node_out: dict) -> dict | None:
+    """Expose only governed, reviewed final rows when the judge is enabled."""
+    if not (node_out.get('columns') or node_out.get('rows')):
+        return None
+    if node_name=='sql_executor' and settings.result_judge_enabled:
+        return None
+    return {key:node_out.get(key) or default for key,default in (
+        ('columns',[]),('rows',[]),('row_count',0),('exec_ms',0))}
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -43,6 +52,27 @@ def _json_safe(value: Any) -> Any:
     if value is None:
         return None
     return json.loads(json.dumps(value, default=str))
+
+
+def _intent_provenance(final: dict[str, Any]) -> dict[str, Any]:
+    """
+    The four chat_messages provenance columns (alembic 0023) for one turn.
+
+    WHY the turn got its route/relation — which stage decided it, which alarms
+    summoned the verifier, which rules overrode the model. Shared by every
+    assistant-row write below so a successful and a cancelled turn can never
+    record it differently.
+
+    Empty values become NULL rather than "" / []: a turn that no router decided
+    (e.g. one that failed before classification) should read as "unknown", not
+    as "decided, with no reasons".
+    """
+    return {
+        "intent_source":         final.get("intent_source") or None,
+        "intent_escalations":    list(final.get("intent_escalations") or []) or None,
+        "intent_notes":          list(final.get("intent_notes") or []) or None,
+        "intent_prompt_version": final.get("intent_prompt_version") or None,
+    }
 
 
 # chat_messages.error_message is TEXT, but a raw driver/ORM exception can
@@ -204,6 +234,22 @@ async def _notify_if_long_running(
 _MAX_HISTORY_TURNS = 3
 
 
+def _is_user_retry(history_messages: list[BaseMessage], question: str) -> bool:
+    """True when this turn repeats the previous user question verbatim.
+
+    That is what the frontend's Retry button sends (insight/page.tsx re-sends
+    the same question as a NEW turn), so the Langfuse trace can be tagged
+    "attempt:user-retry" and compared with the turn it retries. Whitespace and
+    case are ignored; any other difference makes it a new question.
+    """
+    def _norm(text: Any) -> str:
+        return " ".join(str(text or "").split()).casefold()
+    for message in reversed(history_messages or []):
+        if isinstance(message, HumanMessage):
+            return _norm(message.content) == _norm(question)
+    return False
+
+
 async def _load_recent_history(conv_uuid: uuid.UUID, db: AsyncSession) -> list[BaseMessage]:
     """
     Fetch the last _MAX_HISTORY_TURNS already-completed turns of this
@@ -237,7 +283,9 @@ async def _load_recent_history(conv_uuid: uuid.UUID, db: AsyncSession) -> list[B
     result = await db.execute(
         select(ChatMessage)
         .where(ChatMessage.conversation_id == conv_uuid)
-        .order_by(desc(ChatMessage.created_at))
+        # newest_first + reversed() below. The tiebreak must be inverted too:
+        # reversing an ambiguous sort does not make it unambiguous.
+        .order_by(*message_order(newest_first=True))
         .limit(_MAX_HISTORY_TURNS * 2)
     )
     rows = list(reversed(result.scalars().all()))  # chronological order
@@ -282,7 +330,9 @@ async def _load_recent_history(conv_uuid: uuid.UUID, db: AsyncSession) -> list[B
                 row.sql and not row.error_message and row.rows not in (None, "", "[]")
             )
             history.append(AIMessage(
-                content=row.narrative_summary or row.content,
+                # Preserve the actual question for clarification answers; a
+                # summary like "Asked the user to clarify" loses the detail.
+                content=row.content if row.route == "clarification_required" else row.narrative_summary or row.content,
                 additional_kwargs=kwargs,
             ))
     return history
@@ -380,7 +430,7 @@ async def get_conversation_tail(
     result = await db.execute(
         select(ChatMessage)
         .where(ChatMessage.conversation_id == conv.id)
-        .order_by(desc(ChatMessage.created_at))
+        .order_by(*message_order(newest_first=True))
         .limit(limit)
     )
     recent = list(reversed(result.scalars().all()))  # chronological order
@@ -570,6 +620,11 @@ async def run_message_pipeline(
         query_id = ""
         final: dict[str, Any] = {}
         streamed_narrative_parts: list[str] = []
+        # Langfuse trace for this turn (app/core/langfuse_tracing.py). The
+        # no-op handle until the graph is about to run, so every exit path
+        # below can call finish() unconditionally.
+        lf_turn = langfuse_tracing.NOOP
+        datasource_name: str | None = None
 
         # M7 Story 116899 — end-to-end wall clock for this turn. Deliberately
         # NOT exec_ms: that measures only the SQL round trip, which on a
@@ -592,7 +647,8 @@ async def run_message_pipeline(
             # here, the same generic pipeline error path reports it cleanly and
             # the turn is persisted like any other failure.
             from app.modules.datasources.service import get_datasource_name
-            if await get_datasource_name(datasource_id, tenant_id, db) is None:
+            datasource_name = await get_datasource_name(datasource_id, tenant_id, db)
+            if datasource_name is None:
                 raise ValueError(f"Data source '{datasource_id}' not found.")
 
             # ── 0. Load prior turns BEFORE inserting this turn's rows ──────────
@@ -648,16 +704,6 @@ async def run_message_pipeline(
             # stored under the OLD key — which no later reader computes — rather
             # than resurrecting stale context past the invalidation.
             ctx_version = await get_context_version(str(datasource_id), db)
-            from app.modules.nl_query.hierarchical_retrieval import (
-                RetrievalOptions, effective_configuration_fingerprint,
-            )
-            retrieval_options = RetrievalOptions.current()
-            try:
-                retrieval_fingerprint = await effective_configuration_fingerprint(
-                    tenant_id, db, retrieval_options)
-            except Exception:
-                # Unknown provenance must not reuse an answer from an old model.
-                retrieval_fingerprint = None
             cache_key = make_cache_key(
                 # Clearance is part of the key for the same reason
                 # allowed_tables is: without it, an uncleared user could be
@@ -670,9 +716,8 @@ async def run_message_pipeline(
                 allowed_tables=allowed_tables,
                 clearance=clearance,
                 context_version=ctx_version,
-                retrieval_fingerprint=retrieval_fingerprint,
             )
-            cached = cache.get(cache_key) if retrieval_fingerprint else None
+            cached = cache.get(cache_key)
             if cached is not None:
                 # Replay the same event sequence a live turn emits, so the
                 # frontend needs no special case — plus `cached`/`cache_age_s`
@@ -697,12 +742,24 @@ async def run_message_pipeline(
                 clearance=clearance,
                 glossary_context=glossary_context,
                 conversation_id=str(conv_uuid),
-                # Value grounding: lets table_selector_node apply the
-                # structured `resolves_to` binding of any attached term.
-                glossary_term_ids=list(glossary_term_ids or []),
             )
-            state["retrieval_options"] = retrieval_options.state()
             run_config  = RunnableConfig(configurable={"db": db})
+            state["intent_diagnostic_id"] = query_id
+            # One Langfuse trace per turn, grouped into the conversation's
+            # session. "user-retry" marks the frontend's Retry button (it
+            # resends the previous question verbatim as a new turn). A no-op
+            # handle when tracing is off or this turn is not sampled.
+            lf_turn = langfuse_tracing.start_turn(
+                name="chat-turn", entry="chat", question=question,
+                tenant_id=tenant_id, user_id=user_name or user_id,
+                session_id=str(conv_uuid), datasource_id=datasource_id,
+                datasource_name=datasource_name, schema_name=schema_name,
+                user_retry=_is_user_retry(history_messages, question),
+                diagnostic_id=query_id,
+                extra={"user_sub": user_id, "conversation_id": str(conv_uuid),
+                       "glossary_term_ids": list(glossary_term_ids or [])},
+            )
+            run_config = lf_turn.apply(run_config)
             # streamed_narrative_parts (declared above, outside the try
             # block) mirrors what the frontend accumulates from
             # narrative_chunk events — kept here too so a cancellation
@@ -725,6 +782,25 @@ async def run_message_pipeline(
                     continue
 
                 for node_name, node_out in chunk.items():
+                    # LangGraph's "updates" stream yields None — not {} — for a
+                    # node that returned an empty dict, i.e. one that ran and had
+                    # nothing to add to state.
+                    #
+                    # MEASURED: deterministic_gate ends with `return {}` on its
+                    # "nothing certain, let the classifier decide" path, which is
+                    # every ordinary data question. `final.update(None)` raised
+                    # "'NoneType' object is not iterable" and the turn died right
+                    # after `start`, before a single stage ran. The REST path was
+                    # unaffected because it uses ainvoke (final state) rather than
+                    # streaming per-node updates, so nothing in the test suite or
+                    # the /nl-query endpoints saw it — only the socket path users
+                    # actually chat through.
+                    #
+                    # Normalised ONCE here rather than guarded at each use: the
+                    # nine node_out.get(...) calls below would fail the same way,
+                    # and any future node that legitimately has nothing to report
+                    # would reintroduce this.
+                    node_out = node_out or {}
                     final.update(node_out)
 
                     # U1 — reasoning trace. Emitted BEFORE the typed events
@@ -743,7 +819,8 @@ async def run_message_pipeline(
                     # previous_result (e.g. to sql_query) — emit whenever a node
                     # actually sets one, so the client's stage label stays true.
                     if (
-                        node_name in ("intent_classifier", "export_detector", "previous_result", "retrieval_sufficiency")
+                        node_name in ("intent_classifier", "deterministic_gate",
+                                      "export_detector", "previous_result")
                         and node_out.get("intent")
                     ):
                         yield ("intent", {
@@ -751,39 +828,57 @@ async def run_message_pipeline(
                             "reason": node_out.get("intent_reason", ""),
                         })
 
-                    if node_name == "table_selector":
-                        tables = node_out.get("selected_tables") or []
-                        yield ("tables", {"tables": tables})
+                    # KEYED ON WHAT A NODE PRODUCED, NOT ON ITS NAME, and these
+                    # are independent `if`s rather than one elif chain.
+                    #
+                    # MEASURED IN PRODUCTION (2026-10-09): "show me the
+                    # distribution of active and resigned employees in pie chart"
+                    # rendered the narrative and NOTHING else — no chart, no
+                    # table — until the user reloaded the page, at which point
+                    # both appeared.
+                    #
+                    # A chart re-render is answered entirely inside
+                    # deterministic_gate: it returns rows, row_count,
+                    # visualization AND narrative in ONE update, and goes
+                    # straight to END, so neither sql_executor nor the
+                    # visualization node ever runs. The old chain asked "which
+                    # node is this?" and let one node match exactly ONE branch —
+                    # so the gate matched the narrative arm and its rows and
+                    # chart were silently dropped from the socket stream. They
+                    # were persisted correctly, which is why a reload showed
+                    # them: the REST path reads the stored message instead.
+                    #
+                    # previous_result had the same defect for the same reason,
+                    # and so did a standalone export (the rows being exported
+                    # never reached the client).
+                    #
+                    # Content keys cannot double-emit: LangGraph's updates stream
+                    # yields only what a node RETURNED, not the whole state, so
+                    # each of these fires exactly once per node that produced it.
+                    if node_out.get("selected_tables") is not None:
+                        yield ("tables", {"tables": node_out.get("selected_tables") or []})
 
-                    elif node_name == "sql_generator":
-                        sql = node_out.get("generated_sql", "")
-                        if sql:
-                            yield ("sql", {"sql": sql})
+                    if node_out.get("generated_sql"):
+                        yield ("sql", {"sql": node_out["generated_sql"]})
 
-                    elif node_name == "sql_executor":
-                        yield ("result", {
-                            "columns":   node_out.get("columns")   or [],
-                            "rows":      node_out.get("rows")      or [],
-                            "row_count": node_out.get("row_count", 0),
-                            "exec_ms":   node_out.get("exec_ms",   0),
-                        })
+                    # Candidate rows must not flash into the UI before the
+                    # post-execution judge rejects them. Its accepted/final
+                    # publication returns these same governed rows once.
+                    published_result = _published_result(node_name, node_out)
+                    if published_result is not None:
+                        yield ("result", published_result)
 
-                    elif node_name == "visualization":
-                        viz = node_out.get("visualization")
-                        if viz:
-                            yield ("visualization", viz)
+                    if node_out.get("visualization"):
+                        yield ("visualization", node_out["visualization"])
 
-                    elif node_name in ("result_analyzer", "chat_node", "export_detector", "previous_result"):
-                        narrative = node_out.get("narrative", "")
-                        if narrative:
-                            # Chunks (if any) already streamed live via the
-                            # "custom" mode above — this is the final,
-                            # authoritative full text (also the only event for
-                            # paths that don't stream, e.g. schema_exploration,
-                            # or a standalone export-only follow-up's short
-                            # "generating your export…" confirmation from
-                            # export_detector_node).
-                            yield ("narrative", {"narrative": narrative})
+                    if node_out.get("narrative"):
+                        # Chunks (if any) already streamed live via the "custom"
+                        # mode above — this is the final, authoritative full text
+                        # (also the only event for paths that don't stream, e.g.
+                        # schema_exploration, or a standalone export-only
+                        # follow-up's short "generating your export…"
+                        # confirmation from export_detector_node).
+                        yield ("narrative", {"narrative": node_out["narrative"]})
 
                     # Surface any per-node error immediately
                     err = node_out.get("error_message", "")
@@ -800,10 +895,6 @@ async def run_message_pipeline(
             history.row_count        = final.get("row_count")
             history.exec_ms          = final.get("exec_ms")
             history.error_message    = final.get("error_message")
-            # WHY the turn failed (migration 0023), so known_mistakes.py can
-            # tell a timeout or a critic block apart from a real logic mistake.
-            # None on success. See execution_errors.turn_error_kind().
-            history.error_kind       = turn_error_kind(final)
             # The SQL-generation model, for BOTH providers. This row was
             # created without it back at the start of the turn, and nothing
             # filled it in afterwards — so every chat-originated history row
@@ -834,6 +925,8 @@ async def run_message_pipeline(
                 # topic started (intent/context_policy.segment_current_topic).
                 route=final.get("route") or legacy_intent_to_route(final.get("intent")),
                 relation=final.get("relation") or None,
+                # WHY this route/relation — see _intent_provenance().
+                **_intent_provenance(final),
                 sql=final.get("generated_sql"),
                 columns=final.get("columns") or [],
                 rows=rows_json,
@@ -957,21 +1050,23 @@ async def run_message_pipeline(
                 error=final.get("error_message") or None,
             )
 
+            lf_turn.finish(output=langfuse_tracing.turn_summary(final),
+                           level="WARNING" if final.get("error_message") else None)
+
             # query_id is the NLQueryHistory ID — frontend uses it for feedback
             yield ("done", {"message_id": str(assistant_msg.id), "query_id": query_id})
 
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as cancel:
             logger.info("Chat pipeline cancelled by user for conversation %s", conversation_id)
+            lf_turn.finish(output=langfuse_tracing.turn_summary(final), error=cancel,
+                           level="WARNING")
             message_id = ""
             try:
                 # user_msg is None only if cancellation landed before the
                 # user's own message was even flushed — nothing to persist.
                 if user_msg is not None:
                     if history is not None:
-                        history.error_message = CANCELLED_BY_USER_MESSAGE
-                        # A cancellation says nothing about the SQL's logic, so
-                        # it is tagged and kept out of known mistakes.
-                        history.error_kind    = ERROR_KIND_CANCELLED
+                        history.error_message = "Cancelled by user"
                     cancelled_msg = ChatMessage(
                         conversation_id=conv_uuid,
                         role="assistant",
@@ -979,6 +1074,7 @@ async def run_message_pipeline(
                         intent=final.get("intent"),
                         route=final.get("route") or legacy_intent_to_route(final.get("intent")),
                         relation=final.get("relation") or None,
+                        **_intent_provenance(final),
                         sql=final.get("generated_sql"),
                         columns=final.get("columns") or [],
                         rows=json.dumps(final.get("rows") or [], default=str),
@@ -1009,9 +1105,7 @@ async def run_message_pipeline(
 
         except Exception as exc:
             logger.error("Chat pipeline error for conversation %s: %s", conversation_id, exc)
-            # No error_kind ("provider_error") is written on this path: the
-            # rollback below discards this turn's nl_query_history row, and by
-            # decision no new failure-path rows are added to record it.
+            lf_turn.finish(output=langfuse_tracing.turn_summary(final), error=exc)
             try:
                 await db.rollback()
             except Exception:

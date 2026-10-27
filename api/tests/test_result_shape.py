@@ -246,9 +246,9 @@ def test_few_shot_sizing_is_widened_and_verified_only():
     from pathlib import Path
     from app.modules.nl_query.knowledge_base import few_shot
 
-    assert few_shot._TOP_K_EXAMPLES >= 6
+    assert 1 <= few_shot._TOP_K_EXAMPLES <= 4  # concise, diverse patterns; no forced minimum
     assert few_shot._CANDIDATE_POOL >= 60
     assert few_shot._CANDIDATE_POOL > few_shot._TOP_K_EXAMPLES
 
     src = Path(few_shot.__file__).read_text(encoding="utf8")
-    assert "is_correct    = TRUE" in src, "unverified history must not become exemplars"
+    assert "is_correct = TRUE" in " ".join(src.split()), "unverified history must not become exemplars"

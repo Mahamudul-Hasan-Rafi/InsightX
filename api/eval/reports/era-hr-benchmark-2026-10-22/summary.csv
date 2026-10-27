@@ -1,0 +1,30 @@
+id,domain,category,difficulty,verdict,first_attempt_verdict,final_verdict,attempts,retry_triggered,syntax_retries,exec_retries,critic_retries,critic_verdict,ref_rows,gen_rows,latency_ms,prompt_chars,tables_selected,features
+H03,employee,easy,easy,EQUIVALENT,EQUIVALENT,EQUIVALENT,1,True,0,0,1,verified_fix,1,1,220369,170422,18,aggregate;date_filter
+H04,leave,easy,easy,MISSING_KEY,MISSING_KEY,MISSING_KEY,1,False,0,0,0,skipped_simple,16,16,27099,87217,12,
+H06,attendance,easy,easy,EQUIVALENT,MISSING_KEY,EQUIVALENT,1,False,0,0,0,skipped_simple,1,1,34639,89055,15,date_filter
+H08,attendance,medium,medium,EXACT,EXACT,EXACT,1,True,0,1,0,skipped_error,1,1,262909,160492,16,aggregate;date_filter;group_by;join;subquery
+H09,leave,medium,medium,EQUIVALENT,EQUIVALENT,EQUIVALENT,1,False,0,0,0,skipped_error,1,1,60471,101385,16,aggregate;date_filter;group_by;order_by;top_n
+H13,absent,medium,medium,EXACT,MISSING_KEY,EXACT,1,True,0,0,1,fail_final,1,1,120734,170705,17,aggregate;case;cte;date_filter;group_by;join;multi_join;null_handling;subquery
+H14,employee,medium,medium,EXACT,EXACT,EXACT,1,False,0,0,0,skipped_simple,0,0,14681,74391,13,null_handling
+H17,absent,hard,hard,EQUIVALENT,MISSING_KEY,EQUIVALENT,1,False,0,0,0,skipped_error,85,85,202996,116357,17,aggregate;cte;date_filter;distinct;group_by;join;multi_join;null_handling;order_by;subquery
+H29,attendance,hard,hard,WRONG_ROWS,WRONG_ROWS,WRONG_ROWS,1,True,0,1,1,skipped_budget,36,37,372460,158201,16,aggregate;date_filter;group_by;join;multi_join;null_handling;order_by;subquery
+H31,absent,hard,hard,WRONG_ROWS,EXEC_ERROR,WRONG_ROWS,3,False,0,0,0,skipped_error,151,100,111335,97224,14,aggregate;date_filter;group_by;join;null_handling;subquery
+H36,leave,real-world,real-world,EQUIVALENT,MISSING_KEY,EQUIVALENT,1,True,1,0,1,fail_final,1,1,177939,131351,12,aggregate;cte;date_filter;group_by;join;subquery
+H37,attendance,real-world,real-world,EQUIVALENT,EQUIVALENT,EQUIVALENT,1,False,0,0,0,skipped_error,1,1,133329,90005,14,aggregate;cte;date_filter;join;subquery
+H40,leave,real-world,real-world,MISSING_KEY,MISSING_KEY,MISSING_KEY,1,False,0,0,0,skipped_error,1,1,138727,115201,16,aggregate;cte;date_filter;distinct;join;subquery
+H41,attendance,real-world,real-world,MISSING_KEY,MISSING_KEY,MISSING_KEY,1,False,0,0,0,skipped_error,1,1,198703,112355,18,aggregate;case;cte;date_filter;group_by;subquery
+H43,absent,attendance - Extremely Difficult,attendance - Extremely Difficult,EXEC_ERROR,EXEC_ERROR,EXEC_ERROR,4,True,3,1,1,fail,189,,363119,174456,16,aggregate;case;cte;date_filter;distinct;group_by;join;multi_join;null_handling;order_by;subquery;top_n
+H44,attendance,attendance - Extremely Difficult,attendance - Extremely Difficult,MISSING_KEY,MISSING_KEY,MISSING_KEY,1,False,0,0,0,skipped_error,1,1,112542,94686,16,aggregate;case;cte;date_filter;distinct;group_by;join;multi_join;null_handling;order_by;subquery;top_n
+H45,absent,attendance - Extremely Difficult,attendance - Extremely Difficult,EQUIVALENT,MISSING_KEY,EQUIVALENT,1,True,0,1,1,skipped_error,1,1,258265,175516,17,aggregate;case;cte;date_filter;distinct;group_by;join;multi_join;null_handling;order_by;subquery;top_n
+H46,attendance,attendance - Extremely Difficult,attendance - Extremely Difficult,EQUIVALENT,MISSING_KEY,EQUIVALENT,1,False,0,0,0,skipped_error,10,10,106659,92481,15,aggregate;case;cte;date_filter;distinct;group_by;join;multi_join;null_handling;order_by;subquery;top_n
+H47,absent,attendance - Extremely Difficult,attendance - Extremely Difficult,EQUIVALENT,MISSING_KEY,EQUIVALENT,1,True,0,0,1,skipped_error,52,52,122541,161447,15,aggregate;case;cte;date_filter;distinct;group_by;having;join;multi_join;null_handling;order_by;subquery;top_n
+H51,leave,attendance - Extremely Difficult,attendance - Extremely Difficult,WRONG_ROWS,WRONG_ROWS,WRONG_ROWS,1,True,2,0,1,skipped_error,1,20,294003,136393,12,aggregate;case;cte;date_filter;distinct;group_by;join;multi_join;null_handling;order_by;subquery;top_n
+H52,leave,attendance - Extremely Difficult,attendance - Extremely Difficult,WRONG_ROWS,WRONG_ROWS,WRONG_ROWS,1,True,0,0,1,skipped_error,6,8,276467,131666,12,aggregate;case;cte;date_filter;distinct;group_by;join;multi_join;null_handling;order_by;subquery;top_n
+H55,employee,attendance - Extremely Difficult,attendance - Extremely Difficult,WRONG_ROWS,WRONG_ROWS,WRONG_ROWS,1,False,0,0,0,pass,3,1,130775,77674,13,aggregate;case;cte;group_by;join;multi_join;null_handling;order_by;subquery;top_n
+H56,employee,attendance - Extremely Difficult,attendance - Extremely Difficult,EQUIVALENT,MISSING_KEY,EQUIVALENT,1,False,0,0,0,skipped_simple,24,24,31747,77031,13,aggregate;case;cte;date_filter;distinct;join;multi_join;null_handling;order_by;subquery;top_n
+H62,employee,adhoc,adhoc,EMPTY_MISMATCH,EMPTY_MISMATCH,EMPTY_MISMATCH,1,True,1,0,0,skipped_error,0,8,233882,157895,16,case;cte;join;null_handling;order_by;subquery
+H64,employee,adhoc,adhoc,EXACT,EXACT,EXACT,1,False,0,0,0,skipped_simple,0,0,32935,128405,13,case;cte;date_filter;join;null_handling;order_by;subquery
+H68,leave,adhoc,adhoc,EQUIVALENT,MISSING_KEY,EQUIVALENT,1,False,0,0,0,pass,4,4,231218,161521,16,cte;join;order_by;subquery
+H72,employee,hard,hard,EQUIVALENT,EQUIVALENT,EQUIVALENT,1,True,0,0,1,skipped_error,22,22,154833,154730,16,aggregate;cte;date_filter;group_by;having;join;order_by;subquery
+H73,attendance,hard,hard,MISSING_KEY,MISSING_KEY,MISSING_KEY,1,False,0,0,0,skipped_error,10,10,88768,95220,16,aggregate;cte;date_filter;group_by;join;order_by;subquery;top_n
+H76,leave,hard,hard,MISSING_KEY,MISSING_KEY,MISSING_KEY,1,True,0,0,1,skipped_error,1,1,169595,137289,12,aggregate;case;cte;date_filter;distinct;join;subquery

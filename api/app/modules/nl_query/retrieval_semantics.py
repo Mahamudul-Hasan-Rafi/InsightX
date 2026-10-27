@@ -259,6 +259,10 @@ def _predicate_satisfied(node, binding, scope):
     operator, value = binding.get("operator"), binding.get("value")
     types = {"eq": exp.EQ, "ne": exp.NEQ, "gt": exp.GT, "gte": exp.GTE, "lt": exp.LT, "lte": exp.LTE}
     reverse = {"eq": exp.EQ, "ne": exp.NEQ, "gt": exp.LT, "gte": exp.LTE, "lt": exp.GT, "lte": exp.GTE}
+    if operator == "eq" and isinstance(node, exp.In) and len(node.expressions) == 1:
+        return _matches_column(node.this,binding,scope) and _same_literal(_literal_value(node.expressions[0]),value)
+    if operator == "in" and len(value or []) == 1 and isinstance(node,exp.EQ):
+        return _predicate_satisfied(node,{**binding,"operator":"eq","value":value[0]},scope)
     if operator in types:
         return ((isinstance(node, types[operator]) and _matches_column(node.this, binding, scope)
                  and _same_literal(_literal_value(node.expression), value))
@@ -307,6 +311,37 @@ def _narrow_predicate(node, binding, scope):
     return False
 
 
+def _binding_scopes(binding, scopes):
+    return [scope for scope in scopes if any(isinstance(source, exp.Table)
+        and _norm(source.name) == _norm(binding.get("table"))
+        and (not source.db or _norm(source.db) == _norm(binding.get("schema")))
+        for source in scope.sources.values())]
+
+
+def contract_for_sql(sql, contract, engine="postgresql"):
+    """Expose only applicable bindings to advisory review, as the checker does.
+
+    Retrieving a table does not make its enum a required join. For example,
+    'joining date' can match a movement-document label 'joining', even when
+    employee-master SQL never uses the movement table. Retain the original
+    contract in state for diagnostics; do not feed that inactive binding to a
+    reviewer as an unconditional requirement. CTE aliases are not base tables.
+    """
+    result = dict(contract or {})
+    try:
+        parsed = sqlglot.parse_one(sql, dialect=_DIALECTS.get(engine, "postgres"))
+        scopes = list(traverse_scope(parsed)) if parsed is not None else []
+    except Exception:
+        scopes = []
+    original = result.get("bindings") or []
+    result["bindings"] = [binding for binding in original
+        if binding.get("validated") and binding.get("selected", True)
+        and _binding_scopes(binding, scopes)]
+    result["binding_applicability"] = "Conditional on the SQL using the bound base table; not a requirement to introduce that table."
+    result["inactive_binding_count"] = len(original) - len(result["bindings"])
+    return result
+
+
 def check_semantic_contract(sql, bindings, engine="postgresql"):
     """Issue strings only. Complex/ambiguous AST shapes fail open.
 
@@ -325,10 +360,7 @@ def check_semantic_contract(sql, bindings, engine="postgresql"):
         if not binding.get("validated") or not binding.get("selected", True):
             continue
         kind, name = binding.get("kind"), binding.get("target", "requested object")
-        applicable = [scope for scope in scopes if any(isinstance(source, exp.Table)
-            and _norm(source.name) == _norm(binding.get("table"))
-            and (not source.db or _norm(source.db) == _norm(binding.get("schema")))
-            for source in scope.sources.values())]
+        applicable = _binding_scopes(binding, scopes)
         if not applicable or kind == "lookup":
             continue
         if any(len(scope.sources) > 1 and any(not column.table
@@ -371,6 +403,12 @@ def check_semantic_contract(sql, bindings, engine="postgresql"):
             if not found:
                 issues.append(f"RETRIEVAL CONTRACT – requested {wanted} measure '{name}' is missing")
         elif kind in {"filter", "unit", "temporal"}:
+            # A conditional aggregate can constrain its measure inside CASE
+            # rather than WHERE. Its equivalence is outside this narrow proof;
+            # do not block a valid COUNT(CASE...) as a missing row filter.
+            if any(any(_matches_column(c,binding,scope) for case in scope.expression.find_all(exp.Case)
+                       for c in case.find_all(exp.Column)) for scope in applicable):
+                continue
             clauses = [(scope, clause) for scope in applicable
                        for key in ("where", "having") if (clause := scope.expression.args.get(key)) is not None]
             uncertain_join = False

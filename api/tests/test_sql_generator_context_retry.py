@@ -17,11 +17,11 @@ class CompletionModel:
         self.stream_prompts, self.retry_prompts = [], []
 
     async def astream(self, messages):
-        self.stream_prompts.append(messages[0].content)
+        self.stream_prompts.append(messages[-1].content)
         yield SimpleNamespace(content="" if self.empty else "SELECT ID FROM S.T")
 
     async def ainvoke(self, messages):
-        self.retry_prompts.append(messages[0].content)
+        self.retry_prompts.append(messages[-1].content)
         return SimpleNamespace(content="SELECT ID FROM S.T")
 
 
@@ -60,7 +60,8 @@ async def test_empty_stream_escalates_only_selective_context_preserving_prompt_b
 
     def build(**kwargs):
         arguments.append(dict(kwargs))
-        return "BASE: " + kwargs["schema_context"] + "\n" + kwargs["code_domain_context"] + "\n" + kwargs["resolved_terms_context"]
+        return "\n".join(["BASE: " + kwargs["schema_context"], kwargs["code_domain_context"], kwargs["resolved_terms_context"],
+                          *[kwargs.get(k, "") for k in ("few_shot", "known_mistakes", "grounding", "glossary", "retry_blocks")]])
 
     monkeypatch.setattr(node.context_builder, "build_schema_context", render)
     monkeypatch.setattr(node.context_builder, "build_sql_prompt", build)
@@ -80,6 +81,11 @@ async def test_empty_stream_escalates_only_selective_context_preserving_prompt_b
         assert model.retry_prompts == []
         return
     assert output["generated_sql"] == "SELECT ID FROM S.T"
+    frozen=output['generation_evidence']
+    assert frozen['sources']['schema']['text']==output['schema_context']
+    assert frozen['sources']['few_shot']['text']==few_shots.return_value
+    assert frozen['sources']['known_mistakes']['text']==mistakes.return_value
+    assert frozen['sources']['grounding']['text']==grounding.return_value
     assert len(model.retry_prompts) == int(empty)
     for prompt in model.stream_prompts + model.retry_prompts:
         for block in ("REVIEWED EXAMPLE", "KNOWN MISTAKE", "CURATED CODE GROUNDING",

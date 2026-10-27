@@ -53,11 +53,21 @@ class _LLM:
         return SimpleNamespace(content=item)
 
 
-def _classify(light_replies, verifier_replies, *, question="what about someone?", messages=HISTORY):
+def _classify(light_replies, verifier_replies, *, question="what about someone?", messages=HISTORY,
+              value_replies=None):
+    """
+    Three fakes: the value-request check (conversational_gate.asks_for_a_value)
+    also pins a model, so it is told apart by `format` — the classifier passes
+    a JSON schema, the value check passes none. Without this it would consume the
+    classifier's canned reply.
+    """
     light, verifier = _LLM(light_replies), _LLM(verifier_replies)
+    value = _LLM(list(value_replies) if value_replies is not None else ["VALUE"] * 8)
 
     async def get_chat(**kw):
-        return light if kw.get("prefer_local") else verifier
+        if not kw.get("model_override"):
+            return verifier
+        return light if kw.get("format") else value
 
     return asyncio.run(clf.classify_turn(
         question=question, messages=messages, previous_result=PreviousResultMeta(), tenant_id="t", db=None,
@@ -74,13 +84,23 @@ def test_relation_only_escalation_survives_a_verifier_outage():
     d = _classify([_reply(relation="correction")], [RATE_LIMITED])
     assert d.source == "lightweight_unverified"
     assert d.contract.route == "sql_query"
-    assert d.contract.relation == "continuation"   # an unverified "correction" is neutralised
+    assert d.contract.relation == "follow_up"      # an unverified "correction" is neutralised
     assert "verifier_unavailable_correction_neutralised" in d.notes
 
 
-def test_unverified_topic_switch_keeps_its_relation():
+def test_a_topic_change_needs_no_verifier_at_all():
+    # intent-v6: topic_switch is new_topic and no longer escalated, so a verifier
+    # outage cannot touch it - there is nothing to salvage.
     d = _classify([_reply(relation="topic_switch")], [RATE_LIMITED])
-    assert d.source == "lightweight_unverified" and d.contract.relation == "topic_switch"
+    assert d.source == "lightweight" and d.contract.relation == "new_topic"
+
+
+def test_explicit_reference_keeps_followup_even_when_an_old_model_says_drop():
+    # The resolver can keep a referred-to detail while removing one restriction.
+    # A model output from the old schema must not discard all history here.
+    d = _classify([_reply(relation="follow_up", previous_filters="drop")], [RATE_LIMITED])
+    assert d.source == "lightweight"
+    assert d.contract.route == "sql_query" and d.contract.relation == "follow_up"
 
 
 def test_small_models_own_clarification_is_used_during_an_outage():
@@ -212,12 +232,17 @@ def test_verifier_decision_survives_a_stray_result_operation():
     assert (d.contract.route, d.contract.result_operation) == ("sql_query", None)
 
 
-def test_lightweight_stray_result_operation_still_escalates():
-    """For the small model the same leftover is a doubt signal, so it goes to the verifier."""
+def test_lightweight_stray_result_operation_is_cleared_not_escalated():
+    """
+    REVERSED by measurement (intent-v6, multi-turn set): this was believed to be
+    a doubt signal worth a verifier call. In 15 of 15 such turns the verifier
+    confirmed the small model's sql_query route — and in five it also overturned
+    a correct follow_up. The leftover is now cleared with certainty instead.
+    """
     d = _classify([_reply(route="sql_query", result_operation="rerender")],
                   [_reply(route="sql_query", relation="new_topic")], question="show the same as a pie chart")
-    assert d.lightweight.contract.result_operation == "rerender"
-    assert d.source == "verifier"
+    assert d.lightweight.contract.result_operation is None
+    assert d.source == "lightweight"
 
 
 def test_drop_route_irrelevant_fields_keeps_previous_result_operations():

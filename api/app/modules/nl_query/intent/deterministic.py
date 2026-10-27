@@ -24,6 +24,17 @@ GREETING_RE = re.compile(
     re.IGNORECASE,
 )
 
+# These questions concern the assistant, not rows in the selected datasource.
+# Match the entire message so a greeting/identity clause cannot hide a data task.
+_PLATFORM_QUESTION_RE = re.compile(
+    r"^\s*(?:(?:hello|hi|hey|good\s+(?:morning|afternoon|evening))\b[\s,!?.:—-]+)?"
+    r"(?:who\s+are\s+you|what(?:\s+is|['’]s)\s+your\s+name|"
+    r"(?:please\s+)?introduce\s+yourself|"
+    r"(?:what\s+can\s+you\s+(?:do|help\s+(?:me\s+)?with)|how\s+can\s+you\s+help\s+me))"
+    r"\s*[?!.]*\s*$",
+    re.IGNORECASE,
+)
+
 # An acknowledgement is matched as a HEAD plus an all-positive TAIL, not as one
 # whole-message pattern.
 #
@@ -54,13 +65,53 @@ _POSITIVE_TAIL = frozenset({
 
 
 def is_acknowledgement(question: str) -> bool:
-    """True when the whole message only acknowledges the previous answer."""
+    """
+    True when the whole message only acknowledges the previous answer.
+
+    TWO WAYS TO QUALIFY, and the second exists because of a measured miss.
+
+    MEASURED IN PRODUCTION (2026-10-05): "Very good" was not recognised. The head
+    pattern has to match the FIRST word, and "very" is not a head word — so the
+    function returned False before ever consulting the tail allowlist, which
+    contains BOTH "very" and "good". The message fell through to the classifier,
+    which called it "a data question that builds on your last question", and the
+    pipeline opened the datasource and searched the schema for tables to answer
+    the phrase "Very good".
+
+    It was never one missing word. All of these failed the same way:
+    "that's great", "that was helpful", "really nice", "very helpful", "so good",
+    "exactly", "correct", "right".
+
+    The vocabulary was already curated in _POSITIVE_TAIL (~40 words); the rule
+    merely required the FIRST word to also appear in the shorter head list. So a
+    message made ENTIRELY of that vocabulary now qualifies on its own. The
+    whole-message discipline is what keeps this safe: anything carrying a real
+    data word fails the all-positive test and still reaches the classifier —
+    "nice, now show me the totals" and "ok but how many in April?" both do.
+
+    THE CORRECTION GUARD IS NOT OPTIONAL. A correction fragment can be built
+    entirely from appreciation vocabulary — "what I wanted" is what + i + wanted,
+    all three in _POSITIVE_TAIL — and swallowing it as praise would route a
+    correction to chat_node instead of letting correction_marker settle it.
+    Found by testing the rule, not by reading it.
+    """
     q = (question or '').strip()
-    head = ACKNOWLEDGEMENT_HEAD_RE.match(q)
-    if not head:
+    # Numeric detail is substantive: dropping digits during word extraction
+    # turned "for 2025" into the positive-tail word "for", swallowing a
+    # clarification reply before any context-aware gate could read it.
+    if re.search(r"\d", q):
         return False
-    tail = re.findall(r"[a-z']+", q[head.end():].lower())
-    return all(w in _POSITIVE_TAIL for w in tail)
+    words = re.findall(r"[a-z']+", q.lower())
+    if not words:
+        return False
+    if correction_marker(q):
+        return False
+
+    head = ACKNOWLEDGEMENT_HEAD_RE.match(q)
+    if head:
+        tail = re.findall(r"[a-z']+", q[head.end():].lower())
+        return all(w in _POSITIVE_TAIL for w in tail)
+    return all(w in _POSITIVE_TAIL for w in words)
 
 # Words that point back at something already said or shown.
 _REFERENCE_RE = re.compile(
@@ -124,9 +175,11 @@ def is_negative_feedback(question: str) -> bool:
 
 
 def deterministic_conversational(question: str) -> Optional[str]:
-    """'greeting' / 'acknowledgement' when the whole message is one, else None."""
+    """The conversational kind when the whole message matches, else None."""
     if GREETING_RE.match(question or ""):
         return "greeting"
+    if _PLATFORM_QUESTION_RE.fullmatch(question or ""):
+        return "platform_introduction"
     if is_acknowledgement(question):
         return "acknowledgement"
     return None
@@ -163,15 +216,44 @@ def is_pure_reference(question: str) -> bool:
 # No backslash-b in these patterns: (?![a-z]) does the same job. That is not
 # style - a \b written through a patch script became a literal backspace byte
 # once already, and the regex silently stopped matching.
+# Idioms that OPEN with "no" and REASSURE rather than correct. A closed set, and
+# small on purpose: these are complete fixed phrases, not an open vocabulary.
+#
+# MEASURED IN PRODUCTION (2026-10-07): "No problem, nothing to worry about" matched
+# the bare `^no[,\s]+\S` branch below, and the damage compounded three times over —
+#
+#   correction_marker  -> True
+#   is_acknowledgement -> False   (it bails on a correction marker, so the FREE
+#                                  detector that should have ended the turn didn't)
+#   normalize()        -> relation forced to "correction"
+#   "correction" is in intent_escalate_relations, so the VERIFIER ran: 11,611 ms
+#
+# ~17 seconds, an escalation and two model calls, to answer "No problem". Every
+# "no <reassurance>" was affected: no worries, no thanks, no need, no idea.
+#
+# The correction sense is unharmed because it reads differently: it either carries
+# a comma ("No, I meant April" — the lookahead needs whitespace, so a comma never
+# triggers it) or names what was actually wanted, which the first branch catches.
+_NO_REASSURANCE = (
+    r"problem|problems|worries|worry|thanks|thank\s+you|need|issue|issues|"
+    r"idea|rush|hurry|offence|offense"
+)
+
 CORRECTION_MARKER_RE = re.compile(
     r"(?:^|[^a-z])(?:i|we)\s+(?:meant|wanted|asked\s+for)(?![a-z])"
-    r"|^\s*(?:no|nope)[,\s]+\S",
+    rf"|^\s*(?:no|nope)(?!\s+(?:{_NO_REASSURANCE})\b)[,\s]+\S",
     re.IGNORECASE,
 )
 
 TOPIC_SWITCH_MARKER_RE = re.compile(
     r"^\s*(?:forget\s+(?:that|it|this)|never\s*mind|scrap\s+that|"
-    r"different\s+question|new\s+question|change\s+of\s+topic)(?![a-z])",
+    r"different\s+question|new\s+question|change\s+of\s+topic|"
+    # Added after an audit found these phrasings unreachable: "switching gears"
+    # cost a real turn (M4T3), and the rest are the same announcement in other
+    # words. Start-anchored like the others, so "we are moving on to the next
+    # quarter" is not a topic switch.
+    r"switching\s+gears|moving\s+on|on\s+another\s+note|"
+    r"unrelated(?:\s+question)?|something\s+else)(?![a-z])",
     re.IGNORECASE,
 )
 
@@ -240,7 +322,7 @@ _RESULT_META_STOPWORDS = frozenset({
     # as a subject mismatch.
     "row", "rows", "record", "records", "entry", "entries", "return", "returned",
     "result", "results", "value", "values", "count", "total", "number", "numbers",
-    "chart", "graph", "plot", "table",
+    "chart", "graph", "plot", "table", "among", "within", "using", "shown", "displayed",
     # Quantity and ordering: "only the top 10 please", "sort them descending"
     # re-slice what is already there and name no new subject.
     "one", "ones", "many", "much", "most", "least", "more", "less", "than",
@@ -301,12 +383,36 @@ def periods_named(text: str) -> set[str]:
     return {m.group(1).lower() for m in _PERIOD_RE.finditer(text or "")}
 
 
+# "top 10", "first 5", "bottom 3", "last 20" — a request for N rows.
+_ROW_COUNT_RE = re.compile(r"\b(?:top|first|bottom|last)\s+(\d{1,4})\b", re.IGNORECASE)
+
+# Asks for ARITHMETIC across rows. A query computes these exactly; a language
+# model reading the rows does not — percentages and sums over dozens of rows are
+# precisely where narrative models invent numbers.
+_ARITHMETIC_RE = re.compile(
+    r"\b(percent(?:age)?s?|share|proportion|ratio|average|avg|mean|median|sum|"
+    r"total(?:s)?|cumulative|growth|difference)\b|%",
+    re.IGNORECASE,
+)
+
+
 def result_cannot_answer(
     question: str, *, columns: tuple[str, ...] | list[str], previous_question: str = "",
+    row_count: Optional[int] = None, allow_arithmetic: bool = False,
 ) -> Optional[str]:
     """
-    "period_change" / "column_mismatch" when the stored result cannot answer
-    `question`, else None.
+    "row_shortfall" / "needs_arithmetic" / "period_change" / "column_mismatch"
+    when the stored result cannot answer `question`, else None.
+
+    row_shortfall     MEASURED (C059): "make it top 10" was answered from a
+                      top-3 result. A request for more rows than exist cannot be
+                      read out of them.
+    needs_arithmetic  MEASURED (M5T5): "what percentage is each division?" over
+                      78 rows was handed to the narrative model to compute.
+                      With two or more rows any percentage/share/average/sum is
+                      computed — by SQL, exactly. A single row may legitimately
+                      already BE the total, so it is left alone.
+    Both need `row_count`; without it (older callers) they stay inert.
 
     Compared against the stored result's COLUMN NAMES and the question that
     produced it, because either can carry the subject: a column may be a cryptic
@@ -318,6 +424,13 @@ def result_cannot_answer(
     ("how many rows did that return?") names no subject to compare, and guessing
     there would reroute a follow-up that the stored rows answer perfectly well.
     """
+    if row_count is not None:
+        m = _ROW_COUNT_RE.search(question or "")
+        if m and int(m.group(1)) > row_count:
+            return "row_shortfall"
+        if not allow_arithmetic and row_count >= 2 and _ARITHMETIC_RE.search(question or ""):
+            return "needs_arithmetic"
+
     asked = periods_named(question)
     if asked and not (asked & periods_named(previous_question)):
         return "period_change"

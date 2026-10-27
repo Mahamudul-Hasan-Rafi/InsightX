@@ -26,12 +26,32 @@ def test_extra_generated_columns_are_tolerated():
     assert compare_results(golden, actual).outcome == matcher.PASS
 
 
-def test_missing_golden_column_fails():
-    """Generated dropping a golden column is FAIL_COLUMNS (mirrors Prompt 05)."""
+def test_dropping_a_golden_column_is_a_pass_when_the_rest_agrees():
+    """
+    A narrower result is a faithful PROJECTION, not a defect, when every
+    column it does return matches a distinct golden column and the rows agree.
+
+    Changed deliberately (2026-10-18, owner decision). Several goldens project
+    more than the question asked for — H19 asks for a percentage per division
+    and its golden also returns the raw count — so the old FAIL_COLUMNS sent
+    effort at the reference rather than the pipeline. The leniency keeps its
+    own outcome so the scorecard still shows where it was applied and which
+    golden columns went missing.
+    """
     golden = [["Ali", "ADV", 1999992, 1]]
     actual = [["Ali", 1]]
     res = compare_results(golden, actual)
-    assert res.outcome == matcher.FAIL_COLUMNS
+    assert res.outcome == matcher.PASS_COLUMN_SUBSET
+    assert res.outcome in matcher.PASSING_OUTCOMES
+    assert res.unmatched_golden_cols == [1, 2]
+
+
+def test_a_narrower_result_with_a_wrong_value_still_fails():
+    """The guard on the leniency above: fewer columns is only forgiven when
+    every returned column actually matches. A wrong number must not pass."""
+    golden = [["Ali", "ADV", 1999992, 1]]
+    actual = [["Ali", 2]]            # 2 != 1, and matches no golden column
+    assert compare_results(golden, actual).outcome == matcher.FAIL_COLUMNS
 
 
 def test_column_order_and_alias_are_irrelevant():

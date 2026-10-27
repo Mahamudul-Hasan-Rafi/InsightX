@@ -43,7 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.object_storage import delete_object, presigned_download_url, upload_bytes
 from app.core.report_generator import build_report_pdf, generate_synthesis
-from app.db.models.chat import ChatMessage, Conversation
+from app.db.models.chat import ChatMessage, Conversation, message_order
 from app.db.models.datasource import Datasource
 from app.db.models.insight import Insight
 from app.modules.insights.schemas import InsightGenerateRequest
@@ -248,7 +248,9 @@ async def _regenerate_pdf(
             await db.execute(
                 select(ChatMessage)
                 .where(ChatMessage.conversation_id == conversation.id)
-                .order_by(ChatMessage.created_at.asc())
+                # _pair_up_turns() below pairs each question with the answer
+                # that follows it, so an inverted pair mis-pairs the REPORT.
+                .order_by(*message_order())
             )
         )
         .scalars()

@@ -1,0 +1,36 @@
+{
+ "arm": "ddl_prune_only",
+ "repeat": 1,
+ "overrides": {
+  "few_shot_enabled": {
+   "from": true,
+   "to": true
+  },
+  "known_mistakes_enabled": {
+   "from": true,
+   "to": true
+  },
+  "code_domain_grounding_enabled": {
+   "from": true,
+   "to": true
+  },
+  "query_rules_max_chars": {
+   "from": 12000,
+   "to": 12000
+  },
+  "ddl_column_pruning_enabled": {
+   "from": true,
+   "to": true
+  },
+  "ddl_column_annotation_max_chars": {
+   "from": 0,
+   "to": 0
+  },
+  "ddl_table_prose_max_chars": {
+   "from": 0,
+   "to": 0
+  }
+ },
+ "ids_file": "eval/benchmark/2026-10-23/test_ids.json",
+ "gap": 45.0
+}

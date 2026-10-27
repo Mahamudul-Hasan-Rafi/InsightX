@@ -57,6 +57,11 @@ from app.modules.nl_query.agent.tools.pdf_tool import build_pdf_report
 
 logger = logging.getLogger(__name__)
 
+# Each tool records an `artifact_type`; `export_format` speaks in request words.
+# One mapping between them, so the reconciliation below cannot drift from the
+# tools' own labels.
+_FORMAT_BY_ARTIFACT = {"pdf_report": "pdf", "excel_export": "excel", "csv": "csv"}
+
 _SYSTEM_PROMPT = (
     "You generate report exports for a business-intelligence chat assistant. "
     "You have three tools: generate_pdf_report (a narrative PDF with a chart, "
@@ -98,7 +103,14 @@ async def export_tool_node(
 ) -> dict[str, Any]:
     db: AsyncSession = config["configurable"]["db"]
 
+    # WHAT THE USER TYPED — the only text that says which FORMAT they want, so
+    # it is what the tool-calling agent below is shown.
     question      = state.get("question", "") or "Report"
+    # WHAT THE ROWS CAME FROM — the title. On a standalone export these differ:
+    # "generate an excel report" names the file nothing useful, while the prior
+    # question does. Falls back to `question` for a combined request, where the
+    # current question IS what produced the rows.
+    title_source  = state.get("export_source_question") or question
     # See state.py's report_narrative docstring — a standalone export-only
     # follow-up put the PRIOR turn's full narrative here (state["narrative"]
     # is instead a short "generating your export…" confirmation for THIS
@@ -115,7 +127,7 @@ async def export_tool_node(
     @tool
     def generate_pdf_report(report_title: str = "") -> str:
         """Generate an insight-style PDF report (narrative + chart, no SQL) of the current result. Use for "pdf"/"report" requests."""
-        title = (report_title or question).strip()[:150] or "Insight Report"
+        title = (report_title or title_source).strip()[:150] or "Insight Report"
         data = build_pdf_report(
             title=title, narrative=narrative, columns=columns, rows=rows,
             visualization=visualization, datasource_name=ds_name,
@@ -133,7 +145,7 @@ async def export_tool_node(
     @tool
     def generate_excel_export(report_title: str = "") -> str:
         """Generate an Excel (.xlsx) workbook of the current tabular result. Use for "excel"/"xlsx"/"spreadsheet" requests."""
-        title = (report_title or question).strip()[:150] or "Data Export"
+        title = (report_title or title_source).strip()[:150] or "Data Export"
         data = build_excel_export(title=title, narrative=narrative, columns=columns, rows=rows)
         generated.append({
             "artifact_type": "excel_export",
@@ -148,7 +160,7 @@ async def export_tool_node(
     @tool
     def generate_csv_export(report_title: str = "") -> str:
         """Generate a plain CSV (.csv) file of the current tabular result. Use for "csv" requests."""
-        title = (report_title or question).strip()[:150] or "Data Export"
+        title = (report_title or title_source).strip()[:150] or "Data Export"
         data = build_csv_export(title=title, narrative=narrative, columns=columns, rows=rows)
         generated.append({
             "artifact_type": "csv",
@@ -183,23 +195,50 @@ async def export_tool_node(
     except Exception as exc:
         logger.warning("Export tool-calling agent failed (%s) — using deterministic fallback.", exc)
 
-    if not generated:
-        # Deterministic fallback keyed off export_detector_node's own hint —
-        # guarantees a requested export still happens even if Ollama
-        # tool-calling itself is unavailable/misconfigured for this model.
-        # parse_export_formats() handles the comma-joined value AND the legacy
-        # "both" alias, so every requested format still fires here even when the
-        # model calls no tool at all.
-        wanted = parse_export_formats(state.get("export_format", ""))
+    # ── Reconcile what the agent did against what was actually ASKED FOR ────
+    #
+    # The deterministic hint is the SOURCE OF TRUTH; the agent only chooses
+    # among the formats the user requested. This used to run only when the agent
+    # called no tool at all (`if not generated:`), which meant a tool call was
+    # accepted unconditionally — nothing compared it to the request.
+    #
+    # MEASURED IN PRODUCTION (2026-10-09): "generate an excel report" was
+    # detected correctly (export_format='excel'), the reply said "generating a
+    # Excel export of …", and the agent then called generate_pdf_report. The
+    # user was handed a Download PDF button for a file they did not ask for,
+    # under a sentence promising Excel.
+    #
+    # parse_export_formats() handles the comma-joined value AND the legacy
+    # "both" alias, so a multi-format request reconciles the same way.
+    wanted = parse_export_formats(state.get("export_format", ""))
+    if wanted:
+        produced = {_FORMAT_BY_ARTIFACT.get(g["artifact_type"], "") for g in generated}
+
+        stray = produced - set(wanted)
+        if stray:
+            logger.warning(
+                "Export agent produced %s but %s was requested — discarding the "
+                "unrequested file(s).", sorted(stray), sorted(wanted),
+            )
+            # IN PLACE: the three @tool closures above append to THIS list, so
+            # rebinding the name would silently leave them writing to the old
+            # one and any regeneration below would be dropped.
+            generated[:] = [
+                g for g in generated
+                if _FORMAT_BY_ARTIFACT.get(g["artifact_type"], "") in wanted
+            ]
+
         for fmt, generator in (
             ("pdf",   generate_pdf_report),
             ("excel", generate_excel_export),
             ("csv",   generate_csv_export),
         ):
-            if fmt in wanted:
+            if fmt in wanted and fmt not in produced:
                 generator.invoke({})
-        if not wanted:
-            generate_pdf_report.invoke({})
+    elif not generated:
+        # No hint and the agent called nothing: an export WAS requested to reach
+        # this node, so produce the default rather than returning empty-handed.
+        generate_pdf_report.invoke({})
 
     logger.info("Export tool node produced %d file(s).", len(generated))
     return {"export_artifacts_pending": generated}

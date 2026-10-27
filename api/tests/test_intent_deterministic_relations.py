@@ -282,24 +282,23 @@ def test_the_correction_verbs_never_count_as_a_subject():
         assert w not in subject_words(f"no I {w} it")
 
 
-def test_the_reroute_clears_the_clarification_flag_too():
+def test_a_correction_naming_new_data_is_rerouted_to_sql():
     """
-    normalize()'s requires_clarification sync reads contract.route and runs
-    BEFORE this guard, so without clearing the flag explicitly the contract would
-    claim sql_query while still asserting it needs clarification.
+    "sorry, I wanted early departures" says exactly what to run, so it is a
+    query, not a clarification. (Before intent-v6 this test also checked that a
+    separate requires_clarification flag was cleared; that duplicate field no
+    longer exists, so the route alone carries the decision.)
     """
     from app.modules.nl_query.intent.classifier import normalize
     from app.modules.nl_query.intent.contract import IntentContract
     from app.modules.nl_query.intent.history import PreviousResultMeta
 
-    contract = IntentContract(route="clarification_required", relation="continuation",
-                              requires_clarification=True)
+    contract = IntentContract(route="clarification_required", relation="follow_up")
     out, notes = normalize(
         contract, has_history=True, previous_result=PreviousResultMeta(available=False),
         question="sorry, I wanted early departures not late arrivals",
     )
     assert out.route == "sql_query"
-    assert out.requires_clarification is False
     assert out.relation == "correction"
     assert "correction_with_new_data_rerouted_to_sql" in notes
 
@@ -346,10 +345,12 @@ def test_it_only_rescues_a_clarification_never_hijacks_another_route():
 # disagree.
 
 @pytest.mark.parametrize("model_relation, question, expected", [
-    ("continuation", "that is wrong, I meant 2022", "correction"),
+    ("follow_up", "that is wrong, I meant 2022", "correction"),
+    ("follow_up", "forget that, how many holidays were there in March 2023?", "new_topic"),
+    ("follow_up", "never mind, how many employees joined in 2023?", "new_topic"),
+    # A pre-v6 label from the model is translated first, then settled the same way.
     ("refinement", "that is wrong, I meant 2022", "correction"),
-    ("continuation", "forget that, how many holidays were there in March 2023?", "topic_switch"),
-    ("refinement", "never mind, how many employees joined in 2023?", "topic_switch"),
+    ("continuation", "forget that, how many holidays were there in March 2023?", "new_topic"),
 ])
 def test_a_reroute_guard_preserves_a_relation_the_wording_settled(
     model_relation, question, expected,
@@ -376,7 +377,7 @@ def test_a_reroute_guard_preserves_a_relation_the_wording_settled(
 def test_a_reroute_guard_still_repairs_a_relation_nothing_settled():
     """
     The guards' own fallback must survive the fix: when no marker fired, an
-    INDEPENDENT relation still becomes `continuation` (needing earlier context to
+    INDEPENDENT relation still becomes `follow_up` (needing earlier context to
     resolve the question means the turn was never independent) and a dependent
     one is left alone.
     """
@@ -385,10 +386,10 @@ def test_a_reroute_guard_still_repairs_a_relation_nothing_settled():
     from app.modules.nl_query.intent.history import PreviousResultMeta
 
     meta = PreviousResultMeta(available=True, row_count=1, columns=("EMPLOYEE_COUNT",))
-    for model_relation, expected in (("new_topic", "continuation"),
-                                     ("topic_switch", "continuation"),
-                                     ("continuation", "continuation"),
-                                     ("refinement", "refinement")):
+    for model_relation, expected in (("new_topic", "follow_up"),
+                                     ("topic_switch", "follow_up"),     # pre-v6 label, translated
+                                     ("follow_up", "follow_up"),
+                                     ("correction", "correction")):
         contract = IntentContract(route="previous_result_action", relation=model_relation,
                                   result_operation="answer")
         out, notes = normalize(
@@ -426,3 +427,277 @@ def test_superlatives_are_ordering_vocabulary_not_a_subject():
         "show me the highest salary", columns=columns,
         previous_question="only for April 2023",
     ) == "column_mismatch"
+
+
+# ── Appreciation that does not start with a head word ────────────────────────
+#
+# MEASURED IN PRODUCTION (2026-10-05): "Very good" was not recognised as an
+# acknowledgement. ACKNOWLEDGEMENT_HEAD_RE must match the FIRST word, "very" is
+# not a head word, and the function returned False before consulting the tail
+# allowlist — which contains BOTH "very" and "good". The message fell through to
+# the classifier, which labelled it "a data question that builds on your last
+# question", and the pipeline opened the datasource and searched the schema for
+# tables to answer the phrase "Very good".
+#
+# Same failure class as the "Stupid" incident: a message with no data content
+# reaching SQL generation, which then has to invent something to answer.
+
+@pytest.mark.parametrize("message", [
+    "Very good", "very good", "that's great", "that was helpful", "really nice",
+    "very helpful", "so good", "exactly", "correct", "right",
+    # the head-word route must keep working
+    "thanks", "thanks, that is helpful", "perfect", "ok",
+])
+def test_appreciation_is_recognised_without_a_head_word(message):
+    assert deterministic_conversational(message) == "acknowledgement", message
+
+
+@pytest.mark.parametrize("message", [
+    # A real request survives anywhere in the message — the whole-message rule.
+    "nice, now show me the totals",
+    "great, what about 2023?",
+    "ok but how many in April?",
+    "show me the data",
+    "how many employees are there?",
+    # A correction built ENTIRELY from appreciation vocabulary: what + i + wanted
+    # are all in _POSITIVE_TAIL. Without the correction_marker guard this reads
+    # as praise and the correction never reaches the classifier.
+    "what i wanted",
+    "no I meant 2022",
+    "sorry, I wanted early departures not late arrivals",
+    # Criticism belongs to is_negative_feedback, which routes to a clarification
+    # that asks what to fix — not to chat_node.
+    "that is wrong",
+])
+def test_a_message_carrying_real_content_is_not_praise(message):
+    assert deterministic_conversational(message) != "acknowledgement", message
+
+
+def test_a_greeting_is_still_a_greeting_not_an_acknowledgement():
+    """GREETING_RE runs first; "good morning" must not be swallowed by the
+    broadened appreciation rule, which would lose the greeting reply."""
+    assert deterministic_conversational("good morning") == "greeting"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# "No <reassurance>" is not a correction
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# PRODUCTION, 2026-10-07: "No problem, nothing to worry about" matched
+# CORRECTION_MARKER_RE's `^no[,\s]+\S` branch, and the cost compounded —
+# is_acknowledgement bails on a correction marker, so the FREE detector missed
+# it; normalize() then forced relation="correction"; "correction" is in
+# intent_escalate_relations, so the verifier ran for 11,611 ms. ~17 seconds to
+# answer "No problem".
+
+@pytest.mark.parametrize("question", [
+    "No problem, nothing to worry about",
+    "no problem",
+    "No worries",
+    "no thanks",
+    "no need, thanks",
+    "No idea",
+    "no issues at all",
+    "no rush",
+])
+def test_a_reassurance_opening_with_no_is_not_a_correction(question):
+    from app.modules.nl_query.intent.deterministic import correction_marker
+
+    assert not correction_marker(question)
+
+
+@pytest.mark.parametrize("question", [
+    "No, I meant April",
+    "no, show me May instead",
+    "nope, that is wrong",
+    "no that is not it",
+    # The comma form is untouched by the exclusion: the lookahead requires
+    # whitespace after "no", so a comma can never reach it. Without this case a
+    # future "simplification" to a bare word-list could silently lose it.
+    "No, problem is with the numbers",
+    "I wanted early departures, not late arrivals",
+    "we asked for the Accounts division",
+])
+def test_a_real_correction_still_matches(question):
+    from app.modules.nl_query.intent.deterministic import correction_marker
+
+    assert correction_marker(question)
+
+
+def test_the_exclusion_is_a_closed_set_not_an_open_vocabulary():
+    """
+    This is the ONE kind of regex the intent layer still accepts: a bounded list
+    of fixed idioms. If it ever starts growing per incident it has become the
+    open-vocabulary matching that was removed from this layer — the gate exists
+    for that.
+    """
+    from app.modules.nl_query.intent.deterministic import _NO_REASSURANCE
+
+    assert len(_NO_REASSURANCE.split("|")) <= 16
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Conversational replies name THIS datasource, not another product's
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# PRODUCTION, 2026-10-07: asked "No problem, nothing to worry about" on the HR
+# source, the assistant replied "Which entity? (e.g., customers, sales,
+# face-verification logs)". None of those exist in that database and two come
+# from a different product. The prompt named no datasource at all, so the model
+# filled the gap from its own priors.
+
+_HR = "employee, payroll, attendance, leave, benefits, tax"
+
+
+def test_the_system_prompt_tells_the_model_which_datasource_is_selected():
+    from app.modules.nl_query.agent.nodes.chat_node import _subject_line
+
+    line = _subject_line(_HR)
+    assert "employee" in line and "payroll" in line
+    assert "never name a subject this data source does not hold" in line.lower()
+
+
+def test_no_subjects_adds_nothing_rather_than_guessing():
+    """
+    A datasource with no annotations yields no blurb. The prompt then reads
+    exactly as it did before — a WRONG subject line is worse than none.
+    """
+    from app.modules.nl_query.agent.nodes.chat_node import _subject_line
+
+    assert _subject_line("") == ""
+
+
+def test_the_greeting_names_the_real_subjects():
+    from app.modules.nl_query.agent.nodes.chat_node import _greeting_response
+
+    greeting = _greeting_response(_HR)
+    assert "employee" in greeting and "payroll" in greeting
+    assert greeting.startswith("Hello! I'm InsightX Assistant")
+
+
+def test_the_greeting_still_works_with_no_subjects():
+    from app.modules.nl_query.agent.nodes.chat_node import _greeting_response
+
+    greeting = _greeting_response("")
+    assert "This data source covers" not in greeting
+    assert "Schema exploration" in greeting, "the rest of the welcome is unchanged"
+
+
+def test_no_hardcoded_business_domain_survives_in_chat_node():
+    """
+    The specific words that were being shown to the wrong users.
+
+    Source-level on purpose — each of these was added by someone who had a
+    different datasource open, so pinning only the strings that exist TODAY would
+    not catch the next one. COMMENTS ARE STRIPPED FIRST: this module documents the
+    removed examples verbatim, in the comment explaining why they went, and a test
+    that forbids naming a bug in a comment makes the code less explainable rather
+    than more.
+    """
+    import inspect
+
+    from app.modules.nl_query.agent.nodes import chat_node
+
+    code = "\n".join(
+        line for line in inspect.getsource(chat_node).splitlines()
+        if not line.lstrip().startswith("#")
+    ).lower()
+    for foreign in ("face verification", "accounts were opened", "deposits",
+                    "customers by balance"):
+        assert foreign not in code, (
+            f"{foreign!r} is one datasource's vocabulary hardcoded into a reply "
+            "every datasource sees"
+        )
+
+
+# ── Clarification templates ──────────────────────────────────────────────────
+
+def test_the_subject_templates_name_this_datasource():
+    from app.modules.nl_query.intent.clarification import clarification_text
+
+    for reason in ("ambiguous", "vague_request"):
+        out = clarification_text(None, reason, subjects=_HR)
+        assert "employee" in out and "payroll" in out
+
+
+def test_vague_request_no_longer_hardcodes_hr_examples_for_every_source():
+    """
+    The old template said "for example headcount, attendance or leave" — shown
+    unchanged on EKYC, which holds none of those.
+    """
+    from app.modules.nl_query.intent.clarification import clarification_text
+
+    out = clarification_text(None, "vague_request", subjects="applicant, verification, district")
+    assert "headcount" not in out
+    assert "applicant" in out
+
+
+def test_omitting_subjects_leaves_every_template_byte_identical():
+    """
+    Legacy mode routes through clarification_text(None, "ambiguous") with no
+    subjects and must be unchanged — that is what makes legacy a true rollback.
+    """
+    from app.modules.nl_query.intent.clarification import (
+        AMBIGUOUS_RESPONSE, TEMPLATES, clarification_text,
+    )
+
+    assert clarification_text(None, "ambiguous") == AMBIGUOUS_RESPONSE
+    for reason, template in TEMPLATES.items():
+        assert clarification_text(None, reason) == template
+
+
+def test_a_usable_generated_question_still_wins_over_both():
+    from app.modules.nl_query.intent.clarification import clarification_text
+
+    question = "Do you mean leave taken, or leave remaining?"
+    assert clarification_text(question, "ambiguous", subjects=_HR) == question
+
+
+def test_subject_templates_only_cover_reasons_that_offer_examples():
+    """
+    The other templates ask for the missing detail without naming any data, so
+    there is nothing in them for a domain to be wrong about — and every one added
+    here is another string that can drift.
+    """
+    from app.modules.nl_query.intent.clarification import SUBJECT_TEMPLATES, TEMPLATES
+
+    assert set(SUBJECT_TEMPLATES) == {"ambiguous", "vague_request"}
+    assert set(SUBJECT_TEMPLATES) <= set(TEMPLATES), "each must have a no-subjects fallback"
+
+
+# ── The blurb lookup degrades, never fails the turn ──────────────────────────
+
+def test_a_blurb_failure_does_not_fail_a_conversational_turn():
+    """
+    The subject list is a nicety on a reply that was about to succeed. A metadata
+    DB hiccup must cost the wording, not the answer.
+    """
+    import asyncio
+
+    from app.modules.nl_query.agent.nodes.chat_node import _subjects
+
+    class _Exploding:
+        async def execute(self, *_a, **_k):
+            raise RuntimeError("metadata DB is down")
+
+    state = {"datasource_id": "ds", "tenant_id": "t", "schema_name": "s"}
+    assert asyncio.run(_subjects(state, _Exploding())) == ""
+
+
+def test_the_reply_subject_list_is_shorter_than_the_domain_checks():
+    """
+    Different jobs. The domain check wants BREADTH — a subject missing from its
+    list is a question it may wrongly refuse. A human reply wants the gist: the
+    model echoes the list back verbatim, and all 18 tags read as a dumped column
+    list rather than a sentence.
+    """
+    from app.modules.nl_query.agent.nodes.chat_node import _MAX_SUBJECTS_IN_REPLY
+    from app.modules.nl_query.intent.conversational_gate import trim_blurb_for_reply
+
+    full = ("employee, payroll, attendance, leave, benefits, tax, organization, "
+            "workflow, calendar, profile, history, gratuity, provident fund, "
+            "leadership, promotion, audit, access control, movement")
+    short = trim_blurb_for_reply(full, _MAX_SUBJECTS_IN_REPLY)
+    assert len(short) < len(full)
+    assert full.startswith(short), "a prefix of the real tags, never a reworded one"
+    assert not short.endswith(",")

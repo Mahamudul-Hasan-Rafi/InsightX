@@ -18,6 +18,7 @@ from . import (  # noqa: F401
     chat,             # chat_conversations, chat_messages
     code_domain,      # m3_code_lookup_sources, m3_code_domains, m3_code_row_annotations, m3_known_mistakes
     datasource,       # datasources
+    datasource_dialect,  # datasource_dialects (curated per-datasource SQL rules)
     glossary,         # glossary_terms
     insight,          # insights
     insight_audit,    # insight_audit_log

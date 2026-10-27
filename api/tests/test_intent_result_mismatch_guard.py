@@ -187,15 +187,17 @@ def test_the_two_reroute_guards_never_both_fire():
 
 def test_a_dependent_relation_survives_the_reroute():
     """relation decides what history SQL generation may see (context_policy), so
-    flattening a refinement into a continuation would change the prompt too."""
+    the reroute must keep a dependent label as it is. `correction` is the probe
+    because it differs from the reroute's own fallback (`follow_up`): if the
+    guard recomputed the relation, this is the label that would visibly change."""
     meta = PreviousResultMeta(available=True, row_count=12, columns=("LATE",))
     out, _ = normalize(
-        _reuse(relation="refinement"), has_history=True, previous_result=meta,
+        _reuse(relation="correction"), has_history=True, previous_result=meta,
         question="same for the whole year",
         previous_question="How many late arrivals in May 2023?",
     )
     assert out.route == "sql_query"
-    assert out.relation == "refinement"
+    assert out.relation == "correction"
 
 
 def test_without_a_previous_question_only_the_columns_are_compared():

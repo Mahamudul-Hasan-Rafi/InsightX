@@ -1,0 +1,299 @@
+[
+ {
+  "case_id": "H23",
+  "category": "hard",
+  "question": "For each recorded language skill, list the employee's name and current designation.",
+  "tags": [
+   "code-domain:LG",
+   "reference-questionable"
+  ],
+  "suspect_tags": [
+   "reference-questionable"
+  ],
+  "executes": true,
+  "row_count": 15,
+  "columns": [
+   "language",
+   "pyempnam",
+   "pydescde"
+  ],
+  "error": null
+ },
+ {
+  "case_id": "H42",
+  "category": "real-world",
+  "question": "Which employees used more than 80% of their leave entitlement in 2024, assuming a 44-day annual entitlement?",
+  "tags": [
+   "question-parameterised",
+   "reference-questionable"
+  ],
+  "suspect_tags": [
+   "question-parameterised",
+   "reference-questionable"
+  ],
+  "executes": true,
+  "row_count": 9,
+  "columns": [
+   "pyempnam",
+   "total_leave",
+   "utilization_pct"
+  ],
+  "error": null
+ },
+ {
+  "case_id": "H48",
+  "category": "attendance - Extremely Difficult",
+  "question": "Who is the most punctual employee in 2024 (among people with at least 60 arrival days)?",
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "reference-questionable"
+  ],
+  "suspect_tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "reference-questionable"
+  ],
+  "executes": true,
+  "row_count": 10,
+  "columns": [
+   "punctuality_rank",
+   "employee_code",
+   "employee_name",
+   "arrival_days",
+   "late_days",
+   "punctuality_pct",
+   "late_hours",
+   "avg_clock_in"
+  ],
+  "error": null
+ },
+ {
+  "case_id": "H49",
+  "category": "attendance - Extremely Difficult",
+  "question": "How punctual is Mohammad Nazim Ullah in 2024, and how does he rank against his colleagues?",
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "question-parameterised"
+  ],
+  "suspect_tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "question-parameterised"
+  ],
+  "executes": true,
+  "row_count": 1,
+  "columns": [
+   "employee_code",
+   "employee_name",
+   "arrival_days",
+   "late_days",
+   "punctuality_pct",
+   "late_hours",
+   "avg_minutes_late_when_late",
+   "avg_clock_in",
+   "punctuality_rank",
+   "ranked_population"
+  ],
+  "error": null
+ },
+ {
+  "case_id": "H50",
+  "category": "attendance - Extremely Difficult",
+  "question": "Give me Mohammad Nazim Ullah's full attendance snapshot for 2024 \u2014 scheduled vs. actual hours, attendance rate, overtime.",
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "question-parameterised"
+  ],
+  "suspect_tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "question-parameterised"
+  ],
+  "executes": true,
+  "row_count": 1,
+  "columns": [
+   "employee_code",
+   "employee_name",
+   "scheduled_days",
+   "present_days",
+   "absent_days",
+   "scheduled_hours",
+   "actual_worked_hours",
+   "hours_above_schedule",
+   "attendance_rate_pct",
+   "avg_worked_hours_per_day",
+   "overtime_days",
+   "overtime_hours",
+   "days_after_9pm"
+  ],
+  "error": null
+ },
+ {
+  "case_id": "H54",
+  "category": "attendance - Extremely Difficult",
+  "question": "How much leave did Mohammad Nazim Ullah take in 2024, broken down by leave type?",
+  "tags": [
+   "code-domain:LV",
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "question-parameterised"
+  ],
+  "suspect_tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "question-parameterised"
+  ],
+  "executes": true,
+  "row_count": 1,
+  "columns": [
+   "employee_code",
+   "employee_name",
+   "annual_leave",
+   "medical_leave",
+   "casual_leave",
+   "special_leave",
+   "all_leave_days_incl_unpaid"
+  ],
+  "error": null
+ },
+ {
+  "case_id": "H58",
+  "category": "attendance - Extremely Difficult",
+  "question": "How many employees left the organization in 2024?",
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "reference-questionable"
+  ],
+  "suspect_tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "reference-questionable"
+  ],
+  "executes": true,
+  "row_count": 28,
+  "columns": [
+   "employee_code",
+   "employee_name",
+   "exit_type",
+   "exit_date",
+   "total_leavers"
+  ],
+  "error": null
+ },
+ {
+  "case_id": "H60",
+  "category": "adhoc",
+  "question": "What gratuity eligibility tier and payout multiplier does Mohammad Nazim Ullah qualify for, based on their years of confirmed service?",
+  "tags": [
+   "confidence:medium",
+   "question-parameterised",
+   "reference-questionable"
+  ],
+  "suspect_tags": [
+   "question-parameterised",
+   "reference-questionable"
+  ],
+  "executes": true,
+  "row_count": 3,
+  "columns": [
+   "employee_name",
+   "years_of_service",
+   "confirmation_status",
+   "eligibility_tier_description",
+   "payout_multiplier",
+   "employer_contribution_pct"
+  ],
+  "error": null
+ },
+ {
+  "case_id": "H61",
+  "category": "adhoc",
+  "question": "Do contract employees get a different Provident Fund contribution rate than permanent staff?",
+  "tags": [
+   "confidence:high-medium",
+   "reference-questionable"
+  ],
+  "suspect_tags": [
+   "reference-questionable"
+  ],
+  "executes": true,
+  "row_count": 2,
+  "columns": [
+   "eligibility_class",
+   "confirmation_status",
+   "employee_type_code",
+   "employer_contribution_pct"
+  ],
+  "error": null
+ },
+ {
+  "case_id": "H63",
+  "category": "adhoc",
+  "question": "Which employees have never had any formal training on record?",
+  "tags": [
+   "code-domain:ST",
+   "confidence:medium",
+   "reference-questionable"
+  ],
+  "suspect_tags": [
+   "reference-questionable"
+  ],
+  "executes": true,
+  "row_count": 142,
+  "columns": [
+   "employee_code",
+   "employee_name",
+   "date_joined"
+  ],
+  "error": null
+ },
+ {
+  "case_id": "H66",
+  "category": "adhoc",
+  "question": "What tax bracket is Mohammad Nazim Ullah in, based on their pay?",
+  "tags": [
+   "confidence:low-medium",
+   "question-parameterised",
+   "reference-questionable"
+  ],
+  "suspect_tags": [
+   "question-parameterised",
+   "reference-questionable"
+  ],
+  "executes": true,
+  "row_count": 3,
+  "columns": [
+   "employee_name",
+   "approx_annual_income",
+   "slab_number",
+   "slab_lower_bound",
+   "slab_upper_bound",
+   "tax_percent_in_this_slab"
+  ],
+  "error": null
+ },
+ {
+  "case_id": "H67",
+  "category": "adhoc",
+  "question": "How much tax did the company remit to the tax authority in a given year?",
+  "tags": [
+   "confidence:high",
+   "question-parameterised"
+  ],
+  "suspect_tags": [
+   "question-parameterised"
+  ],
+  "executes": true,
+  "row_count": 1,
+  "columns": [
+   "salary_year",
+   "number_of_payments",
+   "total_tax_paid"
+  ],
+  "error": null
+ }
+]

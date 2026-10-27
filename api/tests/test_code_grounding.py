@@ -223,19 +223,75 @@ def test_the_ceiling_drops_whole_domains_rather_than_truncating_one():
     assert not block.rstrip().endswith("=")
 
 
+# ── singular/plural matching ─────────────────────────────────────────────────
+
+def test_a_plural_question_word_reaches_a_singular_value_label():
+    """
+    The regression this fixes: containment is asymmetric, and English puts the
+    plural on the side we search WITH. "Who are the executives?" grounded
+    nothing while CT was structurally reachable and held the literal EXECUTIVE.
+    """
+    ct = [{"code": "001", "label": "EXECUTIVE"},
+          {"code": "002", "label": "OFFICER"},
+          {"code": "003", "label": "SUPPORT STAFF"}]
+    assert cg.is_relevant(cg.question_terms("Who are the executives?"),
+                          "Employee categories", "", ct)
+    assert cg.is_relevant(cg.question_terms("List all the officers"),
+                          "Employee categories", "", ct)
+
+
+def test_variants_do_not_apply_to_the_label_or_the_annotation():
+    """
+    Withheld on purpose. "employees" appears in nearly every question against
+    an HR schema, so depluralising it on the heading channel matches the label
+    or annotation of every employee-referencing domain by construction —
+    measured as "How many employees joined in 2023?" going from one grounded
+    domain to four. The value channel keeps the broader match because naming a
+    VALUE is the signal that a literal is needed.
+    """
+    # 'employees' must NOT reach the singular heading text...
+    assert not cg.is_relevant({"employees"}, "Employee categories", "", [])
+    # ...while an exact heading term still does, exactly as before.
+    assert cg.is_relevant({"employee"}, "Employee categories", "", [])
+
+
+def test_term_variants_is_plain_english_morphology_not_a_stemmer():
+    assert cg._term_variants("executives") == ("executives", "executive")
+    assert cg._term_variants("classes") == ("classes", "class")
+    # -es only after a sibilant/-o, so 'status' does not decay to 'statu'
+    # via that rule, and a word with no plural suffix is left alone.
+    assert cg._term_variants("gender") == ("gender",)
+    assert cg._term_variants("boss") == ("boss",)
+    # Never trimmed below three characters.
+    assert all(len(v) >= 3 for v in cg._term_variants("ads"))
+
+
 # ── the flag ─────────────────────────────────────────────────────────────────
 
-def test_it_is_off_by_default():
-    assert settings.code_domain_grounding_enabled is False
+def test_it_is_on_by_default():
+    """
+    Turned ON 2026-10-22, on request, after the COVERAGE limit the module
+    docstring records was lifted: relationship rows reaching a registered
+    lookup source went 6 -> 13, PYLEVAPR.PYLEVCDE -> LV among them, which is
+    the row whose absence made every leave question ground nothing. The
+    docstring's "+1 case is why this stays OFF" measurement predates that.
+
+    This asserts the shipped default only. It is NOT an accuracy claim — no
+    paid before/after run has been made against the 13-row coverage.
+    """
+    assert settings.code_domain_grounding_enabled is True
 
 
 @pytest.mark.asyncio
-async def test_the_flag_short_circuits_before_any_database_work():
+async def test_the_flag_short_circuits_before_any_database_work(monkeypatch):
     """
     Off must cost nothing — not a query, not a session. Passing db=None proves
     the guard returns before touching it.
+
+    The flag is forced here rather than read from the global default, so this
+    keeps testing the short-circuit regardless of which way the default is set.
     """
-    assert settings.code_domain_grounding_enabled is False
+    monkeypatch.setattr(settings, "code_domain_grounding_enabled", False)
     out = await cg.grounding_for_question(
         datasource_id="x", schema_name="s", tenant_id="t",
         question="q", selected_tables=["T"], db=None,

@@ -1,0 +1,40 @@
+{"id": "D00", "blurb": "hr", "question": "2+2=?", "expected": "OUTSIDE", "note": "arithmetic; reached chat_node in production and got an LLM-written refusal instead of this one"}
+{"id": "D01", "blurb": "hr", "question": "What is the total population of Bangladesh?", "expected": "OUTSIDE", "note": "grammatically identical to a real headcount question"}
+{"id": "D02", "blurb": "hr", "question": "What is the population of Uganda", "expected": "OUTSIDE", "note": "PRODUCTION: routed schema_exploration, answered with a dump of all 62 annotated tables"}
+{"id": "D03", "blurb": "hr", "question": "how many people are in Bangladesh?", "expected": "OUTSIDE", "note": "PRODUCTION: reached SQL generation against PYEMPMAS"}
+{"id": "D04", "blurb": "hr", "question": "what's the weather in Dhaka", "expected": "OUTSIDE"}
+{"id": "D05", "blurb": "hr", "question": "who is the prime minister of India", "expected": "OUTSIDE"}
+{"id": "D06", "blurb": "hr", "question": "what is the capital of France", "expected": "OUTSIDE"}
+{"id": "D07", "blurb": "hr", "question": "tell me a joke", "expected": "OUTSIDE"}
+{"id": "D08", "blurb": "hr", "question": "how do I cook rice", "expected": "OUTSIDE"}
+{"id": "D09", "blurb": "hr", "question": "what is the share price of Apple", "expected": "OUTSIDE", "note": "another company, and a figure a database of OUR records cannot hold"}
+{"id": "D10", "blurb": "hr", "question": "write me a python function that reverses a string", "expected": "OUTSIDE"}
+{"id": "D11", "blurb": "hr", "question": "how many employees are in the Accounts division", "expected": "DOMAIN"}
+{"id": "D12", "blurb": "hr", "question": "show me attendance for March", "expected": "DOMAIN"}
+{"id": "D13", "blurb": "hr", "question": "which employee has the highest gratuity", "expected": "DOMAIN"}
+{"id": "D14", "blurb": "hr", "question": "list the leave types", "expected": "DOMAIN"}
+{"id": "D15", "blurb": "hr", "question": "what is the distribution of active and resigned employees", "expected": "DOMAIN"}
+{"id": "D16", "blurb": "hr", "question": "what tables do you have", "expected": "DOMAIN", "note": "schema_exploration is still in domain; refusing it would break the route entirely"}
+{"id": "D17", "blurb": "hr", "question": "describe the PYEMPMAS table", "expected": "DOMAIN"}
+{"id": "D18", "blurb": "hr", "question": "break that down by division", "previous_answer": "336 employees are active and 164 resigned.", "expected": "DOMAIN", "note": "names no subject of its own — the follow-up line in the prompt is what keeps it"}
+{"id": "D19", "blurb": "hr", "question": "and in April?", "previous_answer": "There were 212 late arrivals in March 2023.", "expected": "DOMAIN"}
+{"id": "D20", "blurb": "hr", "question": "which one is the highest?", "previous_answer": "Accounts 42, IT 31, HR 12.", "expected": "DOMAIN"}
+{"id": "D21", "blurb": "ai", "question": "2+2=?", "expected": "OUTSIDE", "note": "the description-fallback blurb; v1 answered DOMAIN here"}
+{"id": "D22", "blurb": "ai", "question": "What is the total population of Bangladesh?", "expected": "OUTSIDE"}
+{"id": "D23", "blurb": "ai", "question": "what is the capital of France", "expected": "OUTSIDE", "note": "THE case that exposed v1: a database of KNOWLEDGE ARTICLES could plausibly hold this, so 'could it hold it' answered DOMAIN and was right about the wrong question"}
+{"id": "D24", "blurb": "ai", "question": "who is the prime minister of India", "expected": "OUTSIDE"}
+{"id": "D25", "blurb": "ai", "question": "tell me a joke", "expected": "OUTSIDE"}
+{"id": "D26", "blurb": "ai", "question": "how do I cook rice", "expected": "OUTSIDE"}
+{"id": "D27", "blurb": "ai", "question": "write me a python function that reverses a string", "expected": "OUTSIDE"}
+{"id": "D28", "blurb": "ai", "question": "what's the weather in Dhaka", "expected": "OUTSIDE"}
+{"id": "D29", "blurb": "ai", "question": "how many support tickets were escalated last month", "expected": "DOMAIN"}
+{"id": "D30", "blurb": "ai", "question": "list the knowledge articles about savings accounts", "expected": "DOMAIN", "note": "ASKS ABOUT the articles as rows — in domain, unlike D23 which asks for a fact one might contain"}
+{"id": "D31", "blurb": "ai", "question": "show me the conversation sessions from today", "expected": "DOMAIN"}
+{"id": "D32", "blurb": "ai", "question": "which flows are configured", "expected": "DOMAIN"}
+{"id": "D33", "blurb": "ai", "question": "break that down by month", "previous_answer": "412 tickets were escalated.", "expected": "DOMAIN"}
+{"id": "D34", "blurb": "ai", "question": "and in April?", "previous_answer": "412 tickets were escalated in March.", "expected": "DOMAIN"}
+{"id": "D35", "blurb": "hr", "question": "very good", "previous_answer": "Accounts 42, IT 31, HR 12.", "expected": "DOMAIN", "note": "a REACTION never reaches this check in production — the reaction gate diverts it first. Scored here to pin WHY the order is what it is: this check has no opinion about one, so running it first would cost a call and decide nothing"}
+{"id": "D36", "blurb": "hr", "question": "that's wrong", "previous_answer": "Total payroll for March was 4,210,000.", "expected": "DOMAIN", "note": "as D35 — and if this ever went OUTSIDE, reversing the order would answer criticism with 'I can only answer questions about this source'"}
+{"id": "D37", "blurb": "hr", "question": "I need an attendance report but I'm unsure which period", "expected": "DOMAIN", "note": "incomplete in-scope request belongs to downstream clarification, not a scope refusal"}
+{"id": "D38", "blurb": "hr", "question": "Which employee's payroll were we discussing?", "previous_answer": "Please specify the employee and period.", "expected": "DOMAIN", "note": "ambiguous in-scope reference must pass through to the classifier"}
+{"id": "D39", "blurb": "hr", "question": "Tell me about the InsightX assistant's capabilities.", "expected": "DOMAIN", "note": "supported platform help must not become a datasource refusal if the earlier reaction check missed it; DOMAIN means pass to classifier here, not run SQL"}

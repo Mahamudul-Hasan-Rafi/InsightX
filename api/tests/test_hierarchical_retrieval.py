@@ -20,6 +20,7 @@ def pipeline(monkeypatch):
     monkeypatch.setattr(hr, "current_tables", AsyncMock(return_value=set(tables)))
     monkeypatch.setattr(hr, "get_embed_fingerprint", AsyncMock(return_value="test:model-1"))
     monkeypatch.setattr(hr.settings, "m3_column_index_enabled", True)
+    monkeypatch.setattr(hr.settings, "retrieval_table_top_k", 12)
     calls = []
     async def select(ds, schema, tenant, question, db, **kwargs):
         calls.append((question, kwargs))
@@ -49,6 +50,40 @@ def test_column_count_is_one_parent_vote():
     wide = narrow + [hit("A", f"C{i}", i + 3) for i in range(115)]
     assert hr.parent_evidence(narrow)[0] == hr.parent_evidence(wide)[0]
     assert len(hr.parent_evidence(wide)[1]["A"]) == 3
+
+
+@pytest.mark.asyncio
+async def test_compact_graph_proposals_cannot_pin_out_reranker_choices(pipeline, monkeypatch):
+    from app.modules.nl_query import trusted_graph
+    monkeypatch.setattr(hr.settings, "retrieval_table_top_k", 6)
+    calls = []
+    async def expand(*args, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            return {"candidate_tables": [f"T{i:02}" for i in range(24)] + ["BRIDGE"],
+                    "protected_tables": [f"T{i:02}" for i in range(11)],
+                    "join_paths": [], "diagnostics": {}}
+        assert kwargs["semantic_candidates"] == ["T00", "T20"]
+        assert kwargs["protected_tables"] == ["T00", "T20"]
+        return {"candidate_tables": ["T00", "T20", "BRIDGE"],
+                "protected_tables": ["T00", "T20", "BRIDGE"],
+                "join_paths": [], "diagnostics": {}}
+    async def rerank(**kwargs):
+        assert kwargs["top_k"] == 6 and not kwargs["fill_budget"]
+        assert kwargs["protected_tables"] == []
+        return ["T00", "T20"], {"used": True}
+    monkeypatch.setattr(trusted_graph, "expand_candidates", expand)
+    monkeypatch.setattr(hr.table_reranker, "rerank_tables", rerank)
+    out = await hr.retrieve_hierarchical("11111111-1111-1111-1111-111111111111", "S", "tenant", "question", None,
+        options=hr.RetrievalOptions(graph_first=True))
+    assert out["selected_tables"] == ["T00", "T20", "BRIDGE"]
+    assert out["graph_diagnostics"]["completion_added"] == ["BRIDGE"]
+
+
+def test_compact_policy_changes_cache_identity(monkeypatch):
+    before = hr.configuration_fingerprint()
+    monkeypatch.setattr(hr.settings, "retrieval_table_top_k", 6 if hr.settings.retrieval_table_top_k != 6 else 12)
+    assert hr.configuration_fingerprint() != before
 
 
 def test_best_facet_channel_preserves_baseline_window_and_pool():

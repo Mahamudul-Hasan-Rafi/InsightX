@@ -39,12 +39,16 @@ from __future__ import annotations
 from typing import Any
 
 # node name -> (stable step id, human label). Nodes absent from this map emit
-# no step: internal plumbing (export_detector's routing decision, the
+# no step: internal plumbing (deterministic_gate / export_detector routing, the
 # visualization builder) is noise in a reasoning trace, not a reasoning step.
 _STEP_LABELS: dict[str, tuple[str, str]] = {
     "intent_classifier": ("understand", "Reading your question"),
+    "question_resolver": ("resolve",    "Understanding the complete question"),
     "context_loader":    ("connect",    "Opening the datasource"),
     "table_selector":    ("retrieve",   "Searching the schema for relevant tables"),
+    "query_requirements": ("definitions", "Resolving business definitions"),
+    "requirements_check": ("requirements", "Checking verified question requirements"),
+    "result_judge": ("judge", "Reviewing the result against your question"),
     "retrieval_sufficiency": ("coverage", "Checking schema coverage"),
     "sql_generator":     ("draft",      "Working out the SQL"),
     "safety_validator":  ("safety",     "Making sure it only reads data"),
@@ -67,11 +71,99 @@ _ROUTE_PHRASES = {
     "clarification_required": "unclear — I'll ask you to clarify",
 }
 _RELATION_PHRASES = {
+    "follow_up":    "that builds on your last question",
+    "correction":   "correcting the previous answer",
+    # Pre-intent-v6 labels, kept so a trace rebuilt from an older turn still reads.
     "continuation": "that builds on your last question",
     "refinement":   "that refines your last question",
-    "correction":   "correcting the previous answer",
     "topic_switch": "on a new subject",
 }
+
+# `new_topic` carries no phrase of its own: on a first question "on a new
+# subject" would be noise. It is shown only when a rule actually detected the
+# user CHANGING subject mid-conversation — which intent-v6 records as a note
+# rather than as a separate `topic_switch` label.
+_SUBJECT_CHANGE_NOTES = frozenset({
+    "relation_forced_new_topic_marker",            # "forget that", "switching gears"
+    "relation_forced_new_topic_filters_dropped",   # the earlier restriction no longer applies
+})
+
+
+# ── What runs NEXT — so a slow node shows a pending row instead of freezing ──
+#
+# LangGraph's astream only yields when a node FINISHES, so with no prediction the
+# trace sits frozen on the last completed step for the whole of a slow one (SQL
+# generation against a cloud reasoning model runs 20-60s) and the UI looks hung.
+# The frontend has drawn a predicted row for a while — it just had to GUESS the
+# topology from a static map written in a different language from agent/edges.py,
+# with nothing keeping the two in sync.
+#
+# MEASURED CONSEQUENCE (2026-10-07): that map predicted context_loader after the
+# classifier UNCONDITIONALLY. On a conversational turn the graph goes
+# intent_classifier -> chat_node and context_loader never runs, so the UI spun on
+# "Opening the datasource" — a node already ruled out — until chat_node finished.
+# Wrong on every non-SQL route: conversational, schema_exploration,
+# previous_result_action and clarification_required.
+#
+# A prediction is still a prediction: a retry cycle sends sql_generator round
+# again, and semantic_critic is skipped for a simple query, so this is sometimes
+# wrong and that is fine — the real event replaces it the moment it lands. What
+# it must never do is name a node the ROUTE has already excluded.
+_NEXT_NODE: dict[str, str] = {
+    "question_resolver": "context_loader",
+    "context_loader":   "table_selector",
+    "table_selector":   "query_requirements",
+    "query_requirements": "sql_generator",
+    "sql_generator":    "safety_validator",
+    "safety_validator": "syntax_validator",
+    "syntax_validator": "requirements_check",
+    "requirements_check": "semantic_critic",
+    "semantic_critic":  "sql_executor",
+    "sql_executor":     "result_judge",
+    "result_judge":     "result_analyzer",
+}
+
+# The fork. `route` is decided by the classifier and is on its own node output.
+_NEXT_AFTER_CLASSIFIER: dict[str, str] = {
+    "sql_query":              "question_resolver",
+    "previous_result_action": "previous_result",
+    "schema_exploration":     "chat_node",
+    "conversational":         "chat_node",
+    "clarification_required": "chat_node",
+}
+
+# previous_result REROUTES rather than continues: route_previous_result() sends
+# the turn to the SQL pipeline when the stored rows cannot answer it, and
+# otherwise to "done" — including the clarification case, which that node writes
+# its own narrative for. So there is exactly one successor worth predicting.
+_NEXT_AFTER_PREVIOUS_RESULT: dict[str, str] = {"sql_query": "question_resolver"}
+
+
+def _next_label(node: str, out: dict[str, Any]) -> str:
+    """
+    The LABEL of the node expected to run next, or "" when none is.
+
+    "" is the honest answer for a terminal node (result_analyzer, chat_node), for
+    an errored one, and for any route with nothing labelled after it — the UI then
+    draws no pending row rather than inventing a step past the end of the turn.
+    """
+    if out.get("error_message"):
+        return ""
+    route = str(out.get("route") or "")
+    if node in {"requirements_check","result_judge"} and (
+        out.get('requirements_verdict')=='revise' or out.get('result_judge_verdict')=='revise'
+    ):
+        return _STEP_LABELS['sql_generator'][1]
+    if node == "intent_classifier":
+        nxt = _NEXT_AFTER_CLASSIFIER.get(route, "")
+    elif node == "question_resolver" and out.get("route") == "clarification_required":
+        nxt = "chat_node"
+    elif node == "previous_result":
+        nxt = _NEXT_AFTER_PREVIOUS_RESULT.get(route, "")
+    else:
+        nxt = _NEXT_NODE.get(node, "")
+    entry = _STEP_LABELS.get(nxt)
+    return entry[1] if entry else ""
 
 
 def _describe(node: str, out: dict[str, Any], attempt: int) -> tuple[str, str]:
@@ -86,9 +178,23 @@ def _describe(node: str, out: dict[str, Any], attempt: int) -> tuple[str, str]:
     if out.get("error_message"):
         return "error", str(out["error_message"])[:200]
 
+    if node == "question_resolver":
+        if out.get("route") == "clarification_required":
+            return "error", "Couldn't resolve the follow-up — asking you to clarify"
+        return "ok", "Resolved the follow-up" if out.get("followup_resolved") else "Question is self-contained"
+    if node == 'requirements_check':
+        if out.get('requirements_verdict')=='revise':return 'retry','A verified requirement needs revision'
+        return 'ok','No proven violation in the supported checks'
+    if node == 'result_judge':
+        verdict=out.get('result_judge_verdict')
+        if verdict=='revise':return 'retry','Review found concerns; revising the query'
+        if verdict in {'unavailable','unchanged','low_score_final','advisory'}:return 'ok','Review concerns remain; see the result warning'
+        return 'ok','Result review completed'
     if node == "intent_classifier" and out.get("intent_contract"):
         route_text = _ROUTE_PHRASES.get(out.get("route", ""), "")
         relation_text = _RELATION_PHRASES.get(out.get("relation", ""), "")
+        if out.get("relation") == "new_topic" and _SUBJECT_CHANGE_NOTES & set(out.get("intent_notes") or ()):
+            relation_text = "on a new subject"
         return "ok", " ".join(p for p in (route_text, relation_text) if p)
 
     if node == "previous_result":
@@ -139,6 +245,10 @@ def _describe(node: str, out: dict[str, Any], attempt: int) -> tuple[str, str]:
             return "retry", "; ".join(str(i) for i in issues)[:200] or "issue found"
         if verdict == "pass":
             return "ok", "this answers what you asked"
+        if verdict == "advisory":
+            caveats = out.get("review_caveats") or []
+            why = str(caveats[0].get("why", "")) if caveats else ""
+            return "ok", ("Reviewer concern was not confirmed; SQL was not revised on that basis. " + why)[:200]
         # Phase B3 — the re-verification pass over a revised query.
         if verdict == "verified_fix":
             return "ok", "re-checked — the revision fixed the issue"
@@ -147,8 +257,11 @@ def _describe(node: str, out: dict[str, Any], attempt: int) -> tuple[str, str]:
             # is bounded), but the user should know the reviewer still had
             # concerns rather than being told it was approved.
             issues = out.get("critic_issues") or []
+            caveats = out.get("review_caveats") or []
+            why = str(caveats[0].get("why", "")) if caveats else ""
             return "ok", ("re-checked — concerns remain: "
-                          + "; ".join(str(i) for i in issues))[:200]
+                          + "; ".join(str(i) for i in issues)
+                          + (". " + why if why else ""))[:200]
         # skipped_simple / skipped_budget / skipped_error — say which, because
         # "not reviewed" and "reviewed and approved" are different claims about
         # how much to trust the answer.
@@ -212,4 +325,7 @@ class ReasoningTrace:
             "status":  status,     # ok | retry | error
             "attempt": attempt,    # >1 means this node ran again (a correction)
             "detail":  detail,
+            # The label the UI should show as in-flight until the next real step
+            # arrives. "" means "nothing follows" — draw no pending row.
+            "next":    _next_label(node_name, node_out),
         }

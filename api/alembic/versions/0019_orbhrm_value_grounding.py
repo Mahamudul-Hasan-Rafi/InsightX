@@ -66,7 +66,10 @@ This revision was authored on a branch that forked from
 0013_repair_age_join_graph, as did this branch's own 0014. The two chains then
 diverged, and the metadata database ended up physically carrying BOTH while
 alembic_version recorded only "0014_orbhrm_value_grounding" — so `alembic
-upgrade head` on this branch could not run.
+upgrade head` on this branch could not run, and, worse, code here already read
+columns nothing here created: table_reranker.py renders
+table_relationships.join_rule, added below and by no other revision in this
+tree.
 
 Re-parenting rather than authoring a merge revision is safe for THIS revision
 specifically, on two grounds that are worth checking before copying the trick:

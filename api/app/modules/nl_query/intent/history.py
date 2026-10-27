@@ -43,7 +43,7 @@ from xml.sax.saxutils import escape
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
-from app.modules.nl_query.intent.contract import legacy_intent_to_route
+from app.modules.nl_query.intent.contract import INDEPENDENT_RELATIONS, legacy_intent_to_route
 
 _MAX_RESULT_COLUMNS = 15
 _MAX_GLOSSARY_TERMS = 10
@@ -97,19 +97,60 @@ def _pair_turns(messages: Sequence[BaseMessage]) -> list[_Turn]:
         turn = turns[-1]
         turn.summary = str(msg.content or "")
         turn.route = kw.get("route") or legacy_intent_to_route(kw.get("intent"))
+        if _legacy_data_clarification(msg, messages):
+            # Read projection only: represent what the legacy reply did, without
+            # rewriting the persisted conversational route or shared messages.
+            turn.route = "clarification_required"
         if kw.get("failed"):
             turn.outcome = "failed"
         elif kw.get("has_result"):
             turn.outcome = "returned_result"
-        elif turn.route == "clarification_required":
-            # That turn ASKED a question; it did not answer one. Reported as
-            # "answered", it read to the classifier as a completed turn, which
-            # is precisely the wrong framing for deciding what the user's next
-            # message is — the next message is most likely its ANSWER.
+        elif turn.route == "clarification_required" and "?" in turn.summary:
+            # A real question leaves a pending slot. A processing-error fallback
+            # uses this route too, but asks for no detail and must not make a
+            # retry look like an answer to a nonexistent question.
             turn.outcome = "asked_the_user_a_question"
         else:
             turn.outcome = "answered"
     return turns
+
+
+_REQUEST_DETAIL_RE = re.compile(
+    r"\b(?:could|can|would)\s+you\s+(?:let\s+me\s+know|confirm|specify|clarify|provide|tell\s+me)\b",
+    re.IGNORECASE,
+)
+_MISSING_DETAIL_RE = re.compile(
+    r"\b(?:which|what|specific|exact)\b.{0,180}\b(?:period|time\s*(?:frame|range)|month|quarter|year|group(?:ed|ing)?|person|employee|measure)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _legacy_data_clarification(message: BaseMessage, messages: Sequence[BaseMessage]) -> bool:
+    """Recognize a narrow legacy data-detail question mislabeled conversational.
+
+    Require a saved-result topic and an explicit request for missing detail.
+    Greetings and scope refusals that invite another question are not pending
+    clarifications. Persisted clarification_required remains the primary signal.
+    """
+    kw = message.additional_kwargs or {}
+    route = kw.get("route") or legacy_intent_to_route(kw.get("intent"))
+    text = str(message.content or "")
+    if (route != "conversational" or kw.get("has_result") or kw.get("failed")
+            or kw.get("relation") in INDEPENDENT_RELATIONS
+            or "?" not in text or not _REQUEST_DETAIL_RE.search(text)
+            or not _MISSING_DETAIL_RE.search(text)):
+        return False
+    # Stop at this message, and do not borrow a saved result across a topic switch.
+    has_result = False
+    for item in messages:
+        if item is message:
+            break
+        if isinstance(item, AIMessage):
+            meta = item.additional_kwargs or {}
+            if meta.get("relation") in INDEPENDENT_RELATIONS:
+                has_result = False
+            has_result = has_result or bool(meta.get("has_result"))
+    return has_result
 
 
 def awaiting_clarification(messages: Sequence[BaseMessage]) -> bool:
@@ -117,14 +158,15 @@ def awaiting_clarification(messages: Sequence[BaseMessage]) -> bool:
     True when the most recent assistant turn ASKED the user something, so the
     message now arriving is most likely its answer.
 
-    Read from the persisted route, not from the text, so it is a fact rather
-    than a guess (chat/service.py stores `route` on every assistant turn).
+    Prefer the persisted route (chat/service.py stores it on assistant turns).
+    Narrowly recognize older data-detail questions mislabeled conversational.
     """
     for msg in reversed(list(messages)):
         if isinstance(msg, AIMessage):
             kw = getattr(msg, "additional_kwargs", None) or {}
             route = kw.get("route") or legacy_intent_to_route(kw.get("intent"))
-            return route == "clarification_required"
+            return (route == "clarification_required" and not kw.get("failed")
+                    and "?" in str(msg.content or "")) or _legacy_data_clarification(msg, messages)
     return False
 
 
@@ -134,7 +176,10 @@ def clarification_asked(messages: Sequence[BaseMessage]) -> str:
         if isinstance(msg, AIMessage):
             kw = getattr(msg, "additional_kwargs", None) or {}
             route = kw.get("route") or legacy_intent_to_route(kw.get("intent"))
-            return str(msg.content or "") if route == "clarification_required" else ""
+            return (str(msg.content or "") if
+                    (route == "clarification_required" and not kw.get("failed")
+                     and "?" in str(msg.content or ""))
+                    or _legacy_data_clarification(msg, messages) else "")
     return ""
 
 
@@ -154,7 +199,49 @@ _ASKS_ITS_OWN_QUESTION_RE = re.compile(
 def looks_like_an_answer(question: str) -> bool:
     """Whether this message reads as the ANSWER to a question, not a new one."""
     text = (question or "").strip()
-    return bool(text) and not _ASKS_ITS_OWN_QUESTION_RE.match(text)
+    # Noun-led population requests are still requests, not slot answers such as
+    # 'annual'. This only prevents the forced clarification-reply relation;
+    # the model still judges their actual route/dependency.
+    noun_request = re.match(r"^(?:distribution|breakdown|report|summary)\s+(?:of|for|by)\b", text, re.I)
+    return bool(text) and not _ASKS_ITS_OWN_QUESTION_RE.match(text) and not noun_request
+
+
+_CONTEXT_REFERENCE_RE = re.compile(
+    # "same day/date" compares values inside the requested data; it does not
+    # refer to an earlier chat turn. Keep "same count/person" as a reference.
+    r"\b(?:he|him|his|she|her|they|them|their|it|its|this|that|these|those|ones|same(?![\s-]+(?:day|date)\b)|again|previous|above|instead)\b|"
+    r"^\s*(?:and|also|only|now\s+by|what\s+about|how\s+about)\b|"
+    r"\bhow\s+many\s+(?:are|were|have|had|do|did|will|can)\b", re.I,
+)
+
+
+def has_context_reference(question: str) -> bool:
+    """Observable dependency wording, not proof that an entity is resolvable.
+
+    Its absence requests review; it never forces a standalone relation. Implicit
+    follow-ups such as 'how many are resigned?' still need semantic judgment.
+    """
+    return bool(_CONTEXT_REFERENCE_RE.search(question or ""))
+
+
+def clarification_reply_history(messages: Sequence[BaseMessage], question: str) -> list[BaseMessage]:
+    """Focus a slot answer on its pending standalone request, even in old chats.
+
+    A wrongly persisted follow_up on 'Who took most leave in 2024?' must not
+    carry the earlier resignation SQL into the reply 'annual'. Referencing
+    requests ('is he active?') keep their anchor. No stored message is mutated,
+    and this projection neither resolves an ambiguous subject nor supplies facts.
+    """
+    msgs = list(messages)
+    if not looks_like_an_answer(question) or not awaiting_clarification(msgs):
+        return msgs
+    for i in range(len(msgs) - 1, 0, -1):
+        if isinstance(msgs[i], AIMessage) and isinstance(msgs[i - 1], HumanMessage):
+            request = str(msgs[i - 1].content or "")
+            if not looks_like_an_answer(request) and not has_context_reference(request):
+                return msgs[i - 1:]
+            break
+    return msgs
 
 
 def glossary_term_names(glossary_context: str) -> list[str]:

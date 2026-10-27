@@ -42,11 +42,11 @@ from __future__ import annotations
 import copy
 from typing import Annotated, Any, Literal, Optional, Sequence, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 # Bump whenever prompts.py or this contract changes meaning. Recorded with every
 # decision so shadow logs and benchmark results are attributable to a version.
-PROMPT_VERSION = "intent-v4"   # v2: named records; v3: verifier parity; v4: answering a clarification
+PROMPT_VERSION = "intent-v13"  # v13: route/relation-focused model output; v12: Markdown headings
 
 Route = Literal[
     "sql_query",
@@ -55,17 +55,55 @@ Route = Literal[
     "conversational",
     "clarification_required",
 ]
-Relation = Literal["new_topic", "continuation", "refinement", "correction", "topic_switch"]
+# THREE relations, because THREE is what anything downstream acts on.
+#
+# context_policy.sql_history_for() has only ever distinguished three cases:
+# no history, the current topic's history, and that history with the last
+# answer flagged as wrong. The five-way taxonomy that preceded this (intent-v5)
+# asked the model to also separate new_topic from topic_switch and continuation
+# from refinement — distinctions nothing consumed. Measured: 10 of 13 relation
+# errors were inert for exactly that reason, and the one consequential side
+# effect was a COST — `topic_switch` sat in intent_escalate_relations, so a
+# label that changed no context still summoned the 30-second verifier.
+#
+#   new_topic    answerable on its own -> SQL generation gets NO history
+#   follow_up    needs the earlier turn (its period, person, filter, table...)
+#                -> the current topic's history, SQL included
+#   correction   the user says the previous answer was wrong -> the same
+#                history, with that answer flagged so it is not imitated
+Relation = Literal["new_topic", "follow_up", "correction"]
+
+# Labels written before intent-v6. They still exist in chat_messages.relation
+# for every turn persisted earlier, and context_policy reads those back to find
+# topic boundaries — so they are TRANSLATED wherever a relation is read, never
+# rejected. canonical_relation() is the one place that mapping lives.
+LEGACY_RELATIONS: dict[str, str] = {
+    "topic_switch": "new_topic",
+    "continuation": "follow_up",
+    "refinement":   "follow_up",
+}
 AnalyticalOperation = Literal["retrieval", "aggregation", "trend", "comparison", "anomaly"]
 PresentationAction = Literal["chart", "export_pdf", "export_excel", "export_csv", "none"]
 ResultOperation = Literal["rerender", "export", "answer"]
-# The 9 vizTypes the backend can actually build (visualization_builder.py). The
-# other 3 in VISUALIZATION_SPEC.md have no producer, so offering them would let
-# the model request a chart nothing can draw.
-ChartType = Literal[
-    "kpi_card", "pie_chart", "bar_chart", "stacked_bar_chart", "line_chart",
-    "scatter_plot", "pivot_table", "map", "data_table",
-]
+
+# Does answering this turn require keeping the PREVIOUS turn's restrictions?
+#
+# MEASURED IN PRODUCTION: after several turns about employee 000041, "give me
+# distribution of active and resigned employees" was labelled relation=
+# continuation, so context_policy handed SQL generation the prior turn's SQL and
+# the query inherited `WHERE PYEMPCDE = '000041'`. It returned one row - that
+# employee's status - presented as the workforce distribution. The real answer is
+# 336 RESIGNED / 164 ACTIVE / 6 ON HOLD / 3 TERMINATED / 2 NEW JOINED.
+#
+# Asked as the 5-way `relation` taxonomy the same 3B says "continuation" and
+# cannot be separated from a genuine refinement. Asked as THIS question it
+# answers correctly - measured on the live failure plus three control
+# refinements, 4/4, on the local 3B and on the tenant verifier alike. The model
+# always had the information; the abstraction was throwing it away.
+#
+# A concrete question about a consequence beats an abstract label about a
+# category, and this is the only thing context_policy actually needs to decide.
+PreviousFilters = Literal["keep", "drop"]
 
 ROUTES: tuple[str, ...] = get_args(Route)
 RELATIONS: tuple[str, ...] = get_args(Relation)
@@ -75,9 +113,29 @@ MAX_EVIDENCE_CHARS = 200
 MAX_CLARIFICATION_CHARS = 300
 
 # Relations that mean "this turn does not build on the previous one".
+# Legacy spellings included on purpose: these sets are consulted on STORED
+# history (context_policy.segment_current_topic reads each earlier turn's
+# persisted relation), and a conversation that began before intent-v6 still
+# carries the old labels.
 INDEPENDENT_RELATIONS = frozenset({"new_topic", "topic_switch"})
 # Relations that mean "this turn needs the previous turn to be understood".
-DEPENDENT_RELATIONS = frozenset({"continuation", "refinement", "correction"})
+DEPENDENT_RELATIONS = frozenset({"follow_up", "correction", "continuation", "refinement"})
+
+
+def canonical_relation(relation: Optional[str]) -> str:
+    """
+    The intent-v6 spelling of any relation label, old or new; "" when absent.
+
+    Unknown labels pass through unchanged rather than being guessed at — a
+    caller comparing against the three Relation values then simply finds no
+    match, which is the same outcome an unrecognised label always had.
+    """
+    r = (relation or "").strip()
+    return LEGACY_RELATIONS.get(r, r)
+
+
+# Fields that existed before intent-v6; see IntentContract._accept_pre_v6_output.
+_REMOVED_FIELDS = frozenset({"requires_clarification", "chart_type"})
 
 
 def _clip(text: str, limit: int) -> str:
@@ -94,9 +152,17 @@ class IntentContract(BaseModel):
     relation: Relation
     analytical_operations: list[AnalyticalOperation] = Field(default_factory=list)
     presentation_action: PresentationAction = "none"
-    chart_type: Optional[ChartType] = None
     result_operation: Optional[ResultOperation] = None
-    requires_clarification: bool = False
+    previous_filters: Optional[PreviousFilters] = None
+    # REMOVED in intent-v6, and why:
+    #   requires_clarification  duplicated `route == "clarification_required"`;
+    #                           normalize() overwrote it on every turn, so the
+    #                           only thing it could ever do was disagree.
+    #   chart_type              had no consumer. The chart actually drawn is
+    #                           chosen by visualization_builder's own keyword
+    #                           match on the question, never from this field.
+    # Both cost the 3B model output tokens and each needed a sync rule plus a
+    # consistency check that, run after the sync, could never fire.
     clarification_question: Optional[
         Annotated[str, StringConstraints(max_length=MAX_CLARIFICATION_CHARS)]
     ] = None
@@ -129,7 +195,23 @@ class IntentContract(BaseModel):
 
     # The model-facing schema spells "no value" as the string "none" rather
     # than JSON null (see model_output_schema for why); normalise it here.
-    @field_validator("result_operation", "chart_type", mode="before")
+    # Tolerant input, strict output. A model that has not caught up with v6 (a
+    # cloud verifier without constrained decoding, or a cached prompt) may still
+    # emit an old relation or one of the two removed fields. Rejecting that
+    # would turn a vocabulary lag into an escalation or a clarification for a
+    # turn whose decision is otherwise fine, so the old relation is translated
+    # and the removed fields are dropped. Every OTHER unknown key still fails
+    # under extra="forbid".
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_pre_v6_output(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            data = {k: v for k, v in data.items() if k not in _REMOVED_FIELDS}
+            if isinstance(data.get("relation"), str):
+                data["relation"] = canonical_relation(data["relation"])
+        return data
+
+    @field_validator("result_operation", "previous_filters", mode="before")
     @classmethod
     def _none_string_is_null(cls, value: Any) -> Any:
         if value is None or (isinstance(value, str) and value.strip().lower() in ("", "none", "null")):
@@ -159,6 +241,13 @@ def model_output_schema(routes: Optional[Sequence[str]] = None) -> dict[str, Any
     schema.pop("description", None)   # the class docstring — noise to a model
     props = schema["properties"]
 
+    # SQL planning and field-level context resolution own these decisions now.
+    # Keep the fields on IntentContract for stored decisions/legacy callers, but
+    # do not require the routing model to manufacture them on every turn.
+    props.pop("analytical_operations", None)
+    props.pop("previous_filters", None)
+    props.pop("presentation_action", None)
+
     # "No value" is an explicit enum member "none", NOT `anyOf [enum, null]`.
     # Measured on llama3.2:3b against this deployment's Ollama: with the
     # nullable form the model filled result_operation with a real operation
@@ -166,7 +255,6 @@ def model_output_schema(routes: Optional[Sequence[str]] = None) -> dict[str, Any
     # decoding an enum string is the path of least resistance. Making "none" a
     # first-class choice turns omission into a deliberate selection.
     props["result_operation"] = {"type": "string", "enum": [*get_args(ResultOperation), "none"]}
-    props["chart_type"] = {"type": "string", "enum": [*get_args(ChartType), "none"]}
     props["clarification_question"] = {"type": "string", "maxLength": MAX_CLARIFICATION_CHARS}
     for p in props.values():
         p.pop("default", None)
@@ -188,25 +276,25 @@ def _strip_titles(node: Any) -> None:
             _strip_titles(child)
 
 
-def consistency_issues(contract: IntentContract) -> list[str]:
+def consistency_issues(contract: IntentContract, *, has_history: bool = False) -> list[str]:
     """
     Cross-field rules the schema cannot express. Any issue is an escalation
     signal (plan §7.1: "the output contains incompatible fields").
 
     Returned as stable codes, not prose, so they can be logged and counted
     without ever including user text.
+
+    `has_history` enables the one rule that depends on the conversation rather
+    than on the contract alone (previous_filters vs relation, below).
     """
     issues: list[str] = []
-    is_clarification = contract.route == "clarification_required"
 
-    if contract.requires_clarification != is_clarification:
-        issues.append("clarification_flag_mismatch")
-
-    if contract.route == "previous_result_action":
-        if contract.result_operation is None:
-            issues.append("previous_result_without_operation")
-    elif contract.result_operation is not None:
-        issues.append("result_operation_outside_previous_result")
+    if contract.route == "previous_result_action" and contract.result_operation is None:
+        issues.append("previous_result_without_operation")
+    # A result_operation OFF previous_result_action is no longer an issue here:
+    # normalize() clears it with certainty before this check ever runs (see
+    # classifier._rule_stray_result_operation), so a check for it could only be
+    # dead code that looks like protection.
 
     if contract.result_operation == "rerender" and contract.presentation_action != "chart":
         issues.append("rerender_without_chart")
@@ -220,8 +308,16 @@ def consistency_issues(contract: IntentContract) -> list[str]:
     ):
         issues.append("operations_on_non_data_route")
 
-    if contract.chart_type is not None and contract.presentation_action != "chart":
-        issues.append("chart_type_without_chart")
+    # The model's two answers about the previous turn contradict each other:
+    # "the earlier restriction still applies" (keep) yet "this question stands
+    # alone" (new_topic). new_topic hands SQL generation NO history, so if keep
+    # is the true answer the follow-up is stranded and its filter is guessed.
+    # Which one is right is a judgement call - exactly the verifier's job.
+    #
+    # Only meaningful with history: with none there is no earlier restriction,
+    # and normalize() clears previous_filters in that case anyway.
+    if has_history and contract.previous_filters == "keep" and contract.relation == "new_topic":
+        issues.append("previous_filters_keep_on_new_topic")
 
     return issues
 
@@ -230,8 +326,7 @@ def clarification_contract(*, has_history: bool) -> IntentContract:
     """The terminal fallback: ask, never guess (plan §2.6)."""
     return IntentContract(
         route="clarification_required",
-        relation="continuation" if has_history else "new_topic",
-        requires_clarification=True,
+        relation="follow_up" if has_history else "new_topic",
     )
 
 

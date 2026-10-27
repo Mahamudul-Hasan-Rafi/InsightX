@@ -1,0 +1,247 @@
+[
+ {
+  "id": "T01",
+  "domain": "employee",
+  "features": [
+   "easy"
+  ]
+ },
+ {
+  "id": "T02",
+  "domain": "employee",
+  "features": [
+   "easy"
+  ]
+ },
+ {
+  "id": "T03",
+  "domain": "employee",
+  "features": [
+   "medium"
+  ]
+ },
+ {
+  "id": "T04",
+  "domain": "employee",
+  "features": [
+   "easy"
+  ]
+ },
+ {
+  "id": "T05",
+  "domain": "employee",
+  "features": [
+   "medium"
+  ]
+ },
+ {
+  "id": "T06",
+  "domain": "employee",
+  "features": [
+   "medium"
+  ]
+ },
+ {
+  "id": "T07",
+  "domain": "employee",
+  "features": [
+   "easy"
+  ]
+ },
+ {
+  "id": "T08",
+  "domain": "employee",
+  "features": [
+   "medium"
+  ]
+ },
+ {
+  "id": "T09",
+  "domain": "leave",
+  "features": [
+   "medium"
+  ]
+ },
+ {
+  "id": "T10",
+  "domain": "leave",
+  "features": [
+   "medium"
+  ]
+ },
+ {
+  "id": "T11",
+  "domain": "leave",
+  "features": [
+   "medium"
+  ]
+ },
+ {
+  "id": "T12",
+  "domain": "leave",
+  "features": [
+   "hard"
+  ]
+ },
+ {
+  "id": "T13",
+  "domain": "leave",
+  "features": [
+   "medium"
+  ]
+ },
+ {
+  "id": "T14",
+  "domain": "leave",
+  "features": [
+   "hard"
+  ]
+ },
+ {
+  "id": "T15",
+  "domain": "leave",
+  "features": [
+   "medium"
+  ]
+ },
+ {
+  "id": "T16",
+  "domain": "leave",
+  "features": [
+   "easy"
+  ]
+ },
+ {
+  "id": "T17",
+  "domain": "leave",
+  "features": [
+   "medium"
+  ]
+ },
+ {
+  "id": "T18",
+  "domain": "attendance",
+  "features": [
+   "easy"
+  ]
+ },
+ {
+  "id": "T19",
+  "domain": "attendance",
+  "features": [
+   "hard"
+  ]
+ },
+ {
+  "id": "T20",
+  "domain": "attendance",
+  "features": [
+   "medium"
+  ]
+ },
+ {
+  "id": "T21",
+  "domain": "attendance",
+  "features": [
+   "hard"
+  ]
+ },
+ {
+  "id": "T22",
+  "domain": "attendance",
+  "features": [
+   "easy"
+  ]
+ },
+ {
+  "id": "T23",
+  "domain": "attendance",
+  "features": [
+   "medium"
+  ]
+ },
+ {
+  "id": "T24",
+  "domain": "attendance",
+  "features": [
+   "hard"
+  ]
+ },
+ {
+  "id": "T25",
+  "domain": "attendance",
+  "features": [
+   "hard"
+  ]
+ },
+ {
+  "id": "T26",
+  "domain": "attendance",
+  "features": [
+   "medium"
+  ]
+ },
+ {
+  "id": "T27",
+  "domain": "absent",
+  "features": [
+   "hard"
+  ]
+ },
+ {
+  "id": "T28",
+  "domain": "absent",
+  "features": [
+   "medium"
+  ]
+ },
+ {
+  "id": "T29",
+  "domain": "absent",
+  "features": [
+   "medium"
+  ]
+ },
+ {
+  "id": "T30",
+  "domain": "absent",
+  "features": [
+   "hard"
+  ]
+ },
+ {
+  "id": "T31",
+  "domain": "movement",
+  "features": [
+   "medium"
+  ]
+ },
+ {
+  "id": "T32",
+  "domain": "movement",
+  "features": [
+   "hard"
+  ]
+ },
+ {
+  "id": "T33",
+  "domain": "employee",
+  "features": [
+   "medium"
+  ]
+ },
+ {
+  "id": "T34",
+  "domain": "employee",
+  "features": [
+   "medium"
+  ]
+ },
+ {
+  "id": "T35",
+  "domain": "employee",
+  "features": [
+   "hard"
+  ]
+ }
+]

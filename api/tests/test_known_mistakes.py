@@ -121,10 +121,10 @@ class _FakeSession:
         return _Result([])    # m3_known_mistakes: no confirmed findings
 
 
-def _fetch(session, tables):
+def _fetch(session, tables, question="holiday totals by branch"):
     return asyncio.run(km.fetch_known_mistakes(
         datasource_id="11111111-1111-1111-1111-111111111111", schema_name="S",
-        tenant_id="t", selected_tables=tables, db=session))
+        tenant_id="t", selected_tables=tables, db=session, question=question))
 
 
 def test_fetch_pushes_the_shared_exclusions_into_sql():
@@ -135,16 +135,37 @@ def test_fetch_pushes_the_shared_exclusions_into_sql():
     assert params["cancelled_message"] == CANCELLED_BY_USER_MESSAGE
     assert params["limit"] == km._CANDIDATE_POOL
     assert "is_correct = FALSE" in sql and "error_kind <> ALL(:excluded_kinds)" in sql
+    # Only rows that carry a diagnostic are read at all (see _has_diagnostic).
+    assert "NULLIF(TRIM(error_message), '') IS NOT NULL" in sql
+
+
+def test_without_a_question_history_is_not_read():
+    """No question -> no way to establish topical relevance -> no history read.
+    Confirmed reviewer findings (table-scoped) are still looked up."""
+    session = _FakeSession([_row("SELECT * FROM T", question="holiday logic")])
+    assert _fetch(session, ["T"], question="") == ""
+    assert not any("FROM nl_query_history" in sql for sql, _ in session.calls)
 
 
 def test_fetch_renders_only_the_relevant_learnable_rows():
-    rows = [_row("SELECT * FROM T", kind="timeout", question="slow one"),
-            _row("SELECT * FROM T JOIN U ON 1=1", question="logic one"),
-            _row("SELECT * FROM T", error=None, is_correct=False, question="thumbs down")]
+    rows = [_row("SELECT * FROM T", kind="timeout", question="holiday slow one"),
+            _row("SELECT * FROM T", question="holiday totals by branch one-table"),
+            _row("SELECT * FROM T JOIN U ON 1=1", question="holiday totals by branch two-table"),
+            # A thumbs-down WITH a recorded diagnostic is shown ...
+            _row("SELECT * FROM U", is_correct=True, question="holiday reviewed")
+            | {"is_correct": False, "error_message": "Counted weekends as holidays"},
+            # ... a bare thumbs-down (no diagnostic) is not: it does not say
+            # which clause was wrong. It stays in history for review.
+            _row("SELECT * FROM T", error=None, is_correct=False, question="holiday thumbs down"),
+            # Off-topic: shares the tables but not the subject.
+            _row("SELECT * FROM T JOIN U ON 1=1", question="employee names by status")]
     block = _fetch(_FakeSession(rows), ["T", "U"])
-    assert "logic one" in block and "thumbs down" in block
-    assert "slow one" not in block
-    assert block.index("logic one") < block.index("thumbs down")   # 2 shared tables beat 1
+    assert "two-table" in block and "one-table" in block
+    assert "slow one" not in block and "holiday thumbs down" not in block
+    assert "employee names" not in block
+    assert block.index("two-table") < block.index("one-table")   # 2 shared tables beat 1
+    assert "Counted weekends as holidays" in block
+    assert block.count("-- Question:") == 3                         # capped at _MAX_MISTAKES
 
 
 def test_fetch_is_fail_soft():

@@ -286,10 +286,9 @@ _ALEMBIC_CREATED_TABLES = {
     "kg_relationship_candidates",
     # 0020_auth_sessions — server-side BFF login sessions (oversized-cookie fix).
     "auth_sessions",
-    # 0015_orbhrm_value_grounding — value grounding + confirmed critic findings.
+    # 0019_orbhrm_value_grounding — value grounding + confirmed critic findings.
     # (Authored as 0014_ in parallel with auth_sessions off the same parent;
-    # renumbered on merge, since auth_sessions was already deployed and could
-    # not move. See that revision's docstring.)
+    # re-parented and renumbered on merge. See that revision's docstring.)
     "m3_code_lookup_sources",
     "m3_code_domains",
     "m3_known_mistakes",
@@ -297,6 +296,10 @@ _ALEMBIC_CREATED_TABLES = {
     "m3_column_embeddings",
     # 0024_query_rules — curated per-datasource/schema query rules.
     "m3_query_rules",
+    # 0025_datasource_dialect — curated per-datasource SQL rules (the prompt's
+    # business-semantics layer). Post-baseline by construction: it is new, and
+    # the frozen .sql directory is read-only input.
+    "datasource_dialects",
     # 0026_generic_code_lookups — row-level annotations on declared lookup tables.
     "m3_code_row_annotations",
 }

@@ -30,6 +30,7 @@ from app.modules.nl_query.agent.state import (
 )
 from app.modules.nl_query.executors import get_executor
 from app.modules.nl_query.result_shape import check_result_shape
+from app.modules.nl_query.review_evidence import bind_oracle_qualified_sql
 from app.modules.nl_query.sql_validator import qualify_oracle_tables
 from app.modules.nl_query.column_governance import (
     load_governance,
@@ -126,8 +127,14 @@ async def sql_executor_node(
         }
 
     # Oracle safety net: qualify any unqualified table references
+    qualified_evidence = None
     if engine == "oracle" and schema_name:
-        sql = qualify_oracle_tables(sql, schema_name, selected_tables)
+        qualified_sql = qualify_oracle_tables(sql, schema_name, selected_tables)
+        if qualified_sql != sql:
+            # The syntax validator bound the snapshot to its accepted SQL.
+            # Preserve that evidence only for this deterministic Oracle prefix.
+            qualified_evidence = bind_oracle_qualified_sql(state, qualified_sql)
+        sql = qualified_sql
         # Keep generated_sql up to date with the qualified version
         state = {**state, "generated_sql": sql}  # type: ignore[assignment]
 
@@ -289,8 +296,19 @@ async def sql_executor_node(
                 "(attempt %d/%d).", empty_join_retries + 1, MAX_EMPTY_JOIN_RETRIES,
             )
 
+        # A JOINED query that matched nothing is usually a broken join, not an
+        # empty database — see empty_join_hint().
+        empty_join_retries = state.get("empty_join_retry_count", 0)
+        hint = empty_join_hint(sql, result.row_count, empty_join_retries)
+        if hint:
+            logger.info(
+                "Joined query returned 0 rows — retrying once with a join hint "
+                "(attempt %d/%d).", empty_join_retries + 1, MAX_EMPTY_JOIN_RETRIES,
+            )
+
         return {
             "generated_sql":    sql,
+            **({"generation_evidence": qualified_evidence} if qualified_evidence else {}),
             "columns":          result.columns,
             "rows":             rows,
             "row_count":        result.row_count,

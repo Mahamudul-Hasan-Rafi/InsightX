@@ -1264,10 +1264,18 @@ def dropped_filters(
                   (" ALL ", "ALL ", " EVERY", "OVERALL", " ANY ", "TOTAL",
                    "REGARDLESS", "IGNORE", "WITHOUT"))
 
+    # A single-record filter dropped by a population question is the fix, not
+    # the defect — see the "Single-record filters" section below. Computed once;
+    # None (unparseable) leaves every predicate subject to the normal rules.
+    population = asks_about_a_population(follow_up)
+    entity_cols = set((entity_filters(previous_sql, dialect) or {}).keys()) if population else set()
+
     lost: list[str] = []
     for key, values in before.items():
         if key in after:
             continue                       # value may have changed - that is the point
+        if key.partition(":")[0] in entity_cols:
+            continue                       # widened from one record to many, on purpose
         column, _, part = key.partition(":")
         if column in text_:
             continue
@@ -1280,3 +1288,125 @@ def dropped_filters(
         shown = ", ".join(sorted(v for v in values if v)) or "a value"
         lost.append(f"{key} = {shown}")
     return sorted(lost)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Single-record ("entity") filters across a follow-up
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# THE PRODUCTION LEAK. "give me details of employee 000041" followed by "give me
+# distribution of active and resigned employees" produced
+#     ... WHERE PYEMPCDE = '000041' GROUP BY status
+# — one employee's status, presented as the workforce distribution. Nothing
+# errored; the number was simply about the wrong population.
+#
+# Two mechanisms could produce it, and both are closed here:
+#   * the model COPIES the earlier WHERE clause out of the history SQL
+#     (inherited_entity_filters, checked by the semantic critic), and
+#   * dropped_filters() — built to stop "and in June?" losing its YEAR — saw the
+#     employee filter vanish from a correctly-widened query and DEMANDED IT BACK.
+#     A check written for one bug was re-creating the other.
+#
+# The class is deliberately NARROW: a filter that pins ONE RECORD — an
+# identifier-like literal ('000041', '000323') or a search on a NAME column.
+# Periods, status flags and categories are NOT entity filters and keep the
+# existing carry-over protection unchanged: "and in June?" must still keep 2023
+# and PYLATEFL = 1.
+
+# A literal that identifies a record: three or more digits, LIKE wildcards
+# allowed. Dates are excluded separately (_DATE_LITERAL_RE) because '2023-06-01'
+# is digit-heavy too.
+_IDENTIFIER_LITERAL_RE = re.compile(r"^%?\s*[A-Z]{0,3}\d{3,}\s*%?$", re.IGNORECASE)
+_DATE_LITERAL_RE = re.compile(r"\d{4}-\d{1,2}(-\d{1,2})?|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}")
+# A column holding a person's or record's name, searched by value.
+_NAME_COLUMN_RE = re.compile(r"(NAM|NAME)$", re.IGNORECASE)
+# Organizational/tenant scopes are shared by many records. A three-digit
+# string on one of these columns cannot establish a single-person restriction.
+# Keep them OUT of the record-leak heuristic: otherwise it asks the generator
+# to remove a required company scope. dropped_filters still protects their loss.
+_SCOPE_COLUMN_RE = re.compile(
+    r"(?:PYCOMCDE|(?:TENANT|COMPANY|COMP|ORGANIZATION|ORGANISATION|ORG)(?:ID|CODE|CDE))$",
+    re.IGNORECASE,
+)
+
+# The follow-up asks about a POPULATION, not the record it followed.
+# Plural record nouns and scope words only — never "by"/"per", which a
+# single-record follow-up uses too ("show his attendance by month").
+_POPULATION_RE = re.compile(
+    r"\b(all|every|each|everyone|everybody|overall|total|distribution|breakdown|"
+    r"across|workforce|headcount|employees|staff|people|persons|members|"
+    r"divisions|departments|designations|branches|grades)\b",
+    re.IGNORECASE,
+)
+# ...and does NOT point back at that one record. A back-reference wins: "how
+# many employees report to him?" is still about him.
+_BACK_REFERENCE_RE = re.compile(
+    r"\b(he|she|him|his|her|hers)\b|"
+    r"\b(this|that|the\s+same|same)\s+(employee|person|individual|staff\s+member|record)\b",
+    re.IGNORECASE,
+)
+
+
+def asks_about_a_population(follow_up: str) -> bool:
+    """True when the follow-up widens to many records and points back at none."""
+    text_ = follow_up or ""
+    return bool(_POPULATION_RE.search(text_)) and not _BACK_REFERENCE_RE.search(text_)
+
+
+def entity_filters(sql: str, dialect: str = "oracle") -> Optional[dict[str, set[str]]]:
+    """
+    {column -> literal values} for the predicates in WHERE/HAVING that pin a
+    single record. None when the SQL does not parse — callers fail OPEN.
+    """
+    try:
+        tree = sqlglot.parse_one(sql or "", read=dialect)
+    except Exception:
+        return None
+    if tree is None:
+        return None
+    found: dict[str, set[str]] = {}
+    clauses = list(tree.find_all(exp.Where)) + list(tree.find_all(exp.Having))
+    for clause in clauses:
+        for node in clause.find_all(exp.EQ, exp.In, exp.Like, exp.ILike):
+            cols = list(node.find_all(exp.Column))
+            if not cols:
+                continue
+            column = str(cols[0].this).strip('"').upper()
+            if _SCOPE_COLUMN_RE.fullmatch(column.replace("_", "")):
+                continue
+            for lit in node.find_all(exp.Literal):
+                if not lit.is_string:
+                    continue
+                value = str(lit.this).strip()
+                if _DATE_LITERAL_RE.search(value):
+                    continue
+                if _IDENTIFIER_LITERAL_RE.match(value) or _NAME_COLUMN_RE.search(column):
+                    found.setdefault(column, set()).add(value.upper())
+    return found
+
+
+def inherited_entity_filters(
+    previous_sql: str, new_sql: str, follow_up: str, dialect: str = "oracle",
+) -> list[str]:
+    """
+    Single-record filters the new query COPIED from the previous one although
+    the follow-up asks about a population and never names that record.
+
+    Empty list means nothing suspicious. Fails OPEN on every uncertainty, like
+    dropped_filters(): a false silence costs what it always cost, a false alarm
+    costs one regeneration.
+    """
+    if not previous_sql or not new_sql or not asks_about_a_population(follow_up):
+        return []
+    before, after = entity_filters(previous_sql, dialect), entity_filters(new_sql, dialect)
+    if not before or not after:
+        return []
+    text_ = (follow_up or "").upper()
+    inherited: list[str] = []
+    for column, values in after.items():
+        carried = values & before.get(column, set())
+        # Named in the follow-up itself? Then the user asked for it.
+        carried = {v for v in carried if v.strip("% ") not in text_}
+        if carried:
+            inherited.append(f"{column} = {', '.join(sorted(carried))}")
+    return sorted(inherited)

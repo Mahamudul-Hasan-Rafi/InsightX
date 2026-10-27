@@ -1,0 +1,458 @@
+{
+ "T01": {
+  "automatic_verdict": "EQUIVALENT",
+  "class": "AUTO_CORRECT",
+  "detail": {},
+  "question": "How many people work here right now?"
+ },
+ "T02": {
+  "automatic_verdict": "EQUIVALENT",
+  "class": "AUTO_CORRECT",
+  "detail": {},
+  "question": "Give me the male/female split of our current staff."
+ },
+ "T03": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {},
+   "unmatched_generated": [
+    "division",
+    "headcount"
+   ],
+   "omitted_reference": [
+    "division",
+    "staff"
+   ],
+   "omitted_flags": {
+    "division": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "staff": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    }
+   }
+  },
+  "question": "Which division has the most people?"
+ },
+ "T04": {
+  "automatic_verdict": "EQUIVALENT",
+  "class": "AUTO_CORRECT",
+  "detail": {},
+  "question": "List everyone who joined in 2024."
+ },
+ "T05": {
+  "automatic_verdict": "WRONG_ROWS",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "why": "row counts differ"
+  },
+  "question": "How many of our staff are on contract rather than permanent?"
+ },
+ "T06": {
+  "automatic_verdict": "WRONG_ROWS",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "why": "row counts differ"
+  },
+  "question": "Who are the executives?"
+ },
+ "T07": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {},
+   "unmatched_generated": [
+    "employees_left"
+   ],
+   "omitted_reference": [
+    "resigned"
+   ],
+   "omitted_flags": {
+    "resigned": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    }
+   }
+  },
+  "question": "How many people have left the company?"
+ },
+ "T08": {
+  "automatic_verdict": "WRONG_ROWS",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "why": "row counts differ"
+  },
+  "question": "What grades do we have, and how many people in each?"
+ },
+ "T09": {
+  "automatic_verdict": "EXACT",
+  "class": "AUTO_CORRECT",
+  "detail": {},
+  "question": "How many leave applications were cancelled in 2023?"
+ },
+ "T10": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {
+    "leave_type": "leave_type"
+   },
+   "unmatched_generated": [
+    "application_count"
+   ],
+   "omitted_reference": [
+    "applications"
+   ],
+   "omitted_flags": {
+    "applications": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    }
+   }
+  },
+  "question": "What's the most common type of leave people take?"
+ },
+ "T11": {
+  "automatic_verdict": "EQUIVALENT",
+  "class": "AUTO_CORRECT",
+  "detail": {},
+  "question": "How many medical leave applications were approved in 2024?"
+ },
+ "T12": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {
+    "division": "division"
+   },
+   "unmatched_generated": [
+    "annual_leave_days"
+   ],
+   "omitted_reference": [
+    "annual_leave_rows"
+   ],
+   "omitted_flags": {
+    "annual_leave_rows": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    }
+   }
+  },
+  "question": "Show me annual leave taken per division last year."
+ },
+ "T13": {
+  "automatic_verdict": "EMPTY_MISMATCH",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "why": "row counts differ"
+  },
+  "question": "Did anyone apply for maternity leave in 2023?"
+ },
+ "T14": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {},
+   "unmatched_generated": [
+    "approved_casual_leave_applications"
+   ],
+   "omitted_reference": [
+    "approved_casual"
+   ],
+   "omitted_flags": {
+    "approved_casual": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    }
+   }
+  },
+  "question": "How many casual leave applications did we approve in 2024?"
+ },
+ "T15": {
+  "automatic_verdict": "WRONG_ROWS",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "why": "row counts differ"
+  },
+  "question": "Which employees have leave applications still waiting for approval?"
+ },
+ "T16": {
+  "automatic_verdict": "EQUIVALENT",
+  "class": "AUTO_CORRECT",
+  "detail": {},
+  "question": "What is the yearly entitlement for each type of leave?"
+ },
+ "T17": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {},
+   "unmatched_generated": [
+    "people_took_leave"
+   ],
+   "omitted_reference": [
+    "employees_on_leave"
+   ],
+   "omitted_flags": {
+    "employees_on_leave": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    }
+   }
+  },
+  "question": "How many people took leave in December 2024?"
+ },
+ "T18": {
+  "automatic_verdict": "EQUIVALENT",
+  "class": "AUTO_CORRECT",
+  "detail": {},
+  "question": "How many public holidays did we have in 2024?"
+ },
+ "T19": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {},
+   "unmatched_generated": [
+    "employee_code",
+    "employee_name",
+    "late_days"
+   ],
+   "omitted_reference": [
+    "pyempcde",
+    "pyempnam",
+    "late_days"
+   ],
+   "omitted_flags": {
+    "pyempcde": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "pyempnam": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    },
+    "late_days": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    }
+   }
+  },
+  "question": "Who was late most often in 2022? Top 5 please."
+ },
+ "T20": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {},
+   "unmatched_generated": [
+    "late_arrivals_2022"
+   ],
+   "omitted_reference": [
+    "late_arrivals"
+   ],
+   "omitted_flags": {
+    "late_arrivals": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    }
+   }
+  },
+  "question": "How many late arrivals were there altogether in 2022?"
+ },
+ "T21": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {},
+   "unmatched_generated": [
+    "avg_late_arrivals_per_person"
+   ],
+   "omitted_reference": [
+    "avg_late_per_person"
+   ],
+   "omitted_flags": {
+    "avg_late_per_person": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    }
+   }
+  },
+  "question": "What's the average number of late arrivals per person in 2022?"
+ },
+ "T22": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {},
+   "unmatched_generated": [
+    "punch_records"
+   ],
+   "omitted_reference": [
+    "punch_records"
+   ],
+   "omitted_flags": {
+    "punch_records": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    }
+   }
+  },
+  "question": "How many punch records do we have for 2024?"
+ },
+ "T23": {
+  "automatic_verdict": "EMPTY_MISMATCH",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "why": "row counts differ"
+  },
+  "question": "What time does the SC001 shift start and finish?"
+ },
+ "T24": {
+  "automatic_verdict": "EQUIVALENT",
+  "class": "AUTO_CORRECT",
+  "detail": {},
+  "question": "How many people had no absences at all in 2022?"
+ },
+ "T25": {
+  "automatic_verdict": "WRONG_ROWS",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "why": "row counts differ"
+  },
+  "question": "Show me attendance by division for January 2022."
+ },
+ "T26": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {},
+   "unmatched_generated": [
+    "distinct_attendance_days"
+   ],
+   "omitted_reference": [
+    "attendance_days"
+   ],
+   "omitted_flags": {
+    "attendance_days": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    }
+   }
+  },
+  "question": "How many distinct days did we record attendance for in 2022?"
+ },
+ "T27": {
+  "automatic_verdict": "EXACT",
+  "class": "AUTO_CORRECT",
+  "detail": {},
+  "question": "Which employees were absent more than 5 days in 2022?"
+ },
+ "T28": {
+  "automatic_verdict": "WRONG_ROWS",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "why": "row counts differ"
+  },
+  "question": "How many absence applications were approved in 2024?"
+ },
+ "T29": {
+  "automatic_verdict": "WRONG_ROWS",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "why": "row counts differ"
+  },
+  "question": "How many absence applications are still pending?"
+ },
+ "T30": {
+  "automatic_verdict": "WRONG_ROWS",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "why": "row counts differ"
+  },
+  "question": "Who had the most absence applications in 2024?"
+ },
+ "T31": {
+  "automatic_verdict": "EQUIVALENT",
+  "class": "AUTO_CORRECT",
+  "detail": {},
+  "question": "How many out-of-station movements were recorded in 2024?"
+ },
+ "T32": {
+  "automatic_verdict": "WRONG_ROWS",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "why": "row counts differ"
+  },
+  "question": "Who went out of station most often in 2024?"
+ },
+ "T33": {
+  "automatic_verdict": "WRONG_ROWS",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "why": "row counts differ"
+  },
+  "question": "What's our headcount by designation?"
+ },
+ "T34": {
+  "automatic_verdict": "MISSING_KEY",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "matched": {},
+   "unmatched_generated": [
+    "designations_in_use"
+   ],
+   "omitted_reference": [
+    "designations_in_use"
+   ],
+   "omitted_flags": {
+    "designations_in_use": {
+     "helper_id": false,
+     "name_like": false,
+     "echoes_question": false,
+     "essential": true
+    }
+   }
+  },
+  "question": "How many different designations are actually in use?"
+ },
+ "T35": {
+  "automatic_verdict": "WRONG_ROWS",
+  "class": "VALUES_DIFFER",
+  "detail": {
+   "why": "row counts differ"
+  },
+  "question": "Which divisions have fewer than 5 people?"
+ }
+}

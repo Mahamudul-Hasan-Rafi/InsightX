@@ -1,0 +1,1215 @@
+{
+ "H03": {
+  "question": "How many employees joined the company in 2020?",
+  "needed": {
+   "PYEMPMAS": [
+    "PYCOMCDE",
+    "PYJOINDT"
+   ]
+  },
+  "n_tables": 1,
+  "n_columns": 2,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 0,
+   "cte_cols": 0,
+   "star": 1,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H04": {
+  "question": "List all leave types and their yearly day entitlement.",
+  "needed": {
+   "PYCODMAS": [
+    "PYCODDES",
+    "PYCOMCDE",
+    "PYHDRCDE",
+    "PYSOFCDE",
+    "PYYRLORG"
+   ]
+  },
+  "n_tables": 1,
+  "n_columns": 5,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 0,
+   "cte_cols": 0,
+   "star": 0,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H06": {
+  "question": "What is the late-arrival cutoff time for the SC001 schedule as of March 2024?",
+  "needed": {
+   "PYATTSDL": [
+    "PYCOMCDE",
+    "PYENDDTE",
+    "PYENDTIM",
+    "PYLATTIM",
+    "PYSDLCDE",
+    "PYSTRDTE",
+    "PYSTRTIM"
+   ]
+  },
+  "n_tables": 1,
+  "n_columns": 7,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 0,
+   "cte_cols": 0,
+   "star": 0,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H08": {
+  "question": "What is the total number of late arrivals recorded across all employees in 2023?",
+  "needed": {
+   "ABSENT_APPROVAL_APPLICATION": [
+    "ABSENT_FROM",
+    "ABSENT_TO",
+    "COMPANY_CODE",
+    "EMPLOYEE_CODE"
+   ],
+   "PYACSLOG": [
+    "COMPCODE",
+    "EMPLCODE",
+    "LOGDTIME"
+   ],
+   "PYATTSDL": [
+    "PYCOMCDE",
+    "PYENDDTE",
+    "PYLATTIM",
+    "PYSDLCDE",
+    "PYSTRDTE",
+    "PYVLDFLG"
+   ],
+   "PYEMPMAS": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYSTATUS",
+    "PYSTDATE"
+   ],
+   "PYHOLTAB": [
+    "PYCOMCDE",
+    "PYHOLDTE"
+   ],
+   "PYMOVDTL": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYOUTTIM"
+   ]
+  },
+  "n_tables": 6,
+  "n_columns": 22,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 0,
+   "cte_cols": 11,
+   "star": 1,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H09": {
+  "question": "Which employee had the most approved leave applications in 2022?",
+  "needed": {
+   "PYLEVAPR": [
+    "APPROVED_LEAVES",
+    "PYAPPDTE",
+    "PYCOMCDE",
+    "PYEMPCDE"
+   ]
+  },
+  "n_tables": 1,
+  "n_columns": 4,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 0,
+   "cte_cols": 0,
+   "star": 1,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H13": {
+  "question": "How many days was employee 000241 late in 2023, and how many days was he absent?",
+  "needed": {
+   "ABSENT_APPROVAL_APPLICATION": [
+    "ABSENT_FROM",
+    "ABSENT_TO",
+    "COMPANY_CODE",
+    "EMPLOYEE_CODE"
+   ],
+   "PYACSLOG": [
+    "COMPCODE",
+    "EMPLCODE",
+    "LOGDTIME"
+   ],
+   "PYATTSDL": [
+    "PYCOMCDE",
+    "PYENDDTE",
+    "PYLATTIM",
+    "PYSDLCDE",
+    "PYSTRDTE",
+    "PYVLDFLG"
+   ],
+   "PYEMPMAS": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYJOINDT",
+    "PYSTATUS",
+    "PYSTDATE"
+   ],
+   "PYHOLTAB": [
+    "PYCOMCDE",
+    "PYHOLDTE"
+   ],
+   "PYLEVAPR": [
+    "PYCLSDTE",
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYSTRDTE"
+   ],
+   "PYMOVDTL": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYOUTTIM"
+   ]
+  },
+  "n_tables": 7,
+  "n_columns": 27,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 2,
+   "cte_cols": 21,
+   "star": 0,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H14": {
+  "question": "Which employees have never been assigned a bank account number on file?",
+  "needed": {
+   "PYEMPMAS": [
+    "PYACCTNO",
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYEMPNAM"
+   ]
+  },
+  "n_tables": 1,
+  "n_columns": 4,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 0,
+   "cte_cols": 0,
+   "star": 0,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H17": {
+  "question": "For every employee absent at least once in 2023, show their designation and division.",
+  "needed": {
+   "ABSENT_APPROVAL_APPLICATION": [
+    "ABSENT_FROM",
+    "ABSENT_TO",
+    "COMPANY_CODE",
+    "EMPLOYEE_CODE"
+   ],
+   "PYACSLOG": [
+    "COMPCODE",
+    "EMPLCODE",
+    "LOGDTIME"
+   ],
+   "PYCODMAS": [
+    "PYCODDES",
+    "PYCOMCDE",
+    "PYHDRCDE",
+    "PYSOFCDE"
+   ],
+   "PYEMPMAS": [
+    "FUN_DESIG_NAME",
+    "PYCOMCDE",
+    "PYDESCDE",
+    "PYEMPCDE",
+    "PYEMPNAM",
+    "PYGRDCDE",
+    "PYJOINDT",
+    "PYSTATUS",
+    "PYSTDATE"
+   ],
+   "PYHOLTAB": [
+    "PYCOMCDE",
+    "PYHOLDTE"
+   ],
+   "PYLEVAPR": [
+    "PYCLSDTE",
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYSTRDTE"
+   ]
+  },
+  "n_tables": 6,
+  "n_columns": 26,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 3,
+   "cte_cols": 14,
+   "star": 1,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H29": {
+  "question": "What is the average number of late arrivals in 2023, broken down by employee home district?",
+  "needed": {
+   "ABSENT_APPROVAL_APPLICATION": [
+    "ABSENT_FROM",
+    "ABSENT_TO",
+    "COMPANY_CODE",
+    "EMPLOYEE_CODE"
+   ],
+   "PYACSLOG": [
+    "COMPCODE",
+    "EMPLCODE",
+    "LOGDTIME"
+   ],
+   "PYATTSDL": [
+    "PYCOMCDE",
+    "PYENDDTE",
+    "PYLATTIM",
+    "PYSDLCDE",
+    "PYSTRDTE",
+    "PYVLDFLG"
+   ],
+   "PYCODMAS": [
+    "PYCODDES",
+    "PYCOMCDE",
+    "PYHDRCDE",
+    "PYSOFCDE"
+   ],
+   "PYEMPMAS": [
+    "PYCNTCDE",
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYJOINDT",
+    "PYSTATUS",
+    "PYSTDATE"
+   ],
+   "PYHOLTAB": [
+    "PYCOMCDE",
+    "PYHOLDTE"
+   ],
+   "PYMOVDTL": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYOUTTIM"
+   ]
+  },
+  "n_tables": 7,
+  "n_columns": 28,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 1,
+   "cte_cols": 13,
+   "star": 1,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H31": {
+  "question": "Compare full-day out-of-station duty applications against partial-day absence approvals per employee for 2022 \u2014 which employees used both?",
+  "needed": {
+   "ABSENT_APPROVAL_APPLICATION": [
+    "APPLY_DATE",
+    "APPLY_STATUS",
+    "EMPLOYEE_CODE"
+   ],
+   "PYACSENY": [
+    "PYDATFRM",
+    "PYEMPCDE",
+    "PYSTATUS"
+   ]
+  },
+  "n_tables": 2,
+  "n_columns": 6,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 0,
+   "cte_cols": 8,
+   "star": 2,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H36": {
+  "question": "How many leave days did Mohammad Nazim Ullah take between 01-01-2024 and 31-12-2024?",
+  "needed": {
+   "PYEMPMAS": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYEMPNAM"
+   ],
+   "PYLEVAPR": [
+    "PYCLSDTE",
+    "PYEMPCDE",
+    "PYSTRDTE"
+   ]
+  },
+  "n_tables": 2,
+  "n_columns": 6,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 0,
+   "cte_cols": 3,
+   "star": 0,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H37": {
+  "question": "How many scheduled working hours are there between 01-01-2023 and 31-12-2023?",
+  "needed": {
+   "PYATTSDL": [
+    "PYCOMCDE",
+    "PYENDDTE",
+    "PYENDTIM",
+    "PYSDLCDE",
+    "PYSTRDTE",
+    "PYSTRTIM",
+    "PYVLDFLG"
+   ],
+   "PYHOLTAB": [
+    "PYCOMCDE",
+    "PYHOLDTE"
+   ],
+   "PYWKNMAS": [
+    "EFFDTFROM",
+    "EFFDTTO",
+    "PYCOMCDE",
+    "PYWEEKEND",
+    "STATUS"
+   ]
+  },
+  "n_tables": 3,
+  "n_columns": 14,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 2,
+   "cte_cols": 5,
+   "star": 0,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H38": {
+  "question": "Break down ERA's current employees by gender \u2014 how many are male and how many are female?",
+  "needed": {
+   "PYCODMAS": [
+    "PYCOMCDE",
+    "PYDOPPRO",
+    "PYHDRCDE",
+    "PYSOFCDE"
+   ],
+   "PYEMPMAS": [
+    "PYCOMCDE",
+    "PYEMPSEX",
+    "PYSTATUS"
+   ]
+  },
+  "n_tables": 2,
+  "n_columns": 7,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 0,
+   "cte_cols": 0,
+   "star": 1,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H40": {
+  "question": "How many distinct types of leave did Rahat Ahmed take between 01-01-2024 and 31-12-2024?",
+  "needed": {
+   "PYEMPMAS": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYEMPNAM"
+   ],
+   "PYLEVAPR": [
+    "PYCLSDTE",
+    "PYEMPCDE",
+    "PYLEVTYP",
+    "PYSTRDTE"
+   ]
+  },
+  "n_tables": 2,
+  "n_columns": 7,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 0,
+   "cte_cols": 1,
+   "star": 0,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H41": {
+  "question": "For employee 000030 in 2024, how many overtime days were there \u2014 split by days they stayed past 6:30 pm and past 9 pm?",
+  "needed": {
+   "PYACSLOG": [
+    "COMPCODE",
+    "EMPLCODE",
+    "LOGDTIME"
+   ]
+  },
+  "n_tables": 1,
+  "n_columns": 3,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 0,
+   "cte_cols": 6,
+   "star": 0,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H43": {
+  "question": "Give me the attendance details of everyone for 2024 \u2014 scheduled days, present days, absences, late count, worked hours, overtime and leave by category, exactly like the yearly attendance report.",
+  "needed": {
+   "ABSENT_APPROVAL_APPLICATION": [
+    "ABSENT_FROM",
+    "ABSENT_TO",
+    "COMPANY_CODE",
+    "EMPLOYEE_CODE"
+   ],
+   "PYACSLOG": [
+    "COMPCODE",
+    "EMPLCODE",
+    "LOGDTIME"
+   ],
+   "PYATTSDL": [
+    "PYCOMCDE",
+    "PYENDDTE",
+    "PYENDTIM",
+    "PYLATTIM",
+    "PYSDLCDE",
+    "PYSTRDTE",
+    "PYSTRTIM",
+    "PYVLDFLG",
+    "TIMSTAMP"
+   ],
+   "PYCODMAS": [
+    "PYCODDES",
+    "PYCOMCDE",
+    "PYHDRCDE",
+    "PYSOFCDE"
+   ],
+   "PYEMPMAS": [
+    "FUN_DESIG_NAME",
+    "PYCOMCDE",
+    "PYDESCDE",
+    "PYDIVCDE",
+    "PYEMPCDE",
+    "PYEMPNAM",
+    "PYGRDCDE",
+    "PYJOINDT",
+    "PYSTATUS",
+    "PYSTDATE"
+   ],
+   "PYHOLTAB": [
+    "PYCOMCDE",
+    "PYHOLDTE"
+   ],
+   "PYLEVAPR": [
+    "PYCLSDTE",
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYLEVCDE",
+    "PYSTRDTE"
+   ],
+   "PYMOVDTL": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYOUTTIM"
+   ],
+   "PYWKNMAS": [
+    "EFFDTFROM",
+    "EFFDTTO",
+    "PYCOMCDE",
+    "PYWEEKEND",
+    "STATUS"
+   ]
+  },
+  "n_tables": 9,
+  "n_columns": 45,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 2,
+   "cte_cols": 274,
+   "star": 1,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H44": {
+  "question": "How many times was Mohammad Nazim Ullah late in 2024, and what were his total late hours?",
+  "needed": {
+   "ABSENT_APPROVAL_APPLICATION": [
+    "ABSENT_FROM",
+    "ABSENT_TO",
+    "COMPANY_CODE",
+    "EMPLOYEE_CODE"
+   ],
+   "PYACSLOG": [
+    "COMPCODE",
+    "EMPLCODE",
+    "LOGDTIME"
+   ],
+   "PYATTSDL": [
+    "PYCOMCDE",
+    "PYENDDTE",
+    "PYENDTIM",
+    "PYLATTIM",
+    "PYSDLCDE",
+    "PYSTRDTE",
+    "PYSTRTIM",
+    "PYVLDFLG",
+    "TIMSTAMP"
+   ],
+   "PYEMPMAS": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYEMPNAM",
+    "PYJOINDT",
+    "PYSTATUS",
+    "PYSTDATE"
+   ],
+   "PYHOLTAB": [
+    "PYCOMCDE",
+    "PYHOLDTE"
+   ],
+   "PYLEVAPR": [
+    "PYCLSDTE",
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYLEVCDE",
+    "PYSTRDTE"
+   ],
+   "PYMOVDTL": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYOUTTIM"
+   ],
+   "PYWKNMAS": [
+    "EFFDTFROM",
+    "EFFDTTO",
+    "PYCOMCDE",
+    "PYWEEKEND",
+    "STATUS"
+   ]
+  },
+  "n_tables": 8,
+  "n_columns": 37,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 2,
+   "cte_cols": 168,
+   "star": 1,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H45": {
+  "question": "How many days was Mohammad Nazim Ullah absent in 2024, and on which dates?",
+  "needed": {
+   "ABSENT_APPROVAL_APPLICATION": [
+    "ABSENT_FROM",
+    "ABSENT_TO",
+    "COMPANY_CODE",
+    "EMPLOYEE_CODE"
+   ],
+   "PYACSLOG": [
+    "COMPCODE",
+    "EMPLCODE",
+    "LOGDTIME"
+   ],
+   "PYATTSDL": [
+    "PYCOMCDE",
+    "PYENDDTE",
+    "PYENDTIM",
+    "PYLATTIM",
+    "PYSDLCDE",
+    "PYSTRDTE",
+    "PYSTRTIM",
+    "PYVLDFLG",
+    "TIMSTAMP"
+   ],
+   "PYEMPMAS": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYEMPNAM",
+    "PYJOINDT",
+    "PYSTATUS",
+    "PYSTDATE"
+   ],
+   "PYHOLTAB": [
+    "PYCOMCDE",
+    "PYHOLDTE"
+   ],
+   "PYLEVAPR": [
+    "PYCLSDTE",
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYLEVCDE",
+    "PYSTRDTE"
+   ],
+   "PYMOVDTL": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYOUTTIM"
+   ],
+   "PYWKNMAS": [
+    "EFFDTFROM",
+    "EFFDTTO",
+    "PYCOMCDE",
+    "PYWEEKEND",
+    "STATUS"
+   ]
+  },
+  "n_tables": 8,
+  "n_columns": 37,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 2,
+   "cte_cols": 167,
+   "star": 2,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H46": {
+  "question": "Who was late the most in 2024? Give me the top 10.",
+  "needed": {
+   "ABSENT_APPROVAL_APPLICATION": [
+    "ABSENT_FROM",
+    "ABSENT_TO",
+    "COMPANY_CODE",
+    "EMPLOYEE_CODE"
+   ],
+   "PYACSLOG": [
+    "COMPCODE",
+    "EMPLCODE",
+    "LOGDTIME"
+   ],
+   "PYATTSDL": [
+    "PYCOMCDE",
+    "PYENDDTE",
+    "PYENDTIM",
+    "PYLATTIM",
+    "PYSDLCDE",
+    "PYSTRDTE",
+    "PYSTRTIM",
+    "PYVLDFLG",
+    "TIMSTAMP"
+   ],
+   "PYEMPMAS": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYEMPNAM",
+    "PYJOINDT",
+    "PYSTATUS",
+    "PYSTDATE"
+   ],
+   "PYHOLTAB": [
+    "PYCOMCDE",
+    "PYHOLDTE"
+   ],
+   "PYLEVAPR": [
+    "PYCLSDTE",
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYLEVCDE",
+    "PYSTRDTE"
+   ],
+   "PYMOVDTL": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYOUTTIM"
+   ],
+   "PYWKNMAS": [
+    "EFFDTFROM",
+    "EFFDTTO",
+    "PYCOMCDE",
+    "PYWEEKEND",
+    "STATUS"
+   ]
+  },
+  "n_tables": 8,
+  "n_columns": 37,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 2,
+   "cte_cols": 175,
+   "star": 1,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H47": {
+  "question": "Which employees had at least one absence in 2024?",
+  "needed": {
+   "ABSENT_APPROVAL_APPLICATION": [
+    "ABSENT_FROM",
+    "ABSENT_TO",
+    "COMPANY_CODE",
+    "EMPLOYEE_CODE"
+   ],
+   "PYACSLOG": [
+    "COMPCODE",
+    "EMPLCODE",
+    "LOGDTIME"
+   ],
+   "PYATTSDL": [
+    "PYCOMCDE",
+    "PYENDDTE",
+    "PYENDTIM",
+    "PYLATTIM",
+    "PYSDLCDE",
+    "PYSTRDTE",
+    "PYSTRTIM",
+    "PYVLDFLG",
+    "TIMSTAMP"
+   ],
+   "PYEMPMAS": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYEMPNAM",
+    "PYJOINDT",
+    "PYSTATUS",
+    "PYSTDATE"
+   ],
+   "PYHOLTAB": [
+    "PYCOMCDE",
+    "PYHOLDTE"
+   ],
+   "PYLEVAPR": [
+    "PYCLSDTE",
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYLEVCDE",
+    "PYSTRDTE"
+   ],
+   "PYMOVDTL": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYOUTTIM"
+   ],
+   "PYWKNMAS": [
+    "EFFDTFROM",
+    "EFFDTTO",
+    "PYCOMCDE",
+    "PYWEEKEND",
+    "STATUS"
+   ]
+  },
+  "n_tables": 8,
+  "n_columns": 37,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 4,
+   "cte_cols": 161,
+   "star": 1,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H51": {
+  "question": "How many employees took more than 15 days of leave in 2024?",
+  "needed": {
+   "ABSENT_APPROVAL_APPLICATION": [
+    "ABSENT_FROM",
+    "ABSENT_TO",
+    "COMPANY_CODE",
+    "EMPLOYEE_CODE"
+   ],
+   "PYACSLOG": [
+    "COMPCODE",
+    "EMPLCODE",
+    "LOGDTIME"
+   ],
+   "PYATTSDL": [
+    "PYCOMCDE",
+    "PYENDDTE",
+    "PYENDTIM",
+    "PYLATTIM",
+    "PYSDLCDE",
+    "PYSTRDTE",
+    "PYSTRTIM",
+    "PYVLDFLG",
+    "TIMSTAMP"
+   ],
+   "PYEMPMAS": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYJOINDT",
+    "PYSTATUS",
+    "PYSTDATE"
+   ],
+   "PYHOLTAB": [
+    "PYCOMCDE",
+    "PYHOLDTE"
+   ],
+   "PYLEVAPR": [
+    "PYCLSDTE",
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYLEVCDE",
+    "PYSTRDTE"
+   ],
+   "PYMOVDTL": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYOUTTIM"
+   ],
+   "PYWKNMAS": [
+    "EFFDTFROM",
+    "EFFDTTO",
+    "PYCOMCDE",
+    "PYWEEKEND",
+    "STATUS"
+   ]
+  },
+  "n_tables": 8,
+  "n_columns": 36,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 2,
+   "cte_cols": 167,
+   "star": 2,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H52": {
+  "question": "Who took the most leave in 2023, and who took the least?",
+  "needed": {
+   "ABSENT_APPROVAL_APPLICATION": [
+    "ABSENT_FROM",
+    "ABSENT_TO",
+    "COMPANY_CODE",
+    "EMPLOYEE_CODE"
+   ],
+   "PYACSLOG": [
+    "COMPCODE",
+    "EMPLCODE",
+    "LOGDTIME"
+   ],
+   "PYATTSDL": [
+    "PYCOMCDE",
+    "PYENDDTE",
+    "PYENDTIM",
+    "PYLATTIM",
+    "PYSDLCDE",
+    "PYSTRDTE",
+    "PYSTRTIM",
+    "PYVLDFLG",
+    "TIMSTAMP"
+   ],
+   "PYEMPMAS": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYEMPNAM",
+    "PYJOINDT",
+    "PYSTATUS",
+    "PYSTDATE"
+   ],
+   "PYHOLTAB": [
+    "PYCOMCDE",
+    "PYHOLDTE"
+   ],
+   "PYLEVAPR": [
+    "PYCLSDTE",
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYLEVCDE",
+    "PYSTRDTE"
+   ],
+   "PYMOVDTL": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYOUTTIM"
+   ],
+   "PYWKNMAS": [
+    "EFFDTFROM",
+    "EFFDTTO",
+    "PYCOMCDE",
+    "PYWEEKEND",
+    "STATUS"
+   ]
+  },
+  "n_tables": 8,
+  "n_columns": 37,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 3,
+   "cte_cols": 184,
+   "star": 2,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H55": {
+  "question": "How many employees are there in the HR department?",
+  "needed": {
+   "PYCODMAS": [
+    "PYCODDES",
+    "PYCOMCDE",
+    "PYHDRCDE",
+    "PYSOFCDE"
+   ],
+   "PYEMPMAS": [
+    "PYCOMCDE",
+    "PYDIVCDE",
+    "PYEMPCDE",
+    "PYGRDCDE",
+    "PYSTATUS"
+   ]
+  },
+  "n_tables": 2,
+  "n_columns": 9,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 2,
+   "cte_cols": 19,
+   "star": 1,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H56": {
+  "question": "How many employees got a promotion in July 2024, and who were they?",
+  "needed": {
+   "PYCODMAS": [
+    "PYCODDES",
+    "PYCOMCDE",
+    "PYHDRCDE",
+    "PYSOFCDE"
+   ],
+   "PYEMPMAS": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYEMPNAM"
+   ],
+   "PYGRWHDR": [
+    "NEW_FUN_DESIG_NAME",
+    "PYCOMCDE",
+    "PYDOCTYP",
+    "PYEFFDTE",
+    "PYEMPCDE",
+    "PYNEWDES",
+    "PYOLDDES"
+   ]
+  },
+  "n_tables": 3,
+  "n_columns": 14,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 0,
+   "cte_cols": 19,
+   "star": 0,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H62": {
+  "question": "What training has Mohammad Nazim Ullah done, and has he been sent abroad for anything?",
+  "needed": {
+   "PYEMPMAS": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYEMPNAM"
+   ],
+   "PYTRNBAK": [
+    "PYCRSDES",
+    "PYCRSPLC",
+    "PYCRSTYP",
+    "PYEMPCDE",
+    "PYENDDTE",
+    "PYOBTMRK",
+    "PYSTRDTE",
+    "PYTOTMRK"
+   ]
+  },
+  "n_tables": 2,
+  "n_columns": 11,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 0,
+   "cte_cols": 2,
+   "star": 0,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H64": {
+  "question": "Is Mohammad Nazim Ullah's salary currently on hold, and since when?",
+  "needed": {
+   "PYEMPMAS": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYEMPNAM"
+   ],
+   "PYSALHLD": [
+    "PYEFFDTE",
+    "PYEMPCDE",
+    "PYEXPDTE",
+    "PYHOLFLG"
+   ]
+  },
+  "n_tables": 2,
+  "n_columns": 7,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 0,
+   "cte_cols": 2,
+   "star": 0,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H68": {
+  "question": "What leave types is Mohammad Nazim Ullah even eligible to apply for, under their assigned leave rule?",
+  "needed": {
+   "PYEMPMAS": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYEMPNAM",
+    "PYLEVRUL"
+   ],
+   "PYLEVDEF": [
+    "COMPCODE",
+    "PYLEVCDE",
+    "PYLNKLEV",
+    "PYNEGCHK",
+    "RULECODE"
+   ]
+  },
+  "n_tables": 2,
+  "n_columns": 9,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 0,
+   "cte_cols": 3,
+   "star": 0,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H72": {
+  "question": "List all employees who stayed after 9 PM on more than 5 days in 2023.",
+  "needed": {
+   "PYACSLOG": [
+    "COMPCODE",
+    "EMPLCODE",
+    "LOGDTIME"
+   ],
+   "PYEMPMAS": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYEMPNAM"
+   ]
+  },
+  "n_tables": 2,
+  "n_columns": 6,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 1,
+   "cte_cols": 3,
+   "star": 2,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H73": {
+  "question": "Who were the 10 employees most often late in 2023?",
+  "needed": {
+   "ABSENT_APPROVAL_APPLICATION": [
+    "ABSENT_FROM",
+    "ABSENT_TO",
+    "COMPANY_CODE",
+    "EMPLOYEE_CODE"
+   ],
+   "PYACSLOG": [
+    "COMPCODE",
+    "EMPLCODE",
+    "LOGDTIME"
+   ],
+   "PYATTSDL": [
+    "PYCOMCDE",
+    "PYENDDTE",
+    "PYLATTIM",
+    "PYSDLCDE",
+    "PYSTRDTE",
+    "PYVLDFLG"
+   ],
+   "PYEMPMAS": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYEMPNAM",
+    "PYJOINDT",
+    "PYSTATUS",
+    "PYSTDATE"
+   ],
+   "PYHOLTAB": [
+    "PYCOMCDE",
+    "PYHOLDTE"
+   ],
+   "PYMOVDTL": [
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYOUTTIM"
+   ]
+  },
+  "n_tables": 6,
+  "n_columns": 24,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 2,
+   "cte_cols": 12,
+   "star": 1,
+   "error": null,
+   "qualified": true
+  }
+ },
+ "H76": {
+  "question": "How many days of annual, medical, casual and special leave did employee 000161 take in 2023, and what is her leave utilisation?",
+  "needed": {
+   "PYHOLTAB": [
+    "PYCOMCDE",
+    "PYHOLDTE"
+   ],
+   "PYLEVAPR": [
+    "PYCLSDTE",
+    "PYCOMCDE",
+    "PYEMPCDE",
+    "PYLEVCDE",
+    "PYSTRDTE"
+   ]
+  },
+  "n_tables": 2,
+  "n_columns": 7,
+  "diag": {
+   "parsed": true,
+   "ambiguous": 2,
+   "cte_cols": 11,
+   "star": 0,
+   "error": null,
+   "qualified": true
+  }
+ }
+}

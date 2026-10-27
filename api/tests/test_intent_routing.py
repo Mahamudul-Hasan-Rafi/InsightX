@@ -14,6 +14,8 @@ from app.core.config import settings
 from app.modules.chat.reasoning_steps import ReasoningTrace
 from app.modules.nl_query.agent import edges
 from app.modules.nl_query.agent.graph import get_graph
+
+from app.modules.nl_query.agent.nodes import deterministic_gate, export_detector
 from app.modules.nl_query.agent.nodes import export_detector
 from app.modules.nl_query.previous_result import ReuseOutcome
 
@@ -25,17 +27,21 @@ def _edges():
 
 def test_turn_detection_runs_before_classification():
     e = _edges()
-    assert ("__start__", "export_detector") in e
+    assert ("__start__", "deterministic_gate") in e
     assert ("__start__", "intent_classifier") not in e
+    assert ("deterministic_gate", "export_detector") in e
     assert ("export_detector", "intent_classifier") in e
+    assert ("deterministic_gate", "intent_classifier") not in e   # export detection always runs first
 
 
 def test_every_route_out_of_classification_is_wired():
     e = _edges()
-    for target in ("context_loader", "chat_node", "previous_result"):
+    for target in ("question_resolver", "chat_node", "previous_result"):
         assert ("intent_classifier", target) in e
-    for target in ("export_tool", "context_loader", "__end__"):
+    for target in ("export_tool", "question_resolver", "__end__"):
         assert ("previous_result", target) in e
+    assert ("question_resolver", "context_loader") in e
+    assert ("question_resolver", "chat_node") in e
 
 
 # ── Routers ──────────────────────────────────────────────────────────────────
@@ -90,6 +96,11 @@ def _run_detector(monkeypatch, question, *, mode, reuse=ReuseOutcome(None, "none
 
     monkeypatch.setattr(export_detector, "load_reusable_result", fake_reuse)
     state = {**BASE_STATE, "question": question, "messages": list(messages)}
+    # The two front-desk nodes in graph order: the gate, then (only if the gate
+    # decided nothing) export detection.
+    out = asyncio.run(deterministic_gate.deterministic_gate_node(state, CONFIG))
+    if out:
+        return out
     return asyncio.run(export_detector.export_detector_node(state, CONFIG))
 
 
@@ -127,10 +138,7 @@ def test_pure_export_is_stored_as_previous_result_action(monkeypatch):
     prior = {"question": "applicants per district", "narrative": "n", "columns": ["d", "c"],
              "rows": [["Dhaka", 5]], "row_count": 1, "visualization": None, "sql": "SELECT 1"}
 
-    async def export_only(*_a, **_k):
-        return True
-
-    monkeypatch.setattr(export_detector, "_classify_export_only", export_only)
+    # Decided by the deterministic heuristic alone — there is no LLM call to stub.
     out = _run_detector(monkeypatch, "export that as excel", mode="legacy", reuse=ReuseOutcome(prior))
     assert out["export_only"] is True
     assert out["intent"] == "previous_result_action" and out["route"] == "previous_result_action"

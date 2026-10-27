@@ -1106,7 +1106,7 @@ button.notif-item.unread:hover { background: var(--accent-soft-2); }
    bare dot with no room for a count, and is always-on; this is conditional. */
 .sb-foot-btn .sb-badge {
   position: absolute; top: 2px; right: 2px; min-width: 15px; height: 15px;
-  padding: 0 3px; border-radius: 99px; background: var(--danger); color: #fff;
+  padding: 0 3px; border-radius: 99px; background: var(--danger); color: var(--on-accent);
   font-size: 9.5px; font-weight: 700; line-height: 15px; text-align: center;
   border: 1.5px solid var(--sidebar); box-sizing: content-box;
 }
@@ -1166,6 +1166,36 @@ button.notif-item.unread:hover { background: var(--accent-soft-2); }
   box-shadow: var(--shadow-sm);
 }
 .msg-avatar svg { width: 17px; height: 17px; }
+
+/* ── The assistant avatar while a turn is being generated ─────────────────
+   A turn can run 5-20s (intent classification, then SQL generation against a
+   cloud reasoning model), and during it the avatar was the one static thing on
+   screen while everything around it moved. Breathing it ties the mark to the
+   work in progress rather than leaving it looking like a finished message.
+
+   Two layers, deliberately slow and small: a 1.06 scale so it reads as alive
+   rather than as a spinner competing with ReasoningTrace's own, and a halo that
+   expands and fades out of the existing shadow. Both run on one 1.9s cycle so
+   they stay in phase — two near-but-unequal durations would drift and shimmer.
+
+   Colour comes from --accent-soft; no literal, per globals.css's rule. The
+   shadow is re-stated inside the keyframe because box-shadow animates as a
+   whole: omitting var(--shadow-sm) would drop the resting shadow for the whole
+   animation. prefers-reduced-motion needs no clause here — the blanket rule
+   near the end of this file already reduces every animation to 0.01ms. */
+@keyframes msg-avatar-breathe {
+  0%, 100% { transform: scale(1); }
+  50%      { transform: scale(1.06); }
+}
+@keyframes msg-avatar-halo {
+  0%   { box-shadow: var(--shadow-sm), 0 0 0 0 var(--accent-soft); }
+  70%  { box-shadow: var(--shadow-sm), 0 0 0 8px transparent; }
+  100% { box-shadow: var(--shadow-sm), 0 0 0 0 transparent; }
+}
+.msg-avatar.is-thinking {
+  animation: msg-avatar-breathe 1.9s ease-in-out infinite,
+             msg-avatar-halo    1.9s ease-out     infinite;
+}
 .insight-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
 .insight-narrative { 
   font-size: 14.5px; 

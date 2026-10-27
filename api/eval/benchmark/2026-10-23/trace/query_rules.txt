@@ -1,0 +1,37 @@
+### DATA SOURCE RULES (written by this database's data team — apply every rule that bears on the question)
+-- [Current employees]
+Use ONLY when the question is about now (current, active, today's headcount). If the question names a past year, month or period, NEVER apply this filter; use 'Employed during a period / on a day', so people who left later are still counted. "Current / active employees" (headcount now) means PYEMPMAS rows with PYCOMCDE = '200' AND PYSTATUS = 'ST001' (ACTIVE): 164 rows. Do NOT widen this to every status whose PYCODMAS ST row carries PYDOPPRO = 'Y' - that also admits ST008 NEW JOINED and reports 166, which is not this organisation's definition of active headcount (owner decision, 2026-10-22). A PYSTATUS = 'ST001' condition is therefore required, and a PYDOPPRO join is not.
+Use this only for questions about the present. For a past period, use the "Employed during a period" rule instead: do not drop people who left later.
+
+-- [Employed during a period / on a day]
+An employee counts for a period or a day only inside their employment window. For a day d:
+`e.PYCOMCDE = '200' AND TRUNC(e.PYJOINDT) <= d AND (e.PYSTATUS NOT IN ('ST004','ST005','ST006','ST010') OR d <= TRUNC(e.PYSTDATE))`
+(ST004 resigned, ST005 terminated, ST006 suspended, ST010 on hold; PYSTDATE is the date that status took effect.)
+For a whole period [p_start, p_end]:
+`  e.PYJOINDT <= p_end AND (e.PYSTATUS NOT IN ('ST004','ST005','ST006','ST010') OR e.PYSTDATE >= p_start)`
+PYSTDATE is an end date ONLY for ST004 / ST005 / ST006 / ST010. For every other status the person is still employed; never end their window at PYSTDATE.
+
+-- [Division, department, designation]
+Division = PYEMPMAS.PYGRDCDE (GR codes).
+Department = PYEMPMAS.PYDIVCDE (DV codes).
+Designation (job title, as HR's reports show it) = NVL(e.FUN_DESIG_NAME, dg.PYCODDES), where dg decodes PYEMPMAS.PYDESCDE (DG codes). FUN_DESIG_NAME is filled for every current employee and empty for most former ones. The DG name alone is a rank ("Executive", "Junior Executive"); use it alone only for rank or grade questions.
+Decode each code with PYCODMAS c ON c.PYCOMCDE = '999' AND c.PYHDRCDE = '<GR|DV|DG>' AND c.PYHDRCDE || c.PYSOFCDE = <code column>, and return c.PYCODDES (the name), not the code, unless codes are asked for. Never join on PYSOFCDE alone.
+
+-- [Averages per group]
+"Average X per <group>" averages over every employee in the group who was employed in the period (rule 2), counting 0 for employees with no X. Build it as:
+the employee list;
+LEFT JOIN the per-employee counts;
+AVG(NVL(cnt, 0)).
+Never average only over employees who have at least one event.
+
+-- [Oracle date patterns and speed]
+Build calendars as SELECT DATE 'yyyy-mm-dd' + LEVEL - 1 AS d FROM DUAL CONNECT BY LEVEL <= n.
+Never use CONNECT BY over table rows. To expand a from/to range, join the calendar with d BETWEEN TRUNC(from_col) AND TRUNC(to_col).
+Filter PYACSLOG first with LOGDTIME >= DATE '…' AND LOGDTIME < DATE '…', and aggregate it per employee per day before joining anything.
+
+-- [Leave days and leave categories]
+-Count leave per distinct day. Join a calendar: day d is a leave day of employee emp when a PYLEVAPR row has PYCOMCDE = '200' AND PYEMPCDE = emp AND d BETWEEN TRUNC(PYSTRDTE) AND TRUNC(PYCLSDTE). PYFRMDTE..PYENDDTE is the requested range; never use it for days taken.
+- Category = PYLEVCDE: LV001 annual, LV003 medical, LV013 casual, LV002 special with pay, LV014 special without pay, LV006 / LV007 maternity.
+-"Total leave" (HR report) = LV001 + LV003 + LV013 + LV002 days only. "On leave" days = all leave codes.
+- Leave utilisation % = total leave (as just defined) / 44 * 100. The yearly entitlement is 44 days: 20 annual + 14 medical + 10 casual.
+- Count calendar days by default. Count working days only (rule 8) when the question asks for working days. HR's 2023 report counted working days; its 2024 report counted calendar days.

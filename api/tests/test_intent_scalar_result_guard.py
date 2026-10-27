@@ -114,7 +114,7 @@ def test_a_scalar_result_leaves_a_single_row_question_alone():
         available=True, row_count=1, columns=("PYEMPNAM", "DESIGNATION"),
     )
     out, notes = normalize(_reuse(), has_history=True, previous_result=one_employee,
-                           question="what is their designation?",
+                           question="what is their designation in these rows?",
                            previous_question="show me employee 000323")
     assert out.route == "previous_result_action"
     assert "answer_result_too_small_rerouted_to_sql" not in notes
@@ -127,7 +127,7 @@ def test_a_MANY_row_result_is_never_rerouted_by_this_guard():
     result, and its wording trips needs_multiple_rows(). Only row_count decides.
     """
     out, notes = normalize(_reuse(), has_history=True, previous_result=MANY,
-                           question="which one has the most?")
+                           question="which one has the most among these rows?")
     assert out.route == "previous_result_action"
     assert "answer_result_too_small_rerouted_to_sql" not in notes
 
@@ -159,14 +159,15 @@ def test_it_does_nothing_when_there_is_no_previous_result():
 
 def test_a_dependent_relation_survives_the_reroute():
     """
-    The reroute must not relabel a refinement as a bare continuation: relation
-    drives what history SQL generation is allowed to see (context_policy), so
-    flattening it would change the prompt as well as the route.
+    The reroute must not relabel a dependent relation: relation drives what
+    history SQL generation is allowed to see (context_policy), so changing it
+    would change the prompt as well as the route. `correction` is the probe
+    because it differs from the reroute's own fallback (`follow_up`).
     """
-    out, _ = normalize(_reuse(relation="refinement"), has_history=True,
+    out, _ = normalize(_reuse(relation="correction"), has_history=True,
                        previous_result=SCALAR, question="and the least?")
     assert out.route == "sql_query"
-    assert out.relation == "refinement"
+    assert out.relation == "correction"
 
 
 def test_the_mirror_guard_still_works():

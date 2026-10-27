@@ -18,3 +18,16 @@ from pathlib import Path
 _API_DIR = Path(__file__).resolve().parents[1]
 if str(_API_DIR) not in sys.path:
     sys.path.insert(0, str(_API_DIR))
+
+
+# Synthetic test turns must not appear in the production diagnostic records.
+# Diagnostic tests explicitly enable the feature and use a temporary directory.
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _disable_intent_diagnostics_in_tests(monkeypatch):
+    monkeypatch.setenv("INTENT_DIAGNOSTICS_ENABLED", "false")
+    config = sys.modules.get("app.core.config")
+    if config is not None:
+        monkeypatch.setattr(config.settings, "intent_diagnostics_enabled", False)

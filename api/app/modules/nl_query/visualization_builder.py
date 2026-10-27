@@ -63,6 +63,7 @@ from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import langfuse_tracing
 from app.core.llm_factory import get_chat
 
 logger = logging.getLogger(__name__)
@@ -349,6 +350,8 @@ async def _pick_viz_type(
         # cancellation has a chance of actually reaching Ollama — see
         # sql_generator.py's node for the fuller explanation.
         parts: list[str] = []
+        # Names this model call in Langfuse traces (no effect on the request).
+        langfuse_tracing.label_next_call("chart_type_pick")
         async for chunk in llm.astream([
             SystemMessage(content=_VIZ_PICK_SYSTEM_PROMPT),
             HumanMessage(content=prompt),

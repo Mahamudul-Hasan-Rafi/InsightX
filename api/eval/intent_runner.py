@@ -28,7 +28,7 @@ CASE FORMAT — eval/datasets/intent_gold.jsonl, one JSON object per line
     "glossary_terms": [],
     "question": "which district has the most?",
     "expected": {"route": "previous_result_action",
-                 "relation": "continuation",          # optional
+                 "relation": "follow_up",             # optional
                  "result_operation": "answer"}        # optional
   }
 
@@ -165,6 +165,7 @@ def score(records: list[dict[str, Any]]) -> dict[str, Any]:
         "route_macro_f1": macro_f1,
         "relation_accuracy": _field_accuracy("relation"),
         "result_operation_accuracy": _field_accuracy("result_operation"),
+        "previous_filters_accuracy": _field_accuracy("previous_filters"),
         "per_route": per_route,
         "confusion": {k: dict(v) for k, v in confusion.items()},
         "valid_output_rate": sum(1 for r in records if r.get("valid", True)) / n if n else 0.0,
@@ -183,8 +184,15 @@ def render_markdown(sc: dict[str, Any], meta: dict[str, Any]) -> str:
         f"- model: `{meta.get('model')}` · prompt: `{meta.get('prompt_version')}` · history turns: {meta.get('history_turns')}",
         f"- cases: {sc['cases']} · route accuracy {pct(sc['route_accuracy'])} · macro-F1 {pct(sc['route_macro_f1'])}",
         f"- relation accuracy {pct(sc['relation_accuracy'])} · result-operation accuracy {pct(sc['result_operation_accuracy'])}",
+        f"- previous-filter accuracy {pct(sc['previous_filters_accuracy'])}",
         f"- valid output {pct(sc['valid_output_rate'])} · escalated {pct(sc['escalation_rate'])}",
         f"- latency p50/p90/p95: {sc['latency_ms']['p50']:.0f} / {sc['latency_ms']['p90']:.0f} / {sc['latency_ms']['p95']:.0f} ms",
+        (f"- pacing: {meta.get('pause_s')}s between cases · up to {meta.get('attempts')} attempts per case"
+         if meta.get("pause_s") is not None else "- pacing: none"),
+        ("- **CLEAN RUN** — every case decided by the model, no provider errors"
+         if meta.get("clean", True) else
+         f"- **UNCLEAN RUN — DO NOT REPORT** — provider errors survived on: "
+         f"{', '.join(meta.get('unclean_cases') or [])}"),
         "",
         "| route | precision | recall | F1 | support |",
         "|---|---|---|---|---|",
@@ -241,21 +249,21 @@ def front_end_decision(case: dict[str, Any]) -> Optional[dict[str, Any]]:
     kind = deterministic_conversational(question)
     if kind:
         return {"route": "conversational",
-                "relation": "continuation" if case.get("history") else "new_topic"}
+                "relation": "follow_up" if case.get("history") else "new_topic"}
     if not (case.get("history") or []) and is_pure_reference(question):
         return {"route": "clarification_required", "relation": "new_topic"}
     if is_vague_request(question):
         return {"route": "clarification_required",
-                "relation": "continuation" if case.get("history") else "new_topic"}
+                "relation": "follow_up" if case.get("history") else "new_topic"}
     if is_negative_feedback(question):
         # Criticism with nothing to act on: no query answers "you are wrong", so
         # the only useful reply asks what was wrong. _clarify() in production.
         return {"route": "clarification_required",
                 "relation": "correction" if case.get("history") else "new_topic"}
     if available and detect_viz_only_request(question):
-        return {"route": "previous_result_action", "relation": "continuation", "result_operation": "rerender"}
+        return {"route": "previous_result_action", "relation": "follow_up", "result_operation": "rerender"}
     if available and detect_export_format(question) and _heuristic_export_only(question):
-        return {"route": "previous_result_action", "relation": "continuation", "result_operation": "export"}
+        return {"route": "previous_result_action", "relation": "follow_up", "result_operation": "export"}
     return None
 
 
@@ -304,11 +312,29 @@ async def replay(case: dict[str, Any], *, variant: str, tenant_id: str, db: Any)
         glossary_terms=case.get("glossary_terms") or (),
     )
     valid = decision.lightweight is not None and decision.lightweight.contract is not None
-    return _record(case, _pred(decision.contract), started, valid=valid, escalated=bool(decision.escalation_reasons))
+    rec = _record(case, _pred(decision.contract), started, valid=valid, escalated=bool(decision.escalation_reasons))
+    # Provenance, so an escalation or a misroute in a run can be explained from
+    # the result file alone (the same three facts chat_messages now stores).
+    light = decision.lightweight.contract if decision.lightweight else None
+    rec.update(source=decision.source, escalation_reasons=list(decision.escalation_reasons),
+               notes=list(decision.notes),
+               light_predicted=_pred(light) if light is not None else {},
+               light_validation=decision.lightweight.validation if decision.lightweight else None,
+               light_model=decision.lightweight.model if decision.lightweight else None,
+               verifier_validation=decision.verifier.validation if decision.verifier else None,
+               verifier_model=decision.verifier.model if decision.verifier else None)
+    return rec
 
 
 def _pred(contract) -> dict[str, Any]:
-    return {"route": contract.route, "relation": contract.relation, "result_operation": contract.result_operation}
+    return {
+        "route": contract.route,
+        "relation": contract.relation,
+        "result_operation": contract.result_operation,
+        "previous_filters": contract.previous_filters,
+        "presentation_action": contract.presentation_action,
+        "analytical_operations": list(contract.analytical_operations),
+    }
 
 
 def _record(case, predicted, started, *, valid, escalated) -> dict[str, Any]:
@@ -316,6 +342,27 @@ def _record(case, predicted, started, *, valid, escalated) -> dict[str, Any]:
         "id": case["id"], "expected": case["expected"], "predicted": predicted,
         "latency_ms": int((time.perf_counter() - started) * 1000), "valid": valid, "escalated": escalated,
     }
+
+
+_INFRA_FAILURES = ("unavailable", "timeout")
+
+
+def _infra_failed(rec: dict[str, Any]) -> bool:
+    """True when a model call failed for transport reasons (rate limit, timeout).
+
+    Such a record describes the PROVIDER, not the classifier: the turn silently
+    falls through to the verifier/fallback path, so its route is not evidence
+    about the prompt version under test.
+    """
+    return (rec.get("light_validation") in _INFRA_FAILURES
+            or rec.get("verifier_validation") in _INFRA_FAILURES)
+
+
+def _infra_reason(rec: dict[str, Any]) -> str:
+    bits = [f"{stage}={rec.get(f'{stage}_validation')}"
+            for stage in ("light", "verifier")
+            if rec.get(f"{stage}_validation") in _INFRA_FAILURES]
+    return ", ".join(bits) or "provider error"
 
 
 async def _amain(args: argparse.Namespace) -> int:
@@ -333,15 +380,60 @@ async def _amain(args: argparse.Namespace) -> int:
     if args.history_turns is not None:
         settings.intent_history_turns = args.history_turns
 
+    # Resume support: keep the prior run's records for every case we are not
+    # replaying, so filling a provider-error gap yields a COMPLETE scorecard
+    # rather than a second partial one (contract_runner's checkpoint rule).
+    prior: dict[str, dict[str, Any]] = {}
+    if args.merge_into:
+        prior_doc = json.loads(Path(args.merge_into).read_text(encoding="utf-8"))
+        prior = {r["id"]: r for r in prior_doc.get("records", [])}
+        print(f"merging into {args.merge_into} ({len(prior)} prior records)")
+    if args.case:
+        wanted = set(args.case)
+        missing = wanted - {c["id"] for c in cases}
+        if missing:
+            print(f"unknown case id(s): {', '.join(sorted(missing))}", file=sys.stderr)
+            return 2
+        cases = [c for c in cases if c["id"] in wanted]
+        print(f"replaying {len(cases)} case(s): {', '.join(c['id'] for c in cases)}")
+
     records = []
+    unclean: list[str] = []
     async with AsyncSessionLocal() as db:
-        for case in cases:
-            records.append(await replay(case, variant=args.variant, tenant_id=args.tenant, db=db))
+        for i, case in enumerate(cases):
+            if i and args.pause:
+                await asyncio.sleep(args.pause)
+            rec = await replay(case, variant=args.variant, tenant_id=args.tenant, db=db)
+            # A 429/timeout is provider health, NOT the classifier's judgment.
+            # Scoring such a record measures the fallback path instead of the
+            # thing under test, so retry it with backoff before accepting it.
+            for attempt in range(2, args.attempts + 1):
+                if not _infra_failed(rec):
+                    break
+                delay = args.retry_backoff * (attempt - 1)
+                print(f"  {case['id']}: {_infra_reason(rec)} — retry {attempt}/{args.attempts} "
+                      f"in {delay:.0f}s", file=sys.stderr, flush=True)
+                await asyncio.sleep(delay)
+                rec = await replay(case, variant=args.variant, tenant_id=args.tenant, db=db)
+            if _infra_failed(rec):
+                unclean.append(case["id"])
+            records.append(rec)
+
+    if prior:
+        # Replayed records win; everything else carries over, then the combined
+        # set is re-scored as a whole.
+        replayed = {r["id"] for r in records}
+        merged = [r for r in prior.values() if r["id"] not in replayed] + records
+        order = {c["id"]: i for i, c in enumerate(load_cases(Path(args.dataset)))}
+        records = sorted(merged, key=lambda r: order.get(r["id"], 1 << 30))
+        unclean = [r["id"] for r in records if _infra_failed(r)]
 
     meta = {
         "variant": args.variant, "model": settings.intent_model, "prompt_version": PROMPT_VERSION,
         "history_turns": settings.intent_history_turns, "dataset": str(args.dataset),
         "ran_at": datetime.now(timezone.utc).isoformat(),
+        "pause_s": args.pause, "attempts": args.attempts,
+        "clean": not unclean, "unclean_cases": unclean,
     }
     sc = score(records)
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -351,6 +443,12 @@ async def _amain(args: argparse.Namespace) -> int:
     base.with_suffix(".md").write_text(render_markdown(sc, meta), encoding="utf-8")
     print(render_markdown(sc, meta))
     print(f"Written: {base.with_suffix('.json')}")
+    if unclean:
+        print(f"\nUNCLEAN RUN — {len(unclean)} case(s) still hit provider errors after "
+              f"{args.attempts} attempts: {', '.join(unclean)}", file=sys.stderr)
+        print("The scores above measure the fallback path, not the classifier. "
+              "Do not report them.", file=sys.stderr)
+        return 3
     return 0
 
 
@@ -361,6 +459,17 @@ def main() -> int:
     p.add_argument("--tenant", default="InsightX", help="Tenant whose model configuration is used.")
     p.add_argument("--model", help="Override settings.intent_model for this run.")
     p.add_argument("--history-turns", type=int, help="Override settings.intent_history_turns for this run.")
+    p.add_argument("--pause", type=float, default=2.0,
+                   help="Seconds between cases, to stay under provider rate limits.")
+    p.add_argument("--attempts", type=int, default=4,
+                   help="Attempts per case when a model call fails on rate limit/timeout.")
+    p.add_argument("--retry-backoff", type=float, default=20.0,
+                   help="Backoff seconds, multiplied by the attempt number.")
+    p.add_argument("--case", nargs="*",
+                   help="Replay only these case ids (use with --merge-into to fill a gap).")
+    p.add_argument("--merge-into",
+                   help="Prior results JSON; re-run cases replace their old records and the "
+                        "whole set is re-scored, so a topped-up run is still a complete one.")
     return asyncio.run(_amain(p.parse_args()))
 
 

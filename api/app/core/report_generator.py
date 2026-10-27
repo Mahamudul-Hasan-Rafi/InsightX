@@ -49,6 +49,7 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from app.core import langfuse_tracing
 from app.core.chart_renderer import render_visualization_png
 from app.core.llm_factory import get_chat
 
@@ -130,18 +131,25 @@ async def generate_synthesis(
     )
 
     try:
-        llm = await get_chat(
-            purpose="narrative",
-            tenant_id=tenant_id,
-            db=db,
-            temperature=0.3,
-            num_predict=1024,
-        )
-        response = await llm.ainvoke([
-            SystemMessage(content=_SYNTHESIS_SYSTEM_PROMPT),
-            HumanMessage(content=body),
-        ])
-        text = (response.content or "").strip()
+        # Langfuse: a named trace for the insight-report synthesis; the model
+        # call is recorded inside it through the llm_factory seam.
+        with langfuse_tracing.trace_operation(
+            "insight-report-synthesis", tags=("report",),
+            input={"turn_count": len(turns)}, metadata={"tenant_id": tenant_id},
+        ) as lf_op:
+            llm = await get_chat(
+                purpose="narrative",
+                tenant_id=tenant_id,
+                db=db,
+                temperature=0.3,
+                num_predict=1024,
+            )
+            response = await llm.ainvoke([
+                SystemMessage(content=_SYNTHESIS_SYSTEM_PROMPT),
+                HumanMessage(content=body),
+            ])
+            text = (response.content or "").strip()
+            lf_op.set_output(text)
         if text:
             return text
         raise ValueError("Model returned an empty synthesis")

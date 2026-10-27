@@ -106,7 +106,7 @@ def test_composition_records_every_block(monkeypatch):
     comp = out["prompt_composition"]
     assert set(comp) == {"schema", "joins", "rules", "grounding", "few_shot", "known_mistakes",
                          "glossary", "history", "retry", "critic", "total", "context_mode",
-                         "selected_tables"}
+                         "selected_tables", "system", "base", "dialect"}
     assert comp["few_shot"] == len("FEW SHOT BLOCK") and comp["glossary"] == len("GLOSSARY")
     assert comp["rules"] > 0 and comp["joins"] > 0 and comp["retry"] > 0 and comp["critic"] > 0
     assert comp["selected_tables"] == 2 and comp["context_mode"] == "full"

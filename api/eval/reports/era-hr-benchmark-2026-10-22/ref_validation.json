@@ -1,0 +1,2345 @@
+[
+ {
+  "id": "H01",
+  "category": "easy",
+  "grade_kind": "values",
+  "tags": [
+   "code-domain:CT"
+  ],
+  "domains": [
+   "employee"
+  ],
+  "tables": [
+   "PYEMPMAS"
+  ],
+  "question": "List all employees currently in the Officer category.",
+  "status": "ok",
+  "ms": 173,
+  "row_count": 479,
+  "columns": [
+   "pyempcde",
+   "pyempnam"
+  ],
+  "hash": "c8fc67063ecdacc9"
+ },
+ {
+  "id": "H02",
+  "category": "easy",
+  "grade_kind": "values",
+  "tags": [
+   "code-domain:DG",
+   "code-domain:DV",
+   "company-code-trap"
+  ],
+  "domains": [
+   "employee"
+  ],
+  "tables": [
+   "PYCODMAS",
+   "PYEMPMAS"
+  ],
+  "question": "What is employee 000032's designation and division?",
+  "status": "ok",
+  "ms": 127,
+  "row_count": 1,
+  "columns": [
+   "pyempcde",
+   "pyempnam",
+   "designation",
+   "division"
+  ],
+  "hash": "607ac9e1655e4a2e"
+ },
+ {
+  "id": "H03",
+  "category": "easy",
+  "grade_kind": "values",
+  "tags": [],
+  "domains": [
+   "employee"
+  ],
+  "tables": [
+   "PYEMPMAS",
+   "PYJOINDT"
+  ],
+  "question": "How many employees joined the company in 2020?",
+  "status": "ok",
+  "ms": 8,
+  "row_count": 1,
+  "columns": [
+   "joiners_2020"
+  ],
+  "hash": "1d0678c7b3afd191"
+ },
+ {
+  "id": "H04",
+  "category": "easy",
+  "grade_kind": "values",
+  "tags": [
+   "code-domain:LV"
+  ],
+  "domains": [
+   "other"
+  ],
+  "tables": [
+   "PYCODMAS"
+  ],
+  "question": "List all leave types and their yearly day entitlement.",
+  "status": "ok",
+  "ms": 99,
+  "row_count": 16,
+  "columns": [
+   "leave_code",
+   "leave_name",
+   "annual_entitlement_days"
+  ],
+  "hash": "7ebfc3ef1391ea70"
+ },
+ {
+  "id": "H05",
+  "category": "easy",
+  "grade_kind": "values",
+  "tags": [],
+  "domains": [
+   "attendance"
+  ],
+  "tables": [
+   "PYACSENY"
+  ],
+  "question": "Show all approved out-of-station duty applications for employee 000076.",
+  "status": "ok",
+  "ms": 20,
+  "row_count": 78,
+  "columns": [
+   "reason_code",
+   "pydatfrm",
+   "pydateto",
+   "applicant_remarks"
+  ],
+  "hash": "fd3d36429f6d7235"
+ },
+ {
+  "id": "H06",
+  "category": "easy",
+  "grade_kind": "values",
+  "tags": [
+   "ambiguous"
+  ],
+  "domains": [
+   "attendance"
+  ],
+  "tables": [
+   "PYATTSDL"
+  ],
+  "question": "What is the late-arrival cutoff time for the SC001 schedule as of March 2024?",
+  "status": "ok",
+  "ms": 9,
+  "row_count": 1,
+  "columns": [
+   "pysdlcde",
+   "pystrtim",
+   "pyendtim",
+   "pylattim"
+  ],
+  "hash": "5b66b536fc736308"
+ },
+ {
+  "id": "H07",
+  "category": "easy",
+  "grade_kind": "values",
+  "tags": [],
+  "domains": [
+   "other"
+  ],
+  "tables": [
+   "PYERRLOG"
+  ],
+  "question": "How many payroll processing errors mention 'Attendance Not Found'?",
+  "status": "ok",
+  "ms": 8,
+  "row_count": 1,
+  "columns": [
+   "error_count"
+  ],
+  "hash": "640451e4322201d5"
+ },
+ {
+  "id": "H08",
+  "category": "medium",
+  "grade_kind": "values",
+  "tags": [],
+  "domains": [
+   "absent",
+   "attendance",
+   "employee"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "LOGDTIME",
+   "PYACSLOG",
+   "PYATTSDL",
+   "PYEMPMAS",
+   "PYHOLTAB",
+   "PYMOVDTL"
+  ],
+  "question": "What is the total number of late arrivals recorded across all employees in 2023?",
+  "status": "ok",
+  "ms": 2099,
+  "row_count": 1,
+  "columns": [
+   "total_late_arrivals"
+  ],
+  "hash": "158a8aa51b61d074"
+ },
+ {
+  "id": "H09",
+  "category": "medium",
+  "grade_kind": "values",
+  "tags": [],
+  "domains": [
+   "leave"
+  ],
+  "tables": [
+   "PYAPPDTE",
+   "PYLEVAPR"
+  ],
+  "question": "Which employee had the most approved leave applications in 2022?",
+  "status": "ok",
+  "ms": 48,
+  "row_count": 1,
+  "columns": [
+   "pyempcde",
+   "approved_leaves"
+  ],
+  "hash": "db1c0e50714a0c7b"
+ },
+ {
+  "id": "H11",
+  "category": "medium",
+  "grade_kind": "values",
+  "tags": [],
+  "domains": [
+   "leave"
+  ],
+  "tables": [
+   "PYLEVMST"
+  ],
+  "question": "What is the total encashable leave balance currently held across all employees?",
+  "status": "ok",
+  "ms": 9,
+  "row_count": 1,
+  "columns": [
+   "total_encashable_balance"
+  ],
+  "hash": "7b6e9fb59526f362"
+ },
+ {
+  "id": "H12",
+  "category": "medium",
+  "grade_kind": "values",
+  "tags": [
+   "result-metadata-fabricated"
+  ],
+  "domains": [
+   "attendance"
+  ],
+  "tables": [
+   "PYCSTALL"
+  ],
+  "question": "How many rows in PYCSTALL have an invalid company code?",
+  "status": "ok",
+  "ms": 39,
+  "row_count": 1,
+  "columns": [
+   "anomalous_rows"
+  ],
+  "hash": "67c5ec182d4c5ceb"
+ },
+ {
+  "id": "H13",
+  "category": "medium",
+  "grade_kind": "values",
+  "tags": [],
+  "domains": [
+   "absent",
+   "attendance",
+   "employee",
+   "leave"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "DAYS",
+   "DUAL",
+   "P",
+   "PUNCHES",
+   "PYACSLOG",
+   "PYATTSDL",
+   "PYEMPMAS",
+   "PYHOLTAB",
+   "PYLEVAPR",
+   "PYMOVDTL",
+   "WORK_DAYS"
+  ],
+  "question": "How many days was employee 000241 late in 2023, and how many days was he absent?",
+  "status": "ok",
+  "ms": 176,
+  "row_count": 1,
+  "columns": [
+   "late_days",
+   "absent_days"
+  ],
+  "hash": "df2283c32ab94e24"
+ },
+ {
+  "id": "H14",
+  "category": "medium",
+  "grade_kind": "values",
+  "tags": [
+   "empty-by-data"
+  ],
+  "domains": [
+   "employee"
+  ],
+  "tables": [
+   "PYEMPMAS"
+  ],
+  "question": "Which employees have never been assigned a bank account number on file?",
+  "status": "ok",
+  "ms": 4,
+  "row_count": 0,
+  "columns": [
+   "pyempcde",
+   "pyempnam"
+  ],
+  "hash": "4f53cda18c2baa0c"
+ },
+ {
+  "id": "H15",
+  "category": "medium",
+  "grade_kind": "values",
+  "tags": [],
+  "domains": [
+   "leave"
+  ],
+  "tables": [
+   "PYLEVDTL"
+  ],
+  "question": "What percentage of leave applications in PYLEVDTL were cancelled?",
+  "status": "ok",
+  "ms": 10,
+  "row_count": 1,
+  "columns": [
+   "pct_cancelled"
+  ],
+  "hash": "23ece6f23d6e41ba"
+ },
+ {
+  "id": "H16",
+  "category": "hard",
+  "grade_kind": "values",
+  "tags": [
+   "code-domain:DG",
+   "company-code-trap"
+  ],
+  "domains": [
+   "employee",
+   "leave"
+  ],
+  "tables": [
+   "PYCODMAS",
+   "PYEMPMAS",
+   "PYLEVMST"
+  ],
+  "question": "Show the full name, current designation, and current leave balance for employee 000010.",
+  "status": "ok",
+  "ms": 11,
+  "row_count": 4,
+  "columns": [
+   "pyempnam",
+   "designation",
+   "pylevcde",
+   "pyyrlbal"
+  ],
+  "hash": "05ebcdabc742f0b0"
+ },
+ {
+  "id": "H17",
+  "category": "hard",
+  "grade_kind": "values",
+  "tags": [
+   "code-domain:DG",
+   "code-domain:GR"
+  ],
+  "domains": [
+   "absent",
+   "attendance",
+   "employee",
+   "leave"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "ABSENT_DAYS",
+   "DAYS",
+   "DUAL",
+   "PUNCH_DAYS",
+   "PYACSLOG",
+   "PYCODMAS",
+   "PYEMPMAS",
+   "PYHOLTAB",
+   "PYLEVAPR"
+  ],
+  "question": "For every employee absent at least once in 2023, show their designation and division.",
+  "status": "ok",
+  "ms": 4274,
+  "row_count": 85,
+  "columns": [
+   "pyempcde",
+   "pyempnam",
+   "designation",
+   "division",
+   "absent_days"
+  ],
+  "hash": "9f3d85511a1b960b"
+ },
+ {
+  "id": "H18",
+  "category": "hard",
+  "grade_kind": "values",
+  "tags": [
+   "result-metadata-fabricated",
+   "code-domain:CT"
+  ],
+  "domains": [
+   "absent",
+   "employee"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "PYEMPMAS"
+  ],
+  "question": "For each employee category, what is the total number of approved absence applications?",
+  "status": "ok",
+  "ms": 23,
+  "row_count": 2,
+  "columns": [
+   "pycatcde",
+   "approved_absences"
+  ],
+  "hash": "3ae2d077b9e12f7d"
+ },
+ {
+  "id": "H20",
+  "category": "hard",
+  "grade_kind": "values",
+  "tags": [
+   "padded-code-join"
+  ],
+  "domains": [
+   "absent",
+   "attendance"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "PYACSLOG"
+  ],
+  "question": "Which employees had a late-arrival waiver in PYACSLOG that coincides with an approved outstation-duty absence?",
+  "status": "ok",
+  "ms": 2155,
+  "row_count": 2000,
+  "columns": [
+   "employee_code",
+   "reason",
+   "absent_from",
+   "absent_to"
+  ],
+  "hash": "c9d469d7e0553313"
+ },
+ {
+  "id": "H21",
+  "category": "hard",
+  "grade_kind": "values",
+  "tags": [
+   "misleading-column-name"
+  ],
+  "domains": [
+   "leave"
+  ],
+  "tables": [
+   "PYAPPDTE",
+   "PYLEVDTL"
+  ],
+  "question": "What is the total number of approved leave applications per division in 2022?",
+  "status": "ok",
+  "ms": 58,
+  "row_count": 25,
+  "columns": [
+   "division_code",
+   "approved_leave_records"
+  ],
+  "hash": "f53113831df18ecc"
+ },
+ {
+  "id": "H22",
+  "category": "hard",
+  "grade_kind": "values",
+  "tags": [
+   "result-metadata-fabricated"
+  ],
+  "domains": [
+   "employee",
+   "leave"
+  ],
+  "tables": [
+   "PYFNDPRF",
+   "PYLEVMST"
+  ],
+  "question": "List employees who have a Provident Fund record but no current leave balance record.",
+  "status": "ok",
+  "ms": 48,
+  "row_count": 22,
+  "columns": [
+   "pyempcde"
+  ],
+  "hash": "fbef2afe5e049eb8"
+ },
+ {
+  "id": "H23",
+  "category": "hard",
+  "grade_kind": "values",
+  "tags": [
+   "reference-questionable",
+   "code-domain:LG"
+  ],
+  "domains": [
+   "employee"
+  ],
+  "tables": [
+   "PYEMPMAS",
+   "PYEXTCUR"
+  ],
+  "question": "For each recorded language skill, list the employee's name and current designation.",
+  "status": "ok",
+  "ms": 137,
+  "row_count": 15,
+  "columns": [
+   "language",
+   "pyempnam",
+   "pydescde"
+  ],
+  "hash": "3b2ae4f0ba894024"
+ },
+ {
+  "id": "H24",
+  "category": "hard",
+  "grade_kind": "values",
+  "tags": [
+   "code-domain:LG"
+  ],
+  "domains": [
+   "absent",
+   "attendance",
+   "employee"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "LOGDTIME",
+   "PYACSLOG",
+   "PYATTSDL",
+   "PYEMPMAS",
+   "PYEXTCUR",
+   "PYHOLTAB",
+   "PYMOVDTL"
+  ],
+  "question": "Which employees have both 'Excellent' English proficiency and more than 5 late arrivals in 2023?",
+  "status": "ok",
+  "ms": 1664,
+  "row_count": 2,
+  "columns": [
+   "pyempcde",
+   "pyempnam",
+   "late_count"
+  ],
+  "hash": "b9eee801b35e47e0"
+ },
+ {
+  "id": "H25",
+  "category": "hard",
+  "grade_kind": "values",
+  "tags": [],
+  "domains": [
+   "employee"
+  ],
+  "tables": [
+   "PYEMPMAS",
+   "PYGRWHDR"
+  ],
+  "question": "Compare each employee's designation currently on file against the designation recorded in their most recent HR change record \u2014 flag any mismatches.",
+  "status": "ok",
+  "ms": 33,
+  "row_count": 91,
+  "columns": [
+   "pyempcde",
+   "pyempnam",
+   "current_designation",
+   "last_change_designation"
+  ],
+  "hash": "131311764d8755d3"
+ },
+ {
+  "id": "H27",
+  "category": "hard",
+  "grade_kind": "values",
+  "tags": [],
+  "domains": [
+   "employee"
+  ],
+  "tables": [
+   "PYEMPMAS",
+   "PYGRWHDR"
+  ],
+  "question": "Which employees currently hold a different grade than what's recorded in their most recent HR change record?",
+  "status": "ok",
+  "ms": 31,
+  "row_count": 1,
+  "columns": [
+   "pyempcde",
+   "pyempnam",
+   "current_grade",
+   "last_change_grade"
+  ],
+  "hash": "4c19af9cb5983cc0"
+ },
+ {
+  "id": "H28",
+  "category": "hard",
+  "grade_kind": "values",
+  "tags": [
+   "question-reconstructed"
+  ],
+  "domains": [
+   "leave"
+  ],
+  "tables": [
+   "PYLEVSTD",
+   "PYLEVSTP"
+  ],
+  "question": "For each leave-approval policy document, does the required number of approval stages match how many stages are actually defined for it?",
+  "status": "ok",
+  "ms": 25,
+  "row_count": 1,
+  "columns": [
+   "pydocnum",
+   "pylevcat",
+   "required_stages",
+   "actual_stages_defined"
+  ],
+  "hash": "3695d26afef7a0e8"
+ },
+ {
+  "id": "H29",
+  "category": "hard",
+  "grade_kind": "values",
+  "tags": [
+   "company-code-trap"
+  ],
+  "domains": [
+   "absent",
+   "attendance",
+   "employee"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "LOGDTIME",
+   "PYACSLOG",
+   "PYATTSDL",
+   "PYCODMAS",
+   "PYEMPMAS",
+   "PYHOLTAB",
+   "PYMOVDTL"
+  ],
+  "question": "What is the average number of late arrivals in 2023, broken down by employee home district?",
+  "status": "ok",
+  "ms": 2087,
+  "row_count": 36,
+  "columns": [
+   "home_district",
+   "avg_late_arrivals"
+  ],
+  "hash": "03036bfea7508362"
+ },
+ {
+  "id": "H30",
+  "category": "hard",
+  "grade_kind": "values",
+  "tags": [
+   "code-domain:DG",
+   "company-code-trap"
+  ],
+  "domains": [
+   "attendance",
+   "employee"
+  ],
+  "tables": [
+   "PYACSENY",
+   "PYCODMAS",
+   "PYDATFRM",
+   "PYEMPMAS"
+  ],
+  "question": "Which employees had more than 30 total days of approved out-of-station duty in 2023, and what's their designation?",
+  "status": "ok",
+  "ms": 26,
+  "row_count": 39,
+  "columns": [
+   "pyempcde",
+   "pyempnam",
+   "designation",
+   "total_days"
+  ],
+  "hash": "26c037238beade70"
+ },
+ {
+  "id": "H31",
+  "category": "hard",
+  "grade_kind": "values",
+  "tags": [],
+  "domains": [
+   "absent",
+   "attendance"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "APPLY_DATE",
+   "PYACSENY",
+   "PYDATFRM"
+  ],
+  "question": "Compare full-day out-of-station duty applications against partial-day absence approvals per employee for 2022 \u2014 which employees used both?",
+  "status": "ok",
+  "ms": 37,
+  "row_count": 151,
+  "columns": [
+   "employee_code",
+   "outstation_duty_count",
+   "partial_absence_count"
+  ],
+  "hash": "f0646e90007d547b"
+ },
+ {
+  "id": "H32",
+  "category": "medium",
+  "grade_kind": "values",
+  "tags": [
+   "code-domain:LV"
+  ],
+  "domains": [
+   "leave"
+  ],
+  "tables": [
+   "PYLEVDTL"
+  ],
+  "question": "For each leave type, how many applications were approved, and what's the average number of days between the application date and the leave start date?",
+  "status": "ok",
+  "ms": 16,
+  "row_count": 18,
+  "columns": [
+   "pylevtyp",
+   "approved_applications",
+   "avg_days_advance_notice"
+  ],
+  "hash": "57532fd8f3ec16f5"
+ },
+ {
+  "id": "H33",
+  "category": "easy",
+  "grade_kind": "values",
+  "tags": [],
+  "domains": [
+   "other"
+  ],
+  "tables": [
+   "PYBNSDTL"
+  ],
+  "question": "List all bonus payments made to employee 000032, with amount and posting status.",
+  "status": "ok",
+  "ms": 40,
+  "row_count": 34,
+  "columns": [
+   "pybnscde",
+   "pybnsmon",
+   "pybnsyrs",
+   "pybnsamt",
+   "pypstflg"
+  ],
+  "hash": "3f4761f9c73a0d26"
+ },
+ {
+  "id": "H34",
+  "category": "real-world",
+  "grade_kind": "values",
+  "tags": [
+   "code-domain:ST",
+   "company-code-trap"
+  ],
+  "domains": [
+   "employee"
+  ],
+  "tables": [
+   "PYCODMAS",
+   "PYEMPMAS"
+  ],
+  "question": "How many employees are there in ERA currently?",
+  "status": "ok",
+  "ms": 13,
+  "row_count": 1,
+  "columns": [
+   "active_employee_count"
+  ],
+  "hash": "0d6fa3ecdc1107d5"
+ },
+ {
+  "id": "H36",
+  "category": "real-world",
+  "grade_kind": "values",
+  "tags": [
+   "question-parameterised"
+  ],
+  "domains": [
+   "employee",
+   "leave"
+  ],
+  "tables": [
+   "PYEMPMAS",
+   "PYLEVAPR",
+   "TARGET_EMPLOYEE"
+  ],
+  "question": "How many leave days did Mohammad Nazim Ullah take between 01-01-2024 and 31-12-2024?",
+  "status": "ok",
+  "ms": 18,
+  "row_count": 1,
+  "columns": [
+   "pyempnam",
+   "leave_days_taken"
+  ],
+  "hash": "16e74dfbba443f4a"
+ },
+ {
+  "id": "H37",
+  "category": "real-world",
+  "grade_kind": "values",
+  "tags": [
+   "question-parameterised",
+   "ambiguous",
+   "reference-questionable",
+   "oracle-pseudocolumn-blocked"
+  ],
+  "domains": [
+   "attendance"
+  ],
+  "tables": [
+   "CAL",
+   "DUAL",
+   "PYATTSDL",
+   "PYHOLTAB",
+   "PYWKNMAS",
+   "SCHED_DAYS"
+  ],
+  "question": "How many scheduled working hours are there between 01-01-2023 and 31-12-2023?",
+  "status": "ok",
+  "ms": 41,
+  "row_count": 1,
+  "columns": [
+   "scheduled_working_hours"
+  ],
+  "hash": "73d428e779cbc1ab"
+ },
+ {
+  "id": "H38",
+  "category": "real-world",
+  "grade_kind": "values",
+  "tags": [
+   "code-domain:ST",
+   "company-code-trap"
+  ],
+  "domains": [
+   "employee"
+  ],
+  "tables": [
+   "PYCODMAS",
+   "PYEMPMAS"
+  ],
+  "question": "Break down ERA's current employees by gender \u2014 how many are male and how many are female?",
+  "status": "ok",
+  "ms": 15,
+  "row_count": 2,
+  "columns": [
+   "pyempsex",
+   "employee_count"
+  ],
+  "hash": "b225a168f0517e62"
+ },
+ {
+  "id": "H39",
+  "category": "real-world",
+  "grade_kind": "values",
+  "tags": [
+   "oracle-pseudocolumn-blocked"
+  ],
+  "domains": [
+   "attendance"
+  ],
+  "tables": [
+   "DUAL",
+   "PYHOLTAB"
+  ],
+  "question": "How many working days are there between 01-01-2024 and 31-12-2024?",
+  "status": "ok",
+  "ms": 8,
+  "row_count": 1,
+  "columns": [
+   "working_days"
+  ],
+  "hash": "e490738d94d5c7b4"
+ },
+ {
+  "id": "H40",
+  "category": "real-world",
+  "grade_kind": "values",
+  "tags": [
+   "question-parameterised",
+   "code-domain:LV"
+  ],
+  "domains": [
+   "employee",
+   "leave"
+  ],
+  "tables": [
+   "PYEMPMAS",
+   "PYLEVAPR",
+   "TARGET_EMPLOYEE"
+  ],
+  "question": "How many distinct types of leave did Rahat Ahmed take between 01-01-2024 and 31-12-2024?",
+  "status": "ok",
+  "ms": 11,
+  "row_count": 1,
+  "columns": [
+   "distinct_leave_types"
+  ],
+  "hash": "119b714d831408db"
+ },
+ {
+  "id": "H41",
+  "category": "real-world",
+  "grade_kind": "values",
+  "tags": [
+   "question-parameterised",
+   "padded-code-join",
+   "reference-questionable"
+  ],
+  "domains": [
+   "attendance"
+  ],
+  "tables": [
+   "DAILY_LAST_OUT",
+   "PUNCHES",
+   "PYACSLOG"
+  ],
+  "question": "For employee 000030 in 2024, how many overtime days were there \u2014 split by days they stayed past 6:30 pm and past 9 pm?",
+  "status": "ok",
+  "ms": 10,
+  "row_count": 1,
+  "columns": [
+   "days_after_7pm",
+   "days_after_9pm",
+   "overtime_days"
+  ],
+  "hash": "e3853e0f7fd87c9e"
+ },
+ {
+  "id": "H42",
+  "category": "real-world",
+  "grade_kind": "values",
+  "tags": [
+   "question-parameterised",
+   "reference-questionable"
+  ],
+  "domains": [
+   "employee",
+   "leave"
+  ],
+  "tables": [
+   "LEAVE_TOTALS",
+   "PYEMPMAS",
+   "PYLEVAPR"
+  ],
+  "question": "Which employees used more than 80% of their leave entitlement in 2024, assuming a 44-day annual entitlement?",
+  "status": "ok",
+  "ms": 15,
+  "row_count": 9,
+  "columns": [
+   "pyempnam",
+   "total_leave",
+   "utilization_pct"
+  ],
+  "hash": "d066b0de771eb6f7"
+ },
+ {
+  "id": "H43",
+  "category": "attendance - Extremely Difficult",
+  "grade_kind": "values",
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested"
+  ],
+  "domains": [
+   "absent",
+   "attendance",
+   "employee",
+   "leave"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "AGG",
+   "CALC",
+   "CALENDAR",
+   "CODE_NAMES",
+   "DAY_FACTS",
+   "DAY_RAW",
+   "DUAL",
+   "EMPLOYEES",
+   "EMP_DAYS",
+   "EXCEPTION_DAYS",
+   "HOLIDAY_DAYS",
+   "LEAVE_DAYS",
+   "MOVEMENT_DAYS",
+   "PARAMS",
+   "PUNCHES",
+   "PYACSLOG",
+   "PYATTSDL",
+   "PYCODMAS",
+   "PYEMPMAS",
+   "PYHOLTAB",
+   "PYLEVAPR",
+   "PYMOVDTL",
+   "PYWKNMAS",
+   "SCHEDULE",
+   "SCHEDULE_RANKED",
+   "WEEKEND_DAYS"
+  ],
+  "question": "Give me the attendance details of everyone for 2024 \u2014 scheduled days, present days, absences, late count, worked hours, overtime and leave by category, exactly like the yearly attendance report.",
+  "status": "ok",
+  "ms": 9606,
+  "row_count": 189,
+  "columns": [
+   "employee id",
+   "employee name",
+   "designation",
+   "division",
+   "division name",
+   "department",
+   "department name",
+   "scheduled working days",
+   "present (days)",
+   "on leave (days)",
+   "absent (days)",
+   "scheduled working hours",
+   "actual worked hours",
+   "late count (days)",
+   "late hours",
+   "attendance rate %",
+   "absence %",
+   "avg. worked hours/day",
+   "avg. hours missed/day",
+   "avg late per month",
+   "avg late time per day",
+   "days stayed after 7:00 pm",
+   "days stayed after 9:00 pm",
+   "total overtime days",
+   "total overtime hours",
+   "avg. overtime hours/day",
+   "annual leave (20 days)",
+   "medical leave (14 days)",
+   "casual leave (10 days)",
+   "special leave",
+   "total leave",
+   "leave utilization rate %",
+   "avg_worked_hours_per_day",
+   "avg_missed_hours_per_day",
+   "overtime_hours_exact"
+  ],
+  "hash": "6f370bd6e20dc532"
+ },
+ {
+  "id": "H44",
+  "category": "attendance - Extremely Difficult",
+  "grade_kind": "values",
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "question-parameterised"
+  ],
+  "domains": [
+   "absent",
+   "attendance",
+   "employee",
+   "leave"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "CALENDAR",
+   "DAY_FACTS",
+   "DAY_RAW",
+   "DUAL",
+   "EMPLOYEES",
+   "EMP_DAYS",
+   "EXCEPTION_DAYS",
+   "HOLIDAY_DAYS",
+   "LEAVE_DAYS",
+   "MOVEMENT_DAYS",
+   "PARAMS",
+   "PUNCHES",
+   "PYACSLOG",
+   "PYATTSDL",
+   "PYEMPMAS",
+   "PYHOLTAB",
+   "PYLEVAPR",
+   "PYMOVDTL",
+   "PYWKNMAS",
+   "SCHEDULE",
+   "SCHEDULE_RANKED",
+   "TARGET_EMPLOYEE",
+   "WEEKEND_DAYS"
+  ],
+  "question": "How many times was Mohammad Nazim Ullah late in 2024, and what were his total late hours?",
+  "status": "ok",
+  "ms": 9228,
+  "row_count": 1,
+  "columns": [
+   "employee_code",
+   "employee_name",
+   "late_days",
+   "late_hours",
+   "avg_minutes_late_when_late"
+  ],
+  "hash": "3192c14858e4f971"
+ },
+ {
+  "id": "H45",
+  "category": "attendance - Extremely Difficult",
+  "grade_kind": "values",
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "question-parameterised"
+  ],
+  "domains": [
+   "absent",
+   "attendance",
+   "employee",
+   "leave"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "CALENDAR",
+   "DAY_FACTS",
+   "DAY_RAW",
+   "DUAL",
+   "EMPLOYEES",
+   "EMP_DAYS",
+   "EXCEPTION_DAYS",
+   "HOLIDAY_DAYS",
+   "LEAVE_DAYS",
+   "MOVEMENT_DAYS",
+   "PARAMS",
+   "PUNCHES",
+   "PYACSLOG",
+   "PYATTSDL",
+   "PYEMPMAS",
+   "PYHOLTAB",
+   "PYLEVAPR",
+   "PYMOVDTL",
+   "PYWKNMAS",
+   "SCHEDULE",
+   "SCHEDULE_RANKED",
+   "TARGET_EMPLOYEE",
+   "WEEKEND_DAYS"
+  ],
+  "question": "How many days was Mohammad Nazim Ullah absent in 2024, and on which dates?",
+  "status": "ok",
+  "ms": 8730,
+  "row_count": 1,
+  "columns": [
+   "employee_code",
+   "employee_name",
+   "absent_date",
+   "total_absent_days"
+  ],
+  "hash": "aeeb804cd983867f"
+ },
+ {
+  "id": "H46",
+  "category": "attendance - Extremely Difficult",
+  "grade_kind": "values",
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested"
+  ],
+  "domains": [
+   "absent",
+   "attendance",
+   "employee",
+   "leave"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "CALENDAR",
+   "DAY_FACTS",
+   "DAY_RAW",
+   "DUAL",
+   "EMPLOYEES",
+   "EMP_DAYS",
+   "EXCEPTION_DAYS",
+   "HOLIDAY_DAYS",
+   "LATE_TOTALS",
+   "LEAVE_DAYS",
+   "MOVEMENT_DAYS",
+   "PARAMS",
+   "PUNCHES",
+   "PYACSLOG",
+   "PYATTSDL",
+   "PYEMPMAS",
+   "PYHOLTAB",
+   "PYLEVAPR",
+   "PYMOVDTL",
+   "PYWKNMAS",
+   "RANKED",
+   "SCHEDULE",
+   "SCHEDULE_RANKED",
+   "WEEKEND_DAYS"
+  ],
+  "question": "Who was late the most in 2024? Give me the top 10.",
+  "status": "ok",
+  "ms": 9245,
+  "row_count": 10,
+  "columns": [
+   "late_rank",
+   "employee_code",
+   "employee_name",
+   "late_days",
+   "late_hours"
+  ],
+  "hash": "19abe044186489be"
+ },
+ {
+  "id": "H47",
+  "category": "attendance - Extremely Difficult",
+  "grade_kind": "values",
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested"
+  ],
+  "domains": [
+   "absent",
+   "attendance",
+   "employee",
+   "leave"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "CALENDAR",
+   "DAY_FACTS",
+   "DAY_RAW",
+   "DUAL",
+   "EMPLOYEES",
+   "EMP_DAYS",
+   "EXCEPTION_DAYS",
+   "HOLIDAY_DAYS",
+   "LEAVE_DAYS",
+   "MOVEMENT_DAYS",
+   "PARAMS",
+   "PUNCHES",
+   "PYACSLOG",
+   "PYATTSDL",
+   "PYEMPMAS",
+   "PYHOLTAB",
+   "PYLEVAPR",
+   "PYMOVDTL",
+   "PYWKNMAS",
+   "SCHEDULE",
+   "SCHEDULE_RANKED",
+   "WEEKEND_DAYS"
+  ],
+  "question": "Which employees had at least one absence in 2024?",
+  "status": "ok",
+  "ms": 8848,
+  "row_count": 52,
+  "columns": [
+   "employee_code",
+   "employee_name",
+   "absent_days"
+  ],
+  "hash": "c237701dcddea0b6"
+ },
+ {
+  "id": "H48",
+  "category": "attendance - Extremely Difficult",
+  "grade_kind": "values",
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "reference-questionable"
+  ],
+  "domains": [
+   "absent",
+   "attendance",
+   "employee",
+   "leave"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "CALENDAR",
+   "DAY_FACTS",
+   "DAY_RAW",
+   "DUAL",
+   "EMPLOYEES",
+   "EMP_DAYS",
+   "EXCEPTION_DAYS",
+   "HOLIDAY_DAYS",
+   "LEAVE_DAYS",
+   "MOVEMENT_DAYS",
+   "PARAMS",
+   "PER_EMPLOYEE",
+   "PUNCHES",
+   "PYACSLOG",
+   "PYATTSDL",
+   "PYEMPMAS",
+   "PYHOLTAB",
+   "PYLEVAPR",
+   "PYMOVDTL",
+   "PYWKNMAS",
+   "SCHEDULE",
+   "SCHEDULE_RANKED",
+   "SCORED",
+   "WEEKEND_DAYS"
+  ],
+  "question": "Who is the most punctual employee in 2024 (among people with at least 60 arrival days)?",
+  "status": "ok",
+  "ms": 9358,
+  "row_count": 10,
+  "columns": [
+   "punctuality_rank",
+   "employee_code",
+   "employee_name",
+   "arrival_days",
+   "late_days",
+   "punctuality_pct",
+   "late_hours",
+   "avg_clock_in"
+  ],
+  "hash": "c0764ab15631bd40"
+ },
+ {
+  "id": "H49",
+  "category": "attendance - Extremely Difficult",
+  "grade_kind": "values",
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "question-parameterised"
+  ],
+  "domains": [
+   "absent",
+   "attendance",
+   "employee",
+   "leave"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "CALENDAR",
+   "DAY_FACTS",
+   "DAY_RAW",
+   "DUAL",
+   "EMPLOYEES",
+   "EMP_DAYS",
+   "EXCEPTION_DAYS",
+   "HOLIDAY_DAYS",
+   "LEAVE_DAYS",
+   "MOVEMENT_DAYS",
+   "PARAMS",
+   "PER_EMPLOYEE",
+   "PUNCHES",
+   "PYACSLOG",
+   "PYATTSDL",
+   "PYEMPMAS",
+   "PYHOLTAB",
+   "PYLEVAPR",
+   "PYMOVDTL",
+   "PYWKNMAS",
+   "RANKED",
+   "SCHEDULE",
+   "SCHEDULE_RANKED",
+   "WEEKEND_DAYS"
+  ],
+  "question": "How punctual is Mohammad Nazim Ullah in 2024, and how does he rank against his colleagues?",
+  "status": "ok",
+  "ms": 9854,
+  "row_count": 1,
+  "columns": [
+   "employee_code",
+   "employee_name",
+   "arrival_days",
+   "late_days",
+   "punctuality_pct",
+   "late_hours",
+   "avg_minutes_late_when_late",
+   "avg_clock_in",
+   "punctuality_rank",
+   "ranked_population"
+  ],
+  "hash": "9b9c85c0a6cc9da7"
+ },
+ {
+  "id": "H50",
+  "category": "attendance - Extremely Difficult",
+  "grade_kind": "values",
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "question-parameterised"
+  ],
+  "domains": [
+   "absent",
+   "attendance",
+   "employee",
+   "leave"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "CALENDAR",
+   "DAY_FACTS",
+   "DAY_RAW",
+   "DUAL",
+   "EMPLOYEES",
+   "EMP_DAYS",
+   "EXCEPTION_DAYS",
+   "HOLIDAY_DAYS",
+   "LEAVE_DAYS",
+   "MOVEMENT_DAYS",
+   "PARAMS",
+   "PUNCHES",
+   "PYACSLOG",
+   "PYATTSDL",
+   "PYEMPMAS",
+   "PYHOLTAB",
+   "PYLEVAPR",
+   "PYMOVDTL",
+   "PYWKNMAS",
+   "SCHEDULE",
+   "SCHEDULE_RANKED",
+   "WEEKEND_DAYS"
+  ],
+  "question": "Give me Mohammad Nazim Ullah's full attendance snapshot for 2024 \u2014 scheduled vs. actual hours, attendance rate, overtime.",
+  "status": "ok",
+  "ms": 9291,
+  "row_count": 1,
+  "columns": [
+   "employee_code",
+   "employee_name",
+   "scheduled_days",
+   "present_days",
+   "absent_days",
+   "scheduled_hours",
+   "actual_worked_hours",
+   "hours_above_schedule",
+   "attendance_rate_pct",
+   "avg_worked_hours_per_day",
+   "overtime_days",
+   "overtime_hours",
+   "days_after_9pm"
+  ],
+  "hash": "7053403ad4d6437f"
+ },
+ {
+  "id": "H51",
+  "category": "attendance - Extremely Difficult",
+  "grade_kind": "values",
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "ambiguous"
+  ],
+  "domains": [
+   "absent",
+   "attendance",
+   "employee",
+   "leave"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "CALENDAR",
+   "DAY_FACTS",
+   "DAY_RAW",
+   "DUAL",
+   "EMPLOYEES",
+   "EMP_DAYS",
+   "EXCEPTION_DAYS",
+   "HOLIDAY_DAYS",
+   "LEAVE_DAYS",
+   "LEAVE_PER_EMPLOYEE",
+   "MOVEMENT_DAYS",
+   "PARAMS",
+   "PUNCHES",
+   "PYACSLOG",
+   "PYATTSDL",
+   "PYEMPMAS",
+   "PYHOLTAB",
+   "PYLEVAPR",
+   "PYMOVDTL",
+   "PYWKNMAS",
+   "SCHEDULE",
+   "SCHEDULE_RANKED",
+   "WEEKEND_DAYS"
+  ],
+  "question": "How many employees took more than 15 days of leave in 2024?",
+  "status": "ok",
+  "ms": 9176,
+  "row_count": 1,
+  "columns": [
+   "employees_over_threshold"
+  ],
+  "hash": "f51cc21aff28114c"
+ },
+ {
+  "id": "H52",
+  "category": "attendance - Extremely Difficult",
+  "grade_kind": "values",
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "reference-questionable"
+  ],
+  "domains": [
+   "absent",
+   "attendance",
+   "employee",
+   "leave"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "CALENDAR",
+   "DAY_FACTS",
+   "DAY_RAW",
+   "DUAL",
+   "EMPLOYEES",
+   "EMP_DAYS",
+   "EXCEPTION_DAYS",
+   "FULL_PERIOD",
+   "HOLIDAY_DAYS",
+   "LEAVE_DAYS",
+   "LEAVE_PER_EMPLOYEE",
+   "MOVEMENT_DAYS",
+   "PARAMS",
+   "PUNCHES",
+   "PYACSLOG",
+   "PYATTSDL",
+   "PYEMPMAS",
+   "PYHOLTAB",
+   "PYLEVAPR",
+   "PYMOVDTL",
+   "PYWKNMAS",
+   "RANKED",
+   "SCHEDULE",
+   "SCHEDULE_RANKED",
+   "WEEKEND_DAYS"
+  ],
+  "question": "Who took the most leave in 2023, and who took the least?",
+  "status": "ok",
+  "ms": 8874,
+  "row_count": 6,
+  "columns": [
+   "which_end",
+   "employee_code",
+   "employee_name",
+   "leave_days"
+  ],
+  "hash": "2c70677a4bc9c886"
+ },
+ {
+  "id": "H53",
+  "category": "attendance - Extremely Difficult",
+  "grade_kind": "values",
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "code-domain:LV"
+  ],
+  "domains": [
+   "absent",
+   "attendance",
+   "employee",
+   "leave"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "CALENDAR",
+   "DAY_FACTS",
+   "DAY_RAW",
+   "DUAL",
+   "EMPLOYEES",
+   "EMP_DAYS",
+   "EXCEPTION_DAYS",
+   "HOLIDAY_DAYS",
+   "LEAVE_DAYS",
+   "MEDICAL",
+   "MOVEMENT_DAYS",
+   "PARAMS",
+   "PUNCHES",
+   "PYACSLOG",
+   "PYATTSDL",
+   "PYEMPMAS",
+   "PYHOLTAB",
+   "PYLEVAPR",
+   "PYMOVDTL",
+   "PYWKNMAS",
+   "RANKED",
+   "SCHEDULE",
+   "SCHEDULE_RANKED",
+   "WEEKEND_DAYS"
+  ],
+  "question": "Which employee had the most medical leave in 2024?",
+  "status": "ok",
+  "ms": 8951,
+  "row_count": 1,
+  "columns": [
+   "employee_code",
+   "employee_name",
+   "medical_leave_days"
+  ],
+  "hash": "247499b2dca3492b"
+ },
+ {
+  "id": "H54",
+  "category": "attendance - Extremely Difficult",
+  "grade_kind": "values",
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "question-parameterised",
+   "code-domain:LV"
+  ],
+  "domains": [
+   "absent",
+   "attendance",
+   "employee",
+   "leave"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "CALENDAR",
+   "DAY_FACTS",
+   "DAY_RAW",
+   "DUAL",
+   "EMPLOYEES",
+   "EMP_DAYS",
+   "EXCEPTION_DAYS",
+   "HOLIDAY_DAYS",
+   "LEAVE_DAYS",
+   "MOVEMENT_DAYS",
+   "PARAMS",
+   "PUNCHES",
+   "PYACSLOG",
+   "PYATTSDL",
+   "PYEMPMAS",
+   "PYHOLTAB",
+   "PYLEVAPR",
+   "PYMOVDTL",
+   "PYWKNMAS",
+   "SCHEDULE",
+   "SCHEDULE_RANKED",
+   "WEEKEND_DAYS"
+  ],
+  "question": "How much leave did Mohammad Nazim Ullah take in 2024, broken down by leave type?",
+  "status": "ok",
+  "ms": 8850,
+  "row_count": 1,
+  "columns": [
+   "employee_code",
+   "employee_name",
+   "annual_leave",
+   "medical_leave",
+   "casual_leave",
+   "special_leave",
+   "all_leave_days_incl_unpaid"
+  ],
+  "hash": "a2a293570288b63d"
+ },
+ {
+  "id": "H55",
+  "category": "attendance - Extremely Difficult",
+  "grade_kind": "values",
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "reference-questionable"
+  ],
+  "domains": [
+   "employee"
+  ],
+  "tables": [
+   "ACTIVE_STAFF",
+   "CODE_NAMES",
+   "DUAL",
+   "PARAMS",
+   "PYCODMAS",
+   "PYEMPMAS"
+  ],
+  "question": "How many employees are there in the HR department?",
+  "status": "ok",
+  "ms": 48,
+  "row_count": 3,
+  "columns": [
+   "division_name",
+   "department_name",
+   "active_employees"
+  ],
+  "hash": "82d1645cd8a8eaf7"
+ },
+ {
+  "id": "H56",
+  "category": "attendance - Extremely Difficult",
+  "grade_kind": "values",
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested"
+  ],
+  "domains": [
+   "employee"
+  ],
+  "tables": [
+   "CODE_NAMES",
+   "DUAL",
+   "PARAMS",
+   "PROMOTIONS",
+   "PYCODMAS",
+   "PYEMPMAS",
+   "PYGRWHDR"
+  ],
+  "question": "How many employees got a promotion in July 2024, and who were they?",
+  "status": "ok",
+  "ms": 50,
+  "row_count": 24,
+  "columns": [
+   "employee_code",
+   "employee_name",
+   "effective_date",
+   "old_designation",
+   "new_designation",
+   "total_promoted"
+  ],
+  "hash": "606427b7094e3752"
+ },
+ {
+  "id": "H57",
+  "category": "attendance - Extremely Difficult",
+  "grade_kind": "values",
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested"
+  ],
+  "domains": [
+   "employee"
+  ],
+  "tables": [
+   "DUAL",
+   "PARAMS",
+   "PYEMPMAS",
+   "STAFF"
+  ],
+  "question": "What was the opening and closing headcount in 2024?",
+  "status": "ok",
+  "ms": 16,
+  "row_count": 1,
+  "columns": [
+   "opening_headcount",
+   "joiners",
+   "leavers_before_last_day",
+   "closing_headcount"
+  ],
+  "hash": "49f9a5e39226cc81"
+ },
+ {
+  "id": "H58",
+  "category": "attendance - Extremely Difficult",
+  "grade_kind": "values",
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "reference-questionable"
+  ],
+  "domains": [
+   "employee"
+  ],
+  "tables": [
+   "DUAL",
+   "LEAVERS",
+   "PARAMS",
+   "PYEMPMAS"
+  ],
+  "question": "How many employees left the organization in 2024?",
+  "status": "ok",
+  "ms": 13,
+  "row_count": 28,
+  "columns": [
+   "employee_code",
+   "employee_name",
+   "exit_type",
+   "exit_date",
+   "total_leavers"
+  ],
+  "hash": "f542e83351564ed3"
+ },
+ {
+  "id": "H59",
+  "category": "attendance - Extremely Difficult",
+  "grade_kind": "values",
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested"
+  ],
+  "domains": [
+   "employee"
+  ],
+  "tables": [
+   "COUNTS",
+   "DUAL",
+   "PARAMS",
+   "PYEMPMAS",
+   "STAFF"
+  ],
+  "question": "What was our attrition rate in 2024?",
+  "status": "ok",
+  "ms": 15,
+  "row_count": 1,
+  "columns": [
+   "opening_hc",
+   "closing_hc",
+   "leavers",
+   "attrition_rate_pct"
+  ],
+  "hash": "38616bd15b738d40"
+ },
+ {
+  "id": "H60",
+  "category": "adhoc",
+  "grade_kind": "values",
+  "tags": [
+   "question-parameterised",
+   "reference-questionable",
+   "confidence:medium"
+  ],
+  "domains": [
+   "employee"
+  ],
+  "tables": [
+   "PYASBECL",
+   "PYEMPMAS",
+   "TARGET_EMPLOYEE"
+  ],
+  "question": "What gratuity eligibility tier and payout multiplier does Mohammad Nazim Ullah qualify for, based on their years of confirmed service?",
+  "status": "ok",
+  "ms": 44,
+  "row_count": 3,
+  "columns": [
+   "employee_name",
+   "years_of_service",
+   "confirmation_status",
+   "eligibility_tier_description",
+   "payout_multiplier",
+   "employer_contribution_pct"
+  ],
+  "hash": "9caba86a9fe85b2b"
+ },
+ {
+  "id": "H61",
+  "category": "adhoc",
+  "grade_kind": "values",
+  "tags": [
+   "reference-questionable",
+   "confidence:high-medium"
+  ],
+  "domains": [
+   "other"
+  ],
+  "tables": [
+   "PYASBECL"
+  ],
+  "question": "Do contract employees get a different Provident Fund contribution rate than permanent staff?",
+  "status": "ok",
+  "ms": 49,
+  "row_count": 2,
+  "columns": [
+   "eligibility_class",
+   "confirmation_status",
+   "employee_type_code",
+   "employer_contribution_pct"
+  ],
+  "hash": "c3cc52c4b24e10e7"
+ },
+ {
+  "id": "H62",
+  "category": "adhoc",
+  "grade_kind": "values",
+  "tags": [
+   "empty-by-data",
+   "question-parameterised",
+   "reference-questionable",
+   "confidence:high-low"
+  ],
+  "domains": [
+   "employee"
+  ],
+  "tables": [
+   "PYEMPMAS",
+   "PYTRNBAK",
+   "TARGET_EMPLOYEE"
+  ],
+  "question": "What training has Mohammad Nazim Ullah done, and has he been sent abroad for anything?",
+  "status": "ok",
+  "ms": 21,
+  "row_count": 0,
+  "columns": [
+   "employee_name",
+   "course_type",
+   "course_code",
+   "location",
+   "start_date",
+   "end_date",
+   "marks",
+   "looks_like_overseas_or_out_of_town"
+  ],
+  "hash": "4f53cda18c2baa0c"
+ },
+ {
+  "id": "H63",
+  "category": "adhoc",
+  "grade_kind": "values",
+  "tags": [
+   "reference-questionable",
+   "code-domain:ST",
+   "confidence:medium"
+  ],
+  "domains": [
+   "employee"
+  ],
+  "tables": [
+   "PYEMPMAS",
+   "PYTRNBAK"
+  ],
+  "question": "Which employees have never had any formal training on record?",
+  "status": "ok",
+  "ms": 11,
+  "row_count": 142,
+  "columns": [
+   "employee_code",
+   "employee_name",
+   "date_joined"
+  ],
+  "hash": "c369ec7768642088"
+ },
+ {
+  "id": "H64",
+  "category": "adhoc",
+  "grade_kind": "values",
+  "tags": [
+   "empty-by-data",
+   "question-parameterised",
+   "confidence:high"
+  ],
+  "domains": [
+   "employee"
+  ],
+  "tables": [
+   "PYEMPMAS",
+   "PYSALHLD",
+   "TARGET_EMPLOYEE"
+  ],
+  "question": "Is Mohammad Nazim Ullah's salary currently on hold, and since when?",
+  "status": "ok",
+  "ms": 248,
+  "row_count": 0,
+  "columns": [
+   "employee_name",
+   "hold_type",
+   "held_since",
+   "held_until",
+   "is_indefinite_hold"
+  ],
+  "hash": "4f53cda18c2baa0c"
+ },
+ {
+  "id": "H65",
+  "category": "adhoc",
+  "grade_kind": "values",
+  "tags": [
+   "confidence:high"
+  ],
+  "domains": [
+   "other"
+  ],
+  "tables": [
+   "PYSALHLD"
+  ],
+  "question": "How many employees company-wide currently have their salary on hold?",
+  "status": "ok",
+  "ms": 8,
+  "row_count": 1,
+  "columns": [
+   "employees_currently_on_hold"
+  ],
+  "hash": "fc5f132994c09bda"
+ },
+ {
+  "id": "H66",
+  "category": "adhoc",
+  "grade_kind": "values",
+  "tags": [
+   "question-parameterised",
+   "reference-questionable",
+   "confidence:low-medium"
+  ],
+  "domains": [
+   "employee"
+  ],
+  "tables": [
+   "EMPLOYEE_AGE",
+   "PYEMPMAS",
+   "PYTXSLST",
+   "TARGET_EMPLOYEE"
+  ],
+  "question": "What tax bracket is Mohammad Nazim Ullah in, based on their pay?",
+  "status": "ok",
+  "ms": 26,
+  "row_count": 3,
+  "columns": [
+   "employee_name",
+   "approx_annual_income",
+   "slab_number",
+   "slab_lower_bound",
+   "slab_upper_bound",
+   "tax_percent_in_this_slab"
+  ],
+  "hash": "70a227b676a9bc62"
+ },
+ {
+  "id": "H67",
+  "category": "adhoc",
+  "grade_kind": "values",
+  "tags": [
+   "question-parameterised",
+   "confidence:high"
+  ],
+  "domains": [
+   "other"
+  ],
+  "tables": [
+   "PYTXPMTR"
+  ],
+  "question": "How much tax did the company remit to the tax authority in a given year?",
+  "status": "ok",
+  "ms": 10,
+  "row_count": 1,
+  "columns": [
+   "salary_year",
+   "number_of_payments",
+   "total_tax_paid"
+  ],
+  "hash": "dc823572c88fbfdf"
+ },
+ {
+  "id": "H68",
+  "category": "adhoc",
+  "grade_kind": "values",
+  "tags": [
+   "question-parameterised",
+   "reference-questionable",
+   "code-domain:LV",
+   "confidence:medium"
+  ],
+  "domains": [
+   "employee",
+   "leave"
+  ],
+  "tables": [
+   "PYEMPMAS",
+   "PYLEVDEF",
+   "TARGET_EMPLOYEE"
+  ],
+  "question": "What leave types is Mohammad Nazim Ullah even eligible to apply for, under their assigned leave rule?",
+  "status": "ok",
+  "ms": 26,
+  "row_count": 4,
+  "columns": [
+   "employee_name",
+   "leave_rule_code",
+   "permitted_leave_code",
+   "blocks_negative_balance",
+   "falls_back_to_leave_code"
+  ],
+  "hash": "5dc5bc2a4f3fb1ae"
+ },
+ {
+  "id": "H69",
+  "category": "hard",
+  "grade_kind": "values",
+  "tags": [
+   "source:excel_verified",
+   "rules_derived_from"
+  ],
+  "domains": [
+   "absent",
+   "attendance",
+   "employee"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "DAYS",
+   "DUAL",
+   "P",
+   "PUNCH_DAYS",
+   "PYACSLOG",
+   "PYEMPMAS",
+   "PYHOLTAB",
+   "WORK_DAYS"
+  ],
+  "question": "How many working days was employee 000161 scheduled for in 2023, how many was she present, and what is her attendance rate?",
+  "status": "ok",
+  "ms": 16252,
+  "row_count": 1,
+  "columns": [
+   "scheduled_days",
+   "present_days"
+  ],
+  "hash": "8443823560076e37"
+ },
+ {
+  "id": "H70",
+  "category": "hard",
+  "grade_kind": "values",
+  "tags": [
+   "source:excel_verified",
+   "rules_derived_from"
+  ],
+  "domains": [
+   "absent",
+   "attendance",
+   "employee"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "DAYS",
+   "DUAL",
+   "P",
+   "PUNCHES",
+   "PYACSLOG",
+   "PYATTSDL",
+   "PYEMPMAS",
+   "PYHOLTAB",
+   "PYMOVDTL",
+   "WORK_DAYS"
+  ],
+  "question": "How many days was employee 000030 late in 2024, and how many late hours did that add up to?",
+  "status": "ok",
+  "ms": 253,
+  "row_count": 1,
+  "columns": [
+   "late_days",
+   "late_hours"
+  ],
+  "hash": "377a05e86be68efe"
+ },
+ {
+  "id": "H71",
+  "category": "hard",
+  "grade_kind": "values",
+  "tags": [
+   "source:excel_verified",
+   "rules_derived_from"
+  ],
+  "domains": [
+   "attendance"
+  ],
+  "tables": [
+   "DAILY",
+   "DUAL",
+   "P",
+   "PYACSLOG",
+   "PYATTSDL"
+  ],
+  "question": "On how many days did employee 000030 stay after 7 PM and after 9 PM in 2024, and how many overtime hours did that add up to?",
+  "status": "ok",
+  "ms": 152,
+  "row_count": 1,
+  "columns": [
+   "days_after_7pm",
+   "days_after_9pm",
+   "overtime_hours"
+  ],
+  "hash": "e05aa38d870578db"
+ },
+ {
+  "id": "H72",
+  "category": "hard",
+  "grade_kind": "values",
+  "tags": [
+   "source:excel_verified",
+   "rules_derived_from"
+  ],
+  "domains": [
+   "attendance",
+   "employee"
+  ],
+  "tables": [
+   "DAILY_LAST",
+   "PYACSLOG",
+   "PYEMPMAS"
+  ],
+  "question": "List all employees who stayed after 9 PM on more than 5 days in 2023.",
+  "status": "ok",
+  "ms": 205,
+  "row_count": 22,
+  "columns": [
+   "pyempcde",
+   "pyempnam",
+   "days_after_9pm"
+  ],
+  "hash": "54abe2f33a17d6ab"
+ },
+ {
+  "id": "H73",
+  "category": "hard",
+  "grade_kind": "values",
+  "tags": [
+   "source:excel_verified",
+   "rules_derived_from"
+  ],
+  "domains": [
+   "absent",
+   "attendance",
+   "employee"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "DAILY_FIRST",
+   "PYACSLOG",
+   "PYATTSDL",
+   "PYEMPMAS",
+   "PYHOLTAB",
+   "PYMOVDTL"
+  ],
+  "question": "Who were the 10 employees most often late in 2023?",
+  "status": "ok",
+  "ms": 2255,
+  "row_count": 10,
+  "columns": [
+   "pyempcde",
+   "pyempnam",
+   "late_days"
+  ],
+  "hash": "0cee2b11b74114aa"
+ },
+ {
+  "id": "H74",
+  "category": "hard",
+  "grade_kind": "values",
+  "tags": [
+   "source:excel_verified",
+   "rules_derived_from"
+  ],
+  "domains": [
+   "absent",
+   "attendance",
+   "employee",
+   "leave"
+  ],
+  "tables": [
+   "ABSENT_APPROVAL_APPLICATION",
+   "ABSENT_DAYS",
+   "DAYS",
+   "DUAL",
+   "PUNCH_DAYS",
+   "PYACSLOG",
+   "PYEMPMAS",
+   "PYHOLTAB",
+   "PYLEVAPR"
+  ],
+  "question": "How many employees had at least one absence in 2024?",
+  "status": "ok",
+  "ms": 3187,
+  "row_count": 1,
+  "columns": [
+   "employees_with_absence"
+  ],
+  "hash": "4a15a2c33bb4c1ec"
+ },
+ {
+  "id": "H75",
+  "category": "hard",
+  "grade_kind": "values",
+  "tags": [
+   "source:excel_verified",
+   "rules_derived_from"
+  ],
+  "domains": [
+   "attendance",
+   "leave"
+  ],
+  "tables": [
+   "DAYS",
+   "DUAL",
+   "P",
+   "PYHOLTAB",
+   "PYLEVAPR"
+  ],
+  "question": "How many days was employee 000161 on leave in 2023 (any leave type)?",
+  "status": "ok",
+  "ms": 49,
+  "row_count": 1,
+  "columns": [
+   "leave_working_days",
+   "leave_calendar_days"
+  ],
+  "hash": "b7af48730b6272a1"
+ },
+ {
+  "id": "H76",
+  "category": "hard",
+  "grade_kind": "values",
+  "tags": [
+   "source:excel_verified",
+   "rules_derived_from"
+  ],
+  "domains": [
+   "attendance",
+   "leave"
+  ],
+  "tables": [
+   "DAYS",
+   "DUAL",
+   "LEAVE_DAYS",
+   "P",
+   "PYHOLTAB",
+   "PYLEVAPR"
+  ],
+  "question": "How many days of annual, medical, casual and special leave did employee 000161 take in 2023, and what is her leave utilisation?",
+  "status": "ok",
+  "ms": 423,
+  "row_count": 1,
+  "columns": [
+   "annual_leave",
+   "medical_leave",
+   "casual_leave",
+   "special_leave",
+   "total_leave",
+   "leave_utilization_pct"
+  ],
+  "hash": "8ecc44f8574d8ca3"
+ }
+]

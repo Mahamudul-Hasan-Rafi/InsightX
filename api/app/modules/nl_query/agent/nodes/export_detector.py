@@ -1,8 +1,8 @@
 """
 agent/nodes/export_detector.py
 ────────────────────────────────
-Detects whether the CURRENT message also asks for a PDF/Excel export of a
-result — either the one about to be computed in THIS turn ("show
+Runs after deterministic_gate (the first node). Detects whether the CURRENT
+message also asks for a PDF/Excel export of a result — either the one about to be computed in THIS turn ("show
 district-wise accounts and then a pdf report of it"), or a PRIOR turn's
 result referenced in a standalone follow-up ("now export that as excel").
 
@@ -16,21 +16,19 @@ Two separate judgment calls, two different strategies
    principle).
 
 2. IS THIS A FRESH DATA QUESTION OR JUST A REFERENCE TO THE PREVIOUS RESULT
-   — this is genuinely open-ended natural language ("gender wise account
-   opening ratio and then generate a report" has NO keyword in common with
-   "now export that as excel", yet both are valid phrasings of their
-   respective cases) and a hand-enumerated keyword list can never cover it
-   reliably. An earlier version of this module tried exactly that
-   (a `_NEW_DATA_RE` keyword whitelist) and silently misfired on the "gender
-   wise account opening ratio" phrasing above — it found no matching
-   keyword, defaulted to "export_only", and re-exported the PREVIOUS turn's
-   unrelated result while claiming to answer the new question. That failure
-   mode (silently reusing stale data) is much worse than the reverse one
-   (running a redundant fresh query), so this is now decided by the LLM
-   primarily — same "LLM primary, deterministic fallback" pattern as
-   intent_classifier.py — and the heuristic fallback below is deliberately
-   biased toward "fresh query" (export_only=False) whenever it's unsure,
-   rather than defaulting to reusing a possibly-unrelated prior result.
+   — genuinely open-ended ("gender wise account opening ratio and then
+   generate a report" shares no keyword with "now export that as excel"). An
+   earlier keyword whitelist misfired on exactly that phrasing and re-exported
+   the PREVIOUS turn's unrelated result while claiming to answer the new
+   question — silently reusing stale data, the worse of the two failure modes.
+
+   So only the CERTAIN case is decided here: _heuristic_export_only() — nothing
+   but export filler words remains once they are stripped ("export that as
+   excel", "send me a pdf of it"). Everything else goes to the classifier,
+   which sees the conversation history and the previous result's shape and
+   chooses between previous_result_action/export and a fresh sql_query that is
+   exported afterwards. (This node used to run its own LLM for this, so two
+   models answered one question; see export_detector_node.)
 
 When export_only resolves to True, this node also loads the most recent
 prior turn's stored result (columns, rows, narrative, visualization)
@@ -43,28 +41,18 @@ somewhere with no data to act on.
 """
 from __future__ import annotations
 
-import json
 import logging
 import re
-from typing import Any, Optional
+from typing import Any
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clearance import Clearance
 from app.core.config import settings
-from app.core.llm_factory import get_chat
 from app.modules.nl_query.agent.state import NLQueryState
-from app.modules.nl_query.intent.deterministic import (
-    deterministic_conversational,
-    is_negative_feedback,
-    is_vague_request,
-    is_pure_reference,
-)
 from app.modules.nl_query.previous_result import ReuseOutcome, load_reusable_result
-from app.modules.nl_query.viz_request import detect_viz_only_request
-from app.modules.nl_query.visualization_builder import build_visualization
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +61,7 @@ _EXCEL_RE   = re.compile(r"\b(excel|xlsx?|spreadsheet)\b", re.IGNORECASE)
 # \b on both sides so "csv" matches "a csv", "as CSV," and "csv." but never
 # fires inside an unrelated word.
 _CSV_RE     = re.compile(r"\bcsv\b", re.IGNORECASE)
-_TRIGGER_RE = re.compile(r"\b(export|report|generate|download|save)\b", re.IGNORECASE)
+_TRIGGER_RE = re.compile(r"\b(export|generate|download|save)\b", re.IGNORECASE)
 
 # Canonical ordering for the comma-joined `export_format` value. Fixed (not
 # sorted alphabetically) so the label reads naturally — "PDF and Excel", not
@@ -110,26 +98,11 @@ def format_label(export_format: str) -> str:
         return names[0]
     return f"{', '.join(names[:-1])} and {names[-1]}"
 
-_EXPORT_ONLY_SYSTEM_PROMPT = (
-    "You decide whether a chat message needs a NEW data query, or is just "
-    "asking to export/re-format a result the assistant ALREADY produced in "
-    "a previous turn.\n\n"
-    'Respond with ONLY valid JSON: {"export_only": true|false}\n\n'
-    "true  — the message has NO new metric/dimension/filter of its own; it "
-    "only references an existing result (e.g. \"now export that as excel\", "
-    "\"generate a pdf of this\", \"give me both formats\", \"download it\").\n"
-    "false — the message describes a NEW data question, even if it ALSO "
-    "asks for an export in the same sentence (e.g. \"gender wise account "
-    "opening ratio and then generate a report\", \"show total loans by "
-    "branch as a pdf\", \"district wise account count, make it an excel "
-    "file\")."
-)
-
-# Fallback ONLY (used if the LLM call above fails/errors) — deliberately
-# biased toward False (fresh query) on anything it doesn't recognize as a
-# clear bare reference, since a false "True" here means silently reusing a
-# possibly-unrelated prior result (see module docstring), while a false
-# "False" only costs a redundant-but-correct SQL re-run.
+# The deterministic "export of the previous result only?" test — deliberately
+# biased toward False (fresh query / let the classifier decide) on anything it
+# doesn't recognize as a clear bare reference, since a false "True" here means
+# silently reusing a possibly-unrelated prior result, while a false "False"
+# only sends the turn to the classifier.
 _REFERENCE_FILLER_WORDS = frozenset({
     "and", "then", "now", "also", "please", "just", "again", "a", "an",
     "the", "of", "for", "to", "as", "in", "on", "me", "us", "you", "can",
@@ -165,37 +138,6 @@ def _heuristic_export_only(question: str) -> bool:
     words = re.findall(r"[a-zA-Z]+", question.lower())
     meaningful = [w for w in words if w not in _REFERENCE_FILLER_WORDS and len(w) > 2]
     return not meaningful
-
-
-async def _classify_export_only(
-    question: str,
-    *,
-    tenant_id: str,
-    db,
-) -> Optional[bool]:
-    """Returns None on any LLM failure so the caller can fall back to the heuristic."""
-    try:
-        llm = await get_chat(
-            purpose="narrative",
-            tenant_id=tenant_id,
-            db=db,
-            temperature=0,
-            format="json",
-        )
-        parts: list[str] = []
-        async for chunk in llm.astream([
-            SystemMessage(content=_EXPORT_ONLY_SYSTEM_PROMPT),
-            HumanMessage(content=question),
-        ]):
-            text = chunk.content if hasattr(chunk, "content") else ""
-            if text:
-                parts.append(text)
-        raw = re.sub(r"```(?:json)?\s*|\s*```", "", "".join(parts).strip())
-        parsed = json.loads(raw)
-        return bool(parsed.get("export_only"))
-    except Exception as exc:
-        logger.warning("export_only LLM classification failed (%s) — using heuristic fallback.", exc)
-        return None
 
 
 def detect_export_format(question: str) -> str:
@@ -262,6 +204,9 @@ def _clarify(reason: str, question: str = "") -> dict[str, Any]:
         "clarification_question": question,
         "clarification_reason": reason,
         "intent_source":        "deterministic",
+        # Provenance (chat_messages.intent_notes): which detector decided.
+        "intent_notes":         [f"deterministic:clarify:{reason}"],
+        "intent_escalations":   [],
         "export_format":        "",
         "export_only":          False,
     }
@@ -306,135 +251,45 @@ async def export_detector_node(
     config: RunnableConfig,
 ) -> dict[str, Any]:
     """
-    LangGraph node — the deterministic TURN DETECTOR, and the FIRST node of every
-    turn. It runs BEFORE intent classification, so that a turn whose outcome is
-    already certain never pays for a classifier call:
+    LangGraph node — runs after deterministic_gate for turns the gate did not
+    decide. Two jobs only:
 
-      * a pure chart re-render of the previous result      -> previous_result_action
-      * a pure export of the previous result               -> previous_result_action
-      * (active mode) a bare greeting / acknowledgement    -> conversational
-      * (active mode) a bare reference with no history, or
-        a re-render/export with nothing reusable            -> clarification_required
+      1. detect the requested export FORMAT (pdf / excel / csv) by regex;
+      2. when the message is CLEARLY an export of the previous result and
+         nothing else ("export that as excel"), load that result and route
+         straight to export_tool — deterministically, with no model call.
 
-    Everything else falls through to intent_classifier with `export_format`
-    recorded, so a combined request ("show X and export it as PDF") still runs
-    its query and exports the fresh result afterwards.
+    "Clearly" means _heuristic_export_only(): nothing but export filler words is
+    left once they are stripped. Anything less certain falls through to the
+    classifier with `export_format` recorded, and the classifier decides between
+    "export the previous result" (previous_result_action / export, carried out
+    by previous_result_node) and "a fresh query that is also exported" (sql_query,
+    exported by route_export once the result exists).
 
-    The node keeps its historical name: chat/service.py dispatches socket events
-    and the reasoning trace keys on graph node names.
+    WHY THE LLM CALL WENT AWAY. This node used to ask a model "is this
+    export-only?" and the classifier then answered the same question again — two
+    deciders for one decision, which is why escalation_reasons carried a
+    `disagreement:export_needs_fresh_data` signal at all. The classifier sees the
+    conversation history and the previous result's shape; this node never did.
+    The intent benchmark has always replayed this exact deterministic-then-
+    classifier path (it used the heuristic for reproducibility), so production
+    now does what was measured.
     """
     question = state.get("question", "")
     db: AsyncSession = config["configurable"]["db"]
     active = settings.intent_classifier_mode == "active"
 
-    if active:
-        # Whole-message greetings/thanks. Legacy mode keeps sending these through
-        # its classifier so that flipping to legacy truly restores old behaviour.
-        kind = deterministic_conversational(question)
-        if kind:
-            return {
-                "intent":        "conversational",
-                "intent_reason": f"deterministic: {kind}",
-                "route":         "conversational",
-                "intent_source": "deterministic",
-                "export_format": "",
-                "export_only":   False,
-            }
-        # "do the same", "show that again" as the FIRST message: there is
-        # nothing it could refer to, and no model can invent a referent.
-        if not state.get("messages") and is_pure_reference(question):
-            return _clarify("unresolved_reference")
-        # "show me the data" / "report": a generic verb and a generic object,
-        # naming no measure and referring to nothing. MEASURED (intent gold
-        # C017/C049/C052): all three were routed sql_query, which hands a bare
-        # "report" to SQL generation as though it were a question.
-        if is_vague_request(question):
-            return _clarify("vague_request")
-        # "Stupid" / "that's wrong": criticism with nothing to act on. No query
-        # can answer it, so ask what to fix — quoting the question it refers to.
-        if is_negative_feedback(question):
-            return _clarify("negative_feedback", question=_what_went_wrong(state))
-
-    # ── Visualization-only follow-up ────────────────────────────────────────
-    # "in pie chart" after a result means RE-DRAW what is already on screen,
-    # not ask a new question. intent_classifier maps chart phrasing to a data
-    # intent, so without this the message ran the full SQL pipeline and — having
-    # no actual question to answer — the model invented one: a user asking for
-    # their district counts as a pie chart got back an unrelated upazila
-    # breakdown, 20-40s later.
-    viz_requested = detect_viz_only_request(question)
-    if viz_requested:
-        outcome = await _reuse(state, db)
-        prev = outcome.result
-        cols = (prev or {}).get("columns") or []
-        rows = (prev or {}).get("rows") or []
-        if prev and cols and rows:
-            # Re-render the SAME rows. build_visualization() validates the
-            # requested type against the actual column shape and falls back to
-            # its own candidate ranking when the data cannot support it — so
-            # "pie chart" over 42 districts degrades to a sensible alternative
-            # instead of drawing an unreadable 42-slice pie.
-            viz = await build_visualization(
-                question=question, columns=cols, rows=rows,
-                row_count=len(rows),
-                tenant_id=state["tenant_id"], db=db,
-            )
-            actual = (viz or {}).get("vizType", "")
-            logger.info(
-                "Visualization-only follow-up: re-rendering %d rows as %s (requested %s).",
-                len(rows), actual or "?", viz_requested,
-            )
-            return {
-                "viz_only":      True,
-                "intent":           "previous_result_action",
-                "intent_reason":    "deterministic: chart re-render of the previous result",
-                "route":            "previous_result_action",
-                "relation":         "continuation",
-                "result_operation": "rerender",
-                "intent_source":    "deterministic",
-                "columns":       cols,
-                "rows":          rows,
-                "row_count":     len(rows),
-                "visualization": viz,
-                # Say plainly when the requested type could not be honoured —
-                # silently drawing something else would look like the request
-                # was ignored.
-                "narrative": (
-                    f"Here is the same result shown as a {actual.replace('_', ' ')}."
-                    if actual == viz_requested else
-                    f"A {viz_requested.replace('_', ' ')} does not suit this data, "
-                    f"so it is shown as a {actual.replace('_', ' ')} instead."
-                ),
-                "narrative_summary": f"Re-rendered the previous result as a {actual.replace('_', ' ')}.",
-                "export_format": "", "export_only": False,
-            }
-        if active:
-            # Nothing reusable. Asking is better than inventing a question to
-            # answer, which is what running the SQL pipeline here would do.
-            return _clarify(_unavailable_reason(outcome))
-        # Legacy: fall through and treat it as a normal question, as before.
-        logger.info("Visualization-only phrasing but no reusable prior result — treating as a new question.")
-
     export_format = detect_export_format(question)
-
     if not export_format:
         return {"export_format": "", "export_only": False}
-    export_only = await _classify_export_only(
-        question, tenant_id=state["tenant_id"], db=db,
-    )
-    if export_only is None:
-        export_only = _heuristic_export_only(question)
 
-    if not export_only:
-        # Combined request ("show X and make a pdf") — the normal SQL/
-        # conversational pipeline still runs this turn; export_tool_node
-        # picks up ITS output once that finishes (see route_export()).
+    if not _heuristic_export_only(question):
+        # Not certain. The classifier decides; export_format rides along so
+        # whichever path it chooses knows which file(s) to produce.
         return {"export_format": export_format, "export_only": False}
 
-    # Pure follow-up ("now export that as excel") — needs a prior result.
     outcome = await _reuse(state, db)
     prior = outcome.result
-
     if prior is None:
         if active:
             return _clarify(_unavailable_reason(outcome))
@@ -449,12 +304,16 @@ async def export_detector_node(
         "intent":            "previous_result_action",
         "intent_reason":     "deterministic: export of the previous result",
         "route":             "previous_result_action",
-        "relation":          "continuation",
+        "relation":          "follow_up",
         "result_operation":  "export",
         "intent_source":     "deterministic",
+        "intent_notes":      ["deterministic:export_previous_result"],
+        "intent_escalations": [],
         "export_format":     export_format,
         "export_only":       True,
-        "question":          prior["question"],
+        # NOT "question": that must stay what the USER typed, because the
+        # export agent decides the FORMAT from it. See state.py.
+        "export_source_question": prior["question"],
         "columns":           prior["columns"],
         "rows":              prior["rows"],
         "row_count":         prior["row_count"],

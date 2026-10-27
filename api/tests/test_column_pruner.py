@@ -21,11 +21,20 @@ from app.modules.nl_query import column_pruner as cp
 from app.modules.nl_query import context_builder as cb
 
 
-def test_it_is_off_by_default():
-    """Shadow mode shows pruning can be made SAFE. It cannot show it HELPS, and
-    every context-composition change measured so far moved ORBHRM cases in both
-    directions inside variance."""
-    assert Settings().ddl_column_pruning_enabled is False
+def test_it_is_on_by_default():
+    """
+    Turned ON 2026-10-23. The earlier "off" default was correct for its
+    evidence: shadow mode could show pruning was SAFE but not that it HELPED.
+
+    What changed is the measurement. The DDL was quantified at 69% of the
+    generation prompt with only 2.3% of shown columns used by the reference,
+    and the selector gained a rule-named-column floor that took needed-column
+    recall to parity with the full DDL at 60% fewer tokens.
+
+    This asserts the shipped default only. It is not an accuracy claim; see the
+    dev comparison for that.
+    """
+    assert Settings.model_fields["ddl_column_pruning_enabled"].default is True
 
 
 def _select(**kw):
@@ -141,13 +150,20 @@ def test_the_budget_bounds_the_matched_set_only():
     columns with many keys and dates — and made shadow mode report 7/19 unsafe.
     That was a defect in the selector, not evidence about pruning."""
     src = inspect.getsource(cp.select_ddl_columns)
-    assert "scored[:_MATCH_BUDGET]" in src
-    assert "_MATCH_BUDGET - len" not in src
+    # The budget slices the SCORED list (matched candidates) and nothing else.
+    # The constant moved to settings.ddl_column_match_budget when the budget
+    # became configurable; the invariant under test is unchanged.
+    assert "scored[:budget]" in src
+    assert "budget - len" not in src and "_MATCH_BUDGET - len" not in src
 
 
 def test_narrow_tables_are_left_alone():
-    """Pruning relieves attention pressure; a narrow table contributes none."""
-    assert cp._MIN_COLUMNS_TO_PRUNE >= 20
+    """
+    Pruning relieves attention pressure; a very narrow table contributes none,
+    so it is exempt. The threshold moved 20 -> 8 on 2026-10-23: at 20 most of
+    this schema was exempt and the lever barely applied.
+    """
+    assert Settings().ddl_column_min_table_columns >= 8
 
 
 def test_the_generator_actually_calls_build_schema_context_correctly():

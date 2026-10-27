@@ -73,6 +73,7 @@ from typing import Optional
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import langfuse_tracing
 from app.core.config import settings
 from app.core.llm_factory import get_chat
 
@@ -116,6 +117,10 @@ _PROMPT = """You are selecting database tables needed to answer a question.
 Below is every candidate table: its name, what it holds, and its foreign keys.
 
 {catalogue}
+
+Datasource conventions (apply their stated scope when choosing sources;
+historical table descriptions do not override current reviewed conventions):
+{conventions}
 
 Question: {question}
 
@@ -236,6 +241,7 @@ async def rerank_tables(
     clearance=None,
     candidate_depth: Optional[int] = None,
     enabled: Optional[bool] = None,
+    fill_budget: bool = True,
 ) -> tuple[list[str], dict]:
     """
     Reorder `fused` so tables the model judges necessary come first.
@@ -274,12 +280,22 @@ async def rerank_tables(
         catalogue = await _catalogue(datasource_id, schema_name, tenant_id, candidates, db,
             allowed_tables=allowed_tables, clearance=clearance,
             include_incoming=depth > _CANDIDATE_DEPTH)
+        conventions = ""
+        if db is not None:
+            from app.modules.nl_query.dialect import load_dialect
+            from app.modules.nl_query.retrieval_errors import metadata_savepoint
+            async with metadata_savepoint(db):
+                notes = await load_dialect(datasource_id, schema_name, tenant_id, db)
+                conventions = notes.business_rules
         llm = await get_chat(
             purpose=_PURPOSE,           # see _PURPOSE
             tenant_id=tenant_id, db=db, num_predict=_NUM_PREDICT,
         )
+        # Names this model call in Langfuse traces (no effect on the request).
+        langfuse_tracing.label_next_call("table_reranker")
         reply = await llm.ainvoke(
-            _PROMPT.format(catalogue=catalogue, question=question)
+            _PROMPT.format(catalogue=catalogue, question=question,
+                           conventions=conventions or "No reviewed conventions supplied.")
         )
         picked = _parse(getattr(reply, "content", "") or "", candidates)
     except Exception as exc:
@@ -295,7 +311,11 @@ async def rerank_tables(
 
     promoted = [t for t in picked[:_MAX_PROMOTIONS]]
     ordering = protected_order + [t for t in promoted if t not in protected]
-    ordering += [t for t in fused if t not in ordering]
+    # Compact contexts keep the valid required set instead of filling every
+    # remaining slot with speculative tables. Provider/parse failures still
+    # use the bounded fused fallback above. Exact pins always survive.
+    if fill_budget:
+        ordering += [t for t in fused if t not in ordering]
     final = ordering[:top_k]
 
     diag.update(

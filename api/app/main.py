@@ -199,6 +199,13 @@ async def lifespan(app: FastAPI):
     # Flush buffered spans/metrics — without this the last batch is dropped
     # when the process exits, which is exactly the window a crash lives in.
     shutdown_observability()
+    # Same for Langfuse traces, but BOUNDED (5 s): an unreachable Langfuse
+    # server must not hold shutdown for the exporter's whole retry budget.
+    # A no-op when tracing is off.
+    from app.core import langfuse_tracing, prompt_archive
+    await langfuse_tracing.shutdown()
+    # Same, bounded, for the Elasticsearch prompt archive's writer thread.
+    await prompt_archive.shutdown()
 
 
 def create_app() -> FastAPI:

@@ -53,6 +53,41 @@ def test_empty_reply_yields_nothing():
     assert tr._parse("", ["PYEMPMAS"]) == []
 
 
+def test_compact_selection_keeps_required_choices_without_filler(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr(tr, "_catalogue", AsyncMock(return_value="catalogue"))
+    monkeypatch.setattr(tr, "get_chat", AsyncMock(return_value=SimpleNamespace(
+        ainvoke=AsyncMock(return_value=SimpleNamespace(content="T20\nT21\nSECRET")))))
+    out, diag = asyncio.run(tr.rerank_tables(
+        datasource_id="d", schema_name="s", tenant_id="t", question="q",
+        fused=[f"T{i:02}" for i in range(24)], top_k=6, db=None,
+        protected_tables=["T00"], enabled=True, fill_budget=False))
+    assert out == ["T00", "T20", "T21"] and diag["used"]
+
+
+def test_reranker_receives_current_datasource_source_conventions(monkeypatch):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.modules.nl_query import dialect
+    class DB:
+        @asynccontextmanager
+        async def begin_nested(self):
+            yield
+    model = SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(content="T20")))
+    monkeypatch.setattr(tr, "_catalogue", AsyncMock(return_value="candidate headings"))
+    monkeypatch.setattr(tr, "get_chat", AsyncMock(return_value=model))
+    loader=AsyncMock(return_value=dialect.DialectNotes(business_rules="Current attendance uses T20, not the historical summary."))
+    monkeypatch.setattr(dialect, "load_dialect", loader)
+    out, _ = asyncio.run(tr.rerank_tables(datasource_id="d", schema_name="s", tenant_id="t",
+        question="count late arrivals", fused=[f"T{i:02}" for i in range(24)], top_k=6,
+        db=DB(), enabled=True, fill_budget=False))
+    assert out == ["T20"]
+    assert "Current attendance uses T20" in model.ainvoke.call_args.args[0]
+    assert loader.call_args.args[:3] == ("d", "s", "t")
+
+
 # ── Fail-open: every bad path lands on today's ranking ──────────────────────
 
 FUSED = [f"T{i:02d}" for i in range(24)]

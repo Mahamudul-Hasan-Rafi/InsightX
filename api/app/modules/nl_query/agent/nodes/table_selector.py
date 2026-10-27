@@ -47,13 +47,14 @@ from app.modules.nl_query.query_enricher import (
     build_embedding_text, enrich_question,
 )
 from app.core.config import settings
-from app.modules.nl_query import context_builder
-from app.modules.nl_query import table_reranker
 from app.modules.nl_query.agent.state import NLQueryState
+
+from app.modules.nl_query.intent.diagnostics import emit
 
 logger = logging.getLogger(__name__)
 
-# Ceiling on tables injected into the SQL-generation prompt.
+# Ceiling on ranked tables. Bounded join/lookup context completion may add at
+# most two permitted dependencies; it does not change raw recall@12 scoring.
 #
 # REVERTED 8 -> 12. Lowering this to 8 for latency caused a real accuracy
 # regression: "number of distinct professions per division" retrieved
@@ -186,6 +187,12 @@ def _topic_aware_question(state: NLQueryState) -> str:
     table the query depends on. A wrong column there is unvalidated and
     unreported.
 
+    The opener supplies the entity; the latest substantive question and recent
+    detail answers supply the current measure and period. The assembled text is
+    used for RANKING only. It is never published as effective_question and
+    never value-grounded: deciding what a follow-up carries over is
+    question_resolver's job, and later stages read only its result.
+
     "Which messages are the current topic" is deliberately NOT re-derived here.
     context_policy.segment_current_topic() already owns that definition, the
     intent module's tests cover it, and a second rule in a second file would
@@ -200,6 +207,8 @@ def _topic_aware_question(state: NLQueryState) -> str:
       * the topic opener IS the current question, i.e. this turn opened it.
     """
     question = (state.get("question") or "").strip()
+    if state.get("effective_question"):
+        return state["effective_question"]
     relation = (state.get("relation") or "").strip()
     if relation not in DEPENDENT_RELATIONS:
         return question
@@ -208,15 +217,57 @@ def _topic_aware_question(state: NLQueryState) -> str:
     if not messages:
         return question
 
-    opener = ""
-    for m in segment_current_topic(messages):
-        if isinstance(m, HumanMessage) and str(m.content).strip():
-            opener = str(m.content).strip()
-            break
+    topic_questions = [str(m.content).strip() for m in segment_current_topic(messages)
+                       if isinstance(m, HumanMessage) and str(m.content).strip()]
+    opener = topic_questions[0] if topic_questions else ""
 
     if not opener or opener == question:
         return question
-    return opener + chr(10) + question
+    # The opener identifies the entity but may not contain the latest measure.
+    # Keep the latest substantive request plus recent detail answers (including
+    # a separately supplied year), rather than reducing a clarification chain
+    # to "tell me about Rafi" + "from October to December".
+    from app.modules.nl_query.intent.history import looks_like_an_answer
+    substantive = next((q for q in reversed(topic_questions) if not looks_like_an_answer(q)), opener)
+    retained = {0, *range(max(0, len(topic_questions) - 4), len(topic_questions))}
+    retained.add(topic_questions.index(substantive))
+    parts = [topic_questions[i] for i in sorted(retained) if topic_questions[i] != question]
+    return chr(10).join(dict.fromkeys([*parts, question]))
+
+
+async def _missing_join_hubs(selected, datasource_id, tenant_id, schema_name, allowed, db):
+    """At most two permitted hubs referenced by two distinct selected tables.
+
+    This is context completion, not a changed raw retrieval score. Multiple
+    approver FKs from one table count once, preventing an approval workflow from
+    dominating the signal. None/empty grants keep their distinct meanings.
+    """
+    if not selected or db is None or (allowed is not None and not allowed):
+        return []
+    rows = (await db.execute(text("""
+        WITH neighbors AS (
+          SELECT UPPER(from_table) AS candidate, UPPER(to_table) AS neighbor
+          FROM table_relationships WHERE datasource_id=CAST(:ds AS uuid)
+            AND tenant_id=:tid AND schema_name=:schema
+          UNION
+          SELECT UPPER(to_table), UPPER(from_table)
+          FROM table_relationships WHERE datasource_id=CAST(:ds AS uuid)
+            AND tenant_id=:tid AND schema_name=:schema
+        )
+        SELECT n.candidate FROM neighbors n JOIN table_annotations a
+          ON UPPER(a.table_name)=n.candidate AND a.datasource_id=CAST(:ds AS uuid)
+            AND a.tenant_id=:tid AND a.schema_name=:schema AND a.is_stale=false
+        WHERE n.neighbor=ANY(:selected) AND NOT(n.candidate=ANY(:selected))
+          AND (:unrestricted OR n.candidate=ANY(:allowed))
+        GROUP BY n.candidate HAVING COUNT(DISTINCT n.neighbor)>=2
+        ORDER BY COUNT(DISTINCT n.neighbor) DESC, n.candidate LIMIT 2
+    """), {"ds": datasource_id, "tid": tenant_id, "schema": schema_name,
+             "selected": [t.upper() for t in selected], "unrestricted": allowed is None,
+             "allowed": [t.upper() for t in allowed] if allowed is not None else []})).scalars().all()
+    already = {t.upper() for t in selected}
+    permitted = {t.upper() for t in allowed} if allowed is not None else None
+    return [t for t in rows if t.upper() not in already and (permitted is None or t.upper() in permitted)
+            ][:max(0, MAX_TABLES_IN_CONTEXT + 2 - len(selected))]
 
 
 async def table_selector_node(
@@ -308,6 +359,13 @@ async def table_selector_node(
 
     # One request-scoped service supplies ranking to every public entrypoint.
     # The tuple-returning table selector remains its unchanged channel provider.
+    #
+    # It also owns what this node used to do inline: retrieve WIDER than the
+    # prompt can hold when the LLM re-ranker is on (SEMANTIC_DEPTH, so a table
+    # ranked below the cut — H17's PYEMPMAS, P07's applicant — can be rescued),
+    # then let table_reranker reorder those candidates down to the twelve. It
+    # adds permission/clearance-aware reranking, graph bridges and column
+    # evidence on top, so the former inline select + rerank is not repeated.
     from app.core.clearance import Clearance
     from app.modules.nl_query.hierarchical_retrieval import retrieve_hierarchical
 
@@ -322,9 +380,46 @@ async def table_selector_node(
     if not result.get("selected_tables"):
         if not result.get("error_message"):
             result["error_message"] = await _no_tables_message(db, ds_uuid, tenant_id, schema_name)
+        # Always returned: keys merge into graph state, so omitting it would let
+        # a previous attempt's hubs survive into a turn that selected nothing.
+        result["join_context_tables"] = []
         return result
     if not result.get("retrieval_trace"):
         result["retrieval_trace"] = _hybrid_trace(result["selected_tables"])
+    ranked_selection = list(result["selected_tables"])
+
+    # JOIN-HUB COMPLETION. A referenced hub can fall outside the ranked twelve
+    # while multiple selected facts depend on it (leave -> employee master).
+    # Supplying its DDL avoids inventing a name lookup over a large transaction
+    # table. This closes documented edges only; it never constructs or executes
+    # a join. Bounded (at most two, permitted tables only, MAX + 2 overall) and
+    # appended AFTER the ranked selection, so a ranked table is never evicted.
+    #
+    # Placed BEFORE value grounding and query rules on purpose: both of those
+    # work from the FINAL selection, so a rule triggered by a hub table, or a
+    # lookup a hub's code column needs, still applies.
+    #
+    # join_context_tables is ALWAYS returned (empty when nothing was added):
+    # syntax_validator may swap an unused hub for a table the SQL needs, and a
+    # stale list from an earlier attempt would point it at the wrong tables.
+    # Compact graph retrieval already completes trusted paths between retained
+    # endpoints. Reapplying a shared-neighbor heuristic would append unrelated
+    # transaction tables and trigger their rule dependencies (13+ tables for
+    # a two-table employee list in the live 2026-10-24 pilot).
+    graph_completed = "selected_completion" in (result.get("graph_diagnostics") or {})
+    bridges = [] if graph_completed else await _missing_join_hubs(
+        result["selected_tables"], datasource_id, tenant_id, schema_name, allowed, db)
+    result["join_context_tables"] = list(bridges)
+    if bridges:
+        selected = list(result["selected_tables"])
+        trace = list(result.get("retrieval_trace") or [])
+        for table in bridges:
+            selected.append(table)
+            trace.append({"table": table, "dense_rank": None, "final_rank": len(selected),
+                          "similarity": None, "included": True, "reason": "join_context_append"})
+        result.update(selected_tables=selected, retrieval_trace=trace)
+        logger.info("Join-hub context added: %s", bridges)
+
     result = await _with_value_grounding(state, db, result, q_vec_str=result.get("q_vec_str"))
     # Datasource query rules: chosen from the FINAL selection (after value
     # grounding's appends), so a rule triggered by an appended lookup table
@@ -357,6 +452,28 @@ async def table_selector_node(
             # prior retry's bindings even though this resolution failed.
             result["grounded_semantic_contract"] = {"bindings": [], "unresolved": []}
             result.setdefault("retrieval_diagnostics", []).append({"stage":"semantic_binding","error":type(exc).__name__})
+
+    # effective_question is deliberately NOT written here. It belongs to
+    # question_resolver: it is the one place that decides what a follow-up
+    # carries over, and the SQL generator, semantic critic and code grounding
+    # all treat it as the authoritative request. The assembled topic text
+    # (retrieval_question) is a RANKING aid only — a concatenation of earlier
+    # topic questions that may include restrictions the user has since
+    # changed. Publishing it as effective_question would let ranking text
+    # decide the request on every turn the resolver did not rebuild (legacy /
+    # shadow intent modes, a resolver that stood down); those turns instead use
+    # the raw message plus the relation-scoped conversation history, as before.
+
+    # Intent diagnostics (scripts/inspect_intent_diagnostics.py reads this
+    # event): what retrieval ranked on and what it selected, after every
+    # append (join hubs, value grounding, rule-required tables).
+    emit("retrieval_context", question=question, route=state.get("route"), relation=state.get("relation"),
+         topic_question=retrieval_question, enrichment=enrichment, embedding_text=retrieval_text,
+         ranked_candidates=ranked_selection, selected_tables=result["selected_tables"],
+         reranker=result.get("reranker_diagnostics"), join_context_added=bridges,
+         rule_required_added=result.get("rule_required_tables") or [])
+    logger.info("Table selection: %d table(s) via hierarchical retrieval for: %.80s",
+                len(result["selected_tables"]), question)
     return result
 
 
@@ -461,6 +578,21 @@ async def _with_value_grounding(
     Attach code-domain and resolved-business-term context to a table-selection
     result, appending any lookup table they need.
 
+    WHICH QUESTION IS GROUNDED. question_resolver's effective_question when it
+    rebuilt this turn, otherwise the user's own message — and deliberately
+    NEVER _topic_aware_question()'s assembled topic text. Resolved business
+    terms become HARD constraints (sql_generator's RESOLVED BUSINESS TERMS
+    block; semantic_critic's deterministic check_resolved_codes), so grounding
+    a concatenation of earlier topic questions could bind a code from an
+    earlier turn ("sick leave") onto a later one ("and casual leave?").
+    Deciding what carries over into a follow-up is question_resolver's job;
+    this function only grounds the request it produced. Ranking may still use
+    the assembled text: a wrongly retrieved table is recoverable, a wrongly
+    forced code is not.
+
+    `state` here is the state BEFORE this node returns, so effective_question
+    is the resolver's value, never the one this node sets for later stages.
+
     Best-effort by construction: value grounding only ADDS information, so if
     it fails for any reason the turn proceeds with exactly the pre-grounding
     selection rather than failing a question that would otherwise have been
@@ -473,7 +605,7 @@ async def _with_value_grounding(
 
     try:
         grounding = await ground_question(
-            question=state["question"],
+            question=state.get("effective_question") or state["question"],
             q_vec_str=q_vec_str,
             datasource_id=state["datasource_id"],
             schema_name=state["schema_name"],

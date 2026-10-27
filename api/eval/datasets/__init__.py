@@ -48,7 +48,21 @@ def get_suite(name: str) -> Suite:
                      m.ORBHRM_DUMP_SCHEMA, m.ORBHRM_DUMP_TENANT, m.cases_for,
                      m.CATEGORIES, "baseline_orbhrm_dump.json",
                      m.ORBHRM_DUMP_DATASOURCE_NAME)
-    raise ValueError(f"Unknown suite {name!r} (expected: ekyc, orbhrm, orbhrm_dump)")
+    if name == "orbhrm_codelookup":
+        # Fifteen ORBHRM cases whose answer depends on resolving a BUSINESS
+        # LABEL to a stored CODE. A separate suite rather than more rows in
+        # `orbhrm`, because it answers a different question: `orbhrm` measures
+        # the pipeline broadly, this measures the capability the
+        # per-datasource dialect adds — so a dialect change shows up as a move
+        # in THIS suite's accuracy instead of being diluted across the larger
+        # set. Same "HR Database" registration as `orbhrm`. Every case is
+        # baseline_grade "NA" (never human-graded); runner._na_excludes treats
+        # an all-NA suite as ungraded rather than excluded.
+        m = importlib.import_module("eval.datasets.orbhrm_codelookup_golden")
+        return Suite("orbhrm_codelookup", m.ORBHRM_DATASOURCE_ID, m.ORBHRM_SCHEMA, m.ORBHRM_TENANT,
+                     m.cases_for, ("simple", "join", "nested", "analytical"),
+                     "baseline_orbhrm_codelookup.json", m.ORBHRM_DATASOURCE_NAME)
+    raise ValueError(f"Unknown suite {name!r} (expected: {', '.join(SUITE_NAMES)})")
 
 
-SUITE_NAMES = ("ekyc", "orbhrm", "orbhrm_dump")
+SUITE_NAMES = ("ekyc", "orbhrm", "orbhrm_dump", "orbhrm_codelookup")

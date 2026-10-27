@@ -116,8 +116,8 @@ def test_every_relation_is_covered():
     likely regression.
     """
     counts = Counter(c["expected"].get("relation") for c in _cases())
-    for relation in ("new_topic", "continuation", "refinement", "correction",
-                     "topic_switch"):
+    # intent-v6: the three relations context_policy actually acts on.
+    for relation in ("new_topic", "follow_up", "correction"):
         assert counts.get(relation, 0) >= 2, (
             f"{relation}: only {counts.get(relation, 0)} case(s)"
         )
@@ -303,8 +303,9 @@ def test_structured_intent_accuracy_on_the_gold_set(replayed):
 @requires_gate
 def test_the_latency_budget_is_not_being_exceeded(replayed):
     """
-    intent_timeout_seconds is 12.0 and measured p95 is ~10.0s — two seconds of
-    headroom, at a 21.5% escalation rate. A timeout does not fail loudly: it
+    The historical 12s budget was close to a measured p95 of ~10s and later
+    cancelled a valid follow-up that replayed in 17.2s. The budget is now
+    configurable with a 30s default. A timeout does not fail loudly: it
     becomes a clarification the user did not need, which reads as the assistant
     being obtuse. Asserted separately from accuracy so a latency regression is
     reported as one and not blamed on the model's judgement.

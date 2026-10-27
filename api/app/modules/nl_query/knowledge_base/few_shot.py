@@ -1,188 +1,183 @@
-"""
-knowledge_base/few_shot.py
-───────────────────────────
-Self-improving few-shot example retrieval.
-
-How it works
-────────────
-Two sources feed the candidate pool, both scoped to one datasource + schema:
-
-  1. nl_query_examples — curated examples seeded up front (e.g. from
-     domain-expert training data). Available immediately, even before any
-     query has ever been run against this schema.
-  2. nl_query_history          — past queries the user explicitly marked
-     correct (is_correct=True). The system improves automatically: every
-     thumbs-up the analyst gives becomes a training signal for subsequent
-     queries on the same datasource/schema.
-
-Retrieval strategy
-──────────────────
-1. Fetch all golden examples + the 20 most recent correct history queries.
-2. Embed each candidate question using OllamaEmbeddings.
-3. Score against the current question by cosine similarity.
-4. Return the top-3 most similar (from either source) as formatted examples.
-
-Fallback: if there are no candidates yet, or if the embedding call fails,
-return an empty string — the prompt works without few-shot examples.
-
-Formatted output (injected before the main SQL prompt)
-──────────────────────────────────────────────────────
-  ### Reference Examples (verified correct queries for this schema)
-  -- Question: total deposits by branch last month
-  SELECT branch_code, SUM(amount) AS total
-  FROM EKYC.transactions
-  WHERE trx_date >= ADD_MONTHS(TRUNC(SYSDATE,'MM'),-1)
-    AND trx_type = 'DEPOSIT'
-  GROUP BY branch_code;
-
-  -- Question: how many accounts were opened this week
-  SELECT COUNT(*) AS new_accounts
-  FROM EKYC.account
-  WHERE open_date >= TRUNC(SYSDATE,'IW');
-"""
-
+﻿"""Bounded reviewed examples, scoped to current tables, topics and rules era."""
 from __future__ import annotations
-
+from datetime import timezone
 import logging
 import math
 import uuid
 from typing import Any
-
+import sqlglot
+from sqlglot import exp
+from sqlglot.optimizer.scope import traverse_scope
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.core.llm_factory import get_embeddings
+from .example_selection import choose_examples, clean_example_sql, structural_precedent
 
 logger = logging.getLogger(__name__)
+_CANDIDATE_POOL = 60
+_TOP_K_EXAMPLES = 4
 
-# ── Sizing ───────────────────────────────────────────────────────────────────
-# Raised from 20/3. Example queries are the single best-evidenced context lever
-# in the literature: LinkedIn's production ablation measured +13pp from adding
-# them (vs +2pp for written table descriptions), and Pinterest's finding was
-# blunter — "your analysts already wrote the perfect prompt". This pipeline had
-# the whole mechanism built and was running it at its narrowest setting.
-#
-# _CANDIDATE_POOL 20 -> 60
-#   Only the 20 most RECENT verified queries were eligible for ranking, so a
-#   perfect precedent from two months ago could never be retrieved. Cost is one
-#   larger SELECT on an indexed table plus cosine over 40 more short strings —
-#   microseconds, and it happens once per query.
-#
-# _TOP_K_EXAMPLES 3 -> 6
-#   Three examples is thin coverage for a schema spanning simple counts through
-#   window functions and nested aggregates: the top-3 are often all the same
-#   SHAPE, so a question needing an unusual construct sees no precedent for it.
-#   Cost is ~4 short SQL statements of prompt — on a prompt already running
-#   25k-44k characters this is under 5%, and unlike a retrieved TABLE, an extra
-#   example cannot evict anything or introduce a joinable-looking wrong table.
-#
-# NOT raised: the `is_correct = TRUE` filter below. 367 history rows executed
-# cleanly but only 40 are user-verified, and "the database accepted it" is not
-# evidence of correctness — most of this project's failures ran perfectly and
-# returned wrong numbers. Feeding unverified SQL back as exemplars would teach
-# the model its own mistakes, which is exactly what known_mistakes.py exists to
-# prevent.
-_CANDIDATE_POOL  = 60   # rank over this many verified queries
-_TOP_K_EXAMPLES  = 6    # inject this many into the prompt
+
+def _tables_in(sql: str, engine: str = "oracle") -> set[str]:
+    """Physical sources only: exclude CTE aliases and EXTRACT's FROM operand.
+
+    Invalid SQL raises, rather than masquerading as an empty allowed manifest.
+    This is context hygiene; downstream safety remains authoritative.
+    """
+    if not sql.strip():
+        return set()
+    dialect = {"postgresql": "postgres", "mssql": "tsql"}.get(engine, engine)
+    try:
+        statements = sqlglot.parse(sql, read=dialect, error_level=sqlglot.ErrorLevel.RAISE)
+        if len(statements) != 1 or not isinstance(statements[0], exp.Query):
+            raise ValueError("An example must contain one query")
+        if any(isinstance(node, (exp.DML, exp.DDL, exp.Into)) for node in statements[0].walk()):
+            raise ValueError("An example must be read-only")
+        return {source.name.upper() for scope in traverse_scope(statements[0])
+                for source in scope.sources.values() if isinstance(source, exp.Table)
+                # Oracle's built-in one-row source is not a datasource grant.
+                # A differently qualified table is still a physical source.
+                and not (engine == "oracle" and source.name.upper() == "DUAL"
+                         and (not source.db or source.db.upper() == "SYS"))}
+    except sqlglot.errors.SqlglotError as exc:
+        raise ValueError("Cannot establish example table scope") from exc
+
+
+async def _active_rules_updated_at(db, params):
+    """Identify SQL recorded before a dialect edit; never rewrite its meaning.
+
+    An absent optional dialect table keeps legacy retrieval available. A
+    savepoint prevents a failed freshness read from aborting the main session.
+    """
+    from app.modules.nl_query.dialect import _table_exists
+    async with db.begin_nested():
+        if not await _table_exists(db):
+            return None
+        result = await db.execute(text("""
+            SELECT updated_at FROM datasource_dialects
+            WHERE datasource_id = :ds_id AND tenant_id = :tid
+              AND UPPER(schema_name) = UPPER(:schema) AND is_active = TRUE
+              AND (NULLIF(TRIM(syntax_notes), '') IS NOT NULL
+                   OR NULLIF(TRIM(business_rules), '') IS NOT NULL)
+        """), params)
+        row = result.mappings().first()
+    return row["updated_at"] if row else None
+
+
+def _after_rules(created_at, cutoff):
+    if cutoff is None:
+        return True
+    if created_at is None:
+        return False
+    def utc(value):
+        # Legacy naive history timestamps represent UTC, like history writes.
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+    return utc(created_at) >= utc(cutoff)
 
 
 async def fetch_few_shot_examples(
-    datasource_id: str,
-    schema_name:   str,
-    tenant_id:     str,
-    question:      str,
-    db:            AsyncSession,
+    datasource_id: str, schema_name: str, tenant_id: str, question: str,
+    db: AsyncSession, selected_tables: list[str] | None = None,
+    engine: str = "oracle",
 ) -> str:
+    """Rank at most 60 rows per source; never widen the manifest for examples.
+
+    Creation time cannot establish when feedback was reviewed or whether the
+    SQL remains valid. Older records therefore carry provenance warnings, not
+    automatic exclusion. Current instructions override these historical SQL
+    patterns; no business correction or current approval is invented.
     """
-    Return a formatted few-shot block (empty string if no examples available).
-
-    Pulls candidates from nl_query_golden_examples (curated) and nl_query_history
-    (self-improving, is_correct=True), ranks the combined pool by semantic
-    similarity to the current question, and formats the top-K as SQL comments.
-    """
-    ds_uuid = str(uuid.UUID(datasource_id))
-    params  = {"ds_id": ds_uuid, "tid": tenant_id, "schema": schema_name}
-
-    # ── Curated examples (always in the pool, not subject to recency limit) ───
-    golden_result = await db.execute(
-        text("""
-            SELECT question, example_sql AS executed_sql
-            FROM nl_query_examples
-            WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
-        """),
-        params,
-    )
-    candidates = [dict(r) for r in golden_result.mappings().all()]
-
-    # ── Self-improving history (queries the user marked correct) ──────────────
-    history_result = await db.execute(
-        text("""
-            SELECT question, executed_sql
-            FROM nl_query_history
-            WHERE datasource_id = :ds_id
-              AND tenant_id     = :tid
-              AND schema_name   = :schema
-              AND is_correct    = TRUE
-              AND executed_sql IS NOT NULL
-              AND question     IS NOT NULL
-            ORDER BY created_at DESC
-            LIMIT :pool
-        """),
-        {**params, "pool": _CANDIDATE_POOL},
-    )
-    candidates.extend(dict(r) for r in history_result.mappings().all())
-
-    if not candidates:
-        return ""   # no examples yet — that's fine
-
-    if len(candidates) == 1:
-        # Single example — skip embedding, just use it
-        return _format_examples([candidates[0]])
-
-    # ── Semantic ranking ──────────────────────────────────────────────────────
+    from .known_mistakes import _topic_terms
+    if selected_tables == []:
+        return ""
+    params = {"ds_id": str(uuid.UUID(datasource_id)), "tid": tenant_id, "schema": schema_name}
     try:
-        # M9 — factory picks the tenant's chosen embed model + base_url.
-        embedder = await get_embeddings(tenant_id=tenant_id, db=db)
-
-        # Embed current question and all candidate questions in parallel
-        all_texts  = [question] + [c["question"] for c in candidates]
-        all_vecs   = await embedder.aembed_documents(all_texts)
-        q_vec      = all_vecs[0]
-        cand_vecs  = all_vecs[1:]
-
-        scored = [
-            (candidates[i], _cosine_sim(q_vec, cand_vecs[i]))
-            for i in range(len(candidates))
-        ]
-        scored.sort(key=lambda x: x[1], reverse=True)
-        top_k = [item[0] for item in scored[:_TOP_K_EXAMPLES]]
-        return _format_examples([dict(r) for r in top_k])
-
+        cutoff = await _active_rules_updated_at(db, params)
     except Exception as exc:
-        logger.warning("Few-shot embedding failed (%s) — using recency fallback.", exc)
-        return _format_examples([dict(c) for c in candidates[:_TOP_K_EXAMPLES]])
+        logger.warning("Few-shot freshness unavailable (%s); examples omitted.", type(exc).__name__)
+        return ""
+    golden = await db.execute(text("""
+        SELECT question, example_sql AS executed_sql, created_at
+        FROM nl_query_examples
+        WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
+        ORDER BY created_at DESC, id DESC LIMIT :pool
+    """), {**params, "pool": _CANDIDATE_POOL})
+    history = await db.execute(text("""
+        SELECT question, executed_sql, created_at
+        FROM nl_query_history
+        WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
+          AND is_correct = TRUE AND executed_sql IS NOT NULL AND question IS NOT NULL
+        ORDER BY created_at DESC, id DESC LIMIT :pool
+    """), {**params, "pool": _CANDIDATE_POOL})
+    rows = [{**dict(r), "_example_source": "curated example"} for r in golden.mappings().all()]
+    rows += [{**dict(r), "_example_source": "positive user feedback"} for r in history.mappings().all()]
+    for row in rows:
+        row["_predates_rules"] = not _after_rules(row.get("created_at"), cutoff)
+    logger.info("Few-shot provenance: %d candidates; %d recorded before rules update %s.",
+                len(rows), sum(r["_predates_rules"] for r in rows), cutoff)
+    allowed = {t.upper() for t in selected_tables} if selected_tables is not None else None
+    candidates, seen = [], set()
+    terms = _topic_terms(question)
+    question_key = " ".join((question or "").lower().split())
+    for row in rows:
+        key = " ".join((row.get("question") or "").lower().split())
+        sql = (row.get("executed_sql") or "").strip()
+        if not key or not sql or key in seen:
+            continue
+        try:
+            tables = _tables_in(sql, engine)
+        except ValueError:
+            continue
+        if not tables or (allowed is not None and not tables <= allowed):
+            continue
+        # Exact questions remain useful even when all their words are generic
+        # (e.g. "How many employees?"). Generic overlap alone is insufficient.
+        if key != question_key and not terms.intersection(_topic_terms(row["question"])) and not structural_precedent(question, row["question"]):
+            continue
+        # Deduplicate after eligibility so a rejected curated example cannot
+        # hide a valid history version. Prefer curated when both are eligible.
+        seen.add(key)
+        candidates.append(row)
+    logger.info("Few-shot scope/topic: %d of %d examples eligible.", len(candidates), len(rows))
+    if len(candidates) <= 1:
+        return _format_examples(candidates, engine=engine)
+    try:
+        embedder = await get_embeddings(tenant_id=tenant_id, db=db)
+        vectors = await embedder.aembed_documents([question] + [c["question"] for c in candidates])
+        if len(vectors) != len(candidates) + 1:
+            raise ValueError("Incomplete embedding response")
+        scores = [_cosine_sim(vectors[0], vectors[i+1]) for i in range(len(candidates))]
+    except Exception as exc:
+        logger.warning("Few-shot embedding failed (%s); using scoped lexical fallback.", type(exc).__name__)
+        scores = [len(terms & _topic_terms(c["question"])) / max(1, len(terms | _topic_terms(c["question"]))) for c in candidates]
+    top = choose_examples(candidates, question, scores, limit=_TOP_K_EXAMPLES)
+    return _format_examples(top, engine=engine)
 
-
-# ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _cosine_sim(a: list[float], b: list[float]) -> float:
-    dot   = sum(x * y for x, y in zip(a, b))
-    mag_a = math.sqrt(sum(x * x for x in a))
-    mag_b = math.sqrt(sum(x * x for x in b))
-    if mag_a == 0 or mag_b == 0:
-        return 0.0
-    return dot / (mag_a * mag_b)
+    if len(a) != len(b):
+        raise ValueError("Embedding dimensions differ")
+    mag_a = math.sqrt(sum(x*x for x in a))
+    mag_b = math.sqrt(sum(x*x for x in b))
+    return sum(x*y for x,y in zip(a,b)) / (mag_a*mag_b) if mag_a and mag_b else 0.0
 
 
-def _format_examples(examples: list[dict[str, Any]]) -> str:
+def _format_examples(examples: list[dict[str, Any]], *, engine: str = "oracle") -> str:
     if not examples:
         return ""
-    lines = ["### Reference Examples (verified correct queries for this schema)"]
-    for ex in examples:
-        q   = ex.get("question", "").strip()
-        sql = ex.get("executed_sql", "").strip()
-        if q and sql:
-            lines.append(f"-- Question: {q}")
-            lines.append(sql)
-            lines.append("")
+    lines = ["### Reference Examples (historically reviewed SQL; current datasource rules take precedence)",
+             "Adapt the demonstrated query structure to the current question. Current datasource rules override historical filters and code mappings."]
+    used = 0
+    for index, example in enumerate(examples, 1):
+        sql = clean_example_sql(example["executed_sql"], engine)
+        if used + len(sql) > 12000:
+            continue  # Omit whole examples, never a cut-off SQL statement.
+        used += len(sql)
+        lines.append(f"Example {index}")
+        lines.append(f"-- Question: {example['question'].strip()}")
+        if example.get("_example_source"):
+            lines.append(f"-- Evidence: {example['_example_source']}; not proof of current business-rule approval.")
+        if example.get("_predates_rules"):
+            lines.append("-- Provenance: SQL record predates the current datasource rules; review time is unknown. Current rules override this historical example.")
+        lines.extend(["SQL:", sql, ""])
     return "\n".join(lines)

@@ -66,6 +66,7 @@ temp/
 .tmp/
 
 # ── Test output ───────────────────────────────────────────────────────────────
+/artifacts/
 coverage/
 .nyc_output/
 htmlcov/
@@ -81,3 +82,5 @@ venv/
 package-lock.json
 .env
 docs/
+../node_modules/
+node_modules/

@@ -607,8 +607,34 @@ async def _verify_openrouter_embed_dimension(
                     "HTTP-Referer": settings.frontend_url or "http://localhost:3000",
                     "X-Title": "InsightX",
                 },
-                json={"model": model_id, "input": "dimension check"},
+                # Probe with the SAME request the runtime will send, including
+                # the requested width — otherwise this check measures a
+                # different call than production makes. A Matryoshka model
+                # (OpenAI's text-embedding-3-*) returns its native 1536/3072
+                # by default and exactly `dimensions` when asked, so without
+                # this the probe rejected a model `_OpenRouterEmbeddings` now
+                # handles correctly. Measured 2026-10-22:
+                # openai/text-embedding-3-small -> 1536 bare, 1024 with the
+                # parameter. A model that ignores the parameter still returns
+                # its native width and is still rejected below, which is the
+                # behaviour this check exists for.
+                json={"model": model_id, "input": "dimension check",
+                      "dimensions": settings.openrouter_embed_dimensions},
             )
+            # A natively-1024 model (baai/bge-large-en-v1.5) REJECTS the
+            # parameter with a 4xx rather than ignoring it, so probing only
+            # with it would refuse models that previously worked. Mirror the
+            # runtime client's fallback: retry once bare, then measure.
+            if 400 <= resp.status_code < 500:
+                resp = await client.post(
+                    f"{base_url}/embeddings",
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "HTTP-Referer": settings.frontend_url or "http://localhost:3000",
+                        "X-Title": "InsightX",
+                    },
+                    json={"model": model_id, "input": "dimension check"},
+                )
             resp.raise_for_status()
             body = resp.json()
     except httpx.HTTPError as exc:

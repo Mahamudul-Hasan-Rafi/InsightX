@@ -39,6 +39,12 @@ export interface ReasoningStep {
   status: "ok" | "retry" | "error";
   attempt: number;
   detail: string;
+  /**
+   * Label of the step the backend expects to run next, "" when nothing does.
+   * Optional because a turn REPLAYED from before this field existed has no
+   * `next` — those fall back to NEXT_STEP below.
+   */
+  next?: string;
 }
 
 /**
@@ -54,9 +60,19 @@ export interface ReasoningStep {
  * It is drawn as pending (spinner + shimmer) and never as complete, and it is
  * replaced by the real event the moment it lands. A wrong prediction is
  * self-correcting and costs nothing; the alternative is a UI that looks hung.
+ *
+ * THE BACKEND NOW SENDS THIS as `step.next`, and that is the source of truth —
+ * see api/app/modules/chat/reasoning_steps.py::_next_label. This map is only the
+ * fallback for a turn replayed from before that field existed.
+ *
+ * It is kept rather than deleted, but do NOT extend it: it cannot be right. The
+ * graph FORKS on route after the classifier, and a static map has to pick one
+ * branch. This one picked the SQL branch, so every conversational turn — where
+ * `context_loader` never runs at all — sat spinning on "Opening the datasource"
+ * until chat_node finished. Only the backend knows the route when the step is
+ * emitted, which is why the prediction moved there.
  */
 const NEXT_STEP: Record<string, string> = {
-  intent_classifier: "Opening the datasource",
   context_loader:    "Searching the schema for relevant tables",
   table_selector:    "Working out the SQL",
   retrieval_sufficiency: "Working out the SQL",
@@ -66,6 +82,18 @@ const NEXT_STEP: Record<string, string> = {
   semantic_critic:   "Querying the database",
   sql_executor:      "Making sense of the results",
 };
+
+/**
+ * The in-flight label for a step, or "" when nothing follows it.
+ *
+ * `next` is authoritative INCLUDING when it is the empty string — that is the
+ * backend saying "this turn is over, draw no pending row". `??` (not `||`) is
+ * what preserves that: `||` would treat "" as absent and fall back to the map,
+ * reinstating the phantom row on exactly the terminal steps.
+ */
+function nextLabel(step: ReasoningStep): string {
+  return step.next ?? NEXT_STEP[step.node] ?? "";
+}
 
 interface Props {
   steps: ReasoningStep[];
@@ -82,9 +110,9 @@ const CSS = `
 /* Matches the app's existing ".thinking .dots" affordance rather than
    introducing a second, competing "loading" language. */
 @keyframes rt-dot { 0%,80%,100% { opacity: .25; } 40% { opacity: 1; } }
-.rt-live  { color: var(--text,#374151); }
+.rt-live  { color: var(--text); }
 .rt-dots  { display: inline-flex; gap: 3px; margin-left: 6px; vertical-align: middle; }
-.rt-dots i { width: 4px; height: 4px; border-radius: 999px; background: var(--brand,#1c4ed8);
+.rt-dots i { width: 4px; height: 4px; border-radius: 999px; background: var(--accent);
              display: block; animation: rt-dot 1.4s infinite ease-in-out both; }
 .rt-dots i:nth-child(2) { animation-delay: .16s; }
 .rt-dots i:nth-child(3) { animation-delay: .32s; }
@@ -109,7 +137,7 @@ function StepIcon({
           className="rt-spin"
           style={{
             width: 11, height: 11, borderRadius: 999,
-            border: "2px solid var(--brand,#1c4ed8)", borderTopColor: "transparent",
+            border: "2px solid var(--accent)", borderTopColor: "transparent",
             display: "block",
           }}
         />
@@ -117,10 +145,10 @@ function StepIcon({
     );
   }
   if (status === "error")
-    return <span style={{ ...box, background: "#fee2e2", color: "#b91c1c" }} aria-label="failed">!</span>;
+    return <span style={{ ...box, background: "var(--danger-soft)", color: "var(--danger)" }} aria-label="failed">!</span>;
   if (status === "retry")
-    return <span style={{ ...box, background: "#fef3c7", color: "#b45309" }} aria-label="corrected">↻</span>;
-  return <span style={{ ...box, background: "#dbeafe", color: "#1c4ed8" }} aria-label="done">✓</span>;
+    return <span style={{ ...box, background: "var(--warn-soft)", color: "var(--warn)" }} aria-label="corrected">↻</span>;
+  return <span style={{ ...box, background: "var(--accent-soft)", color: "var(--accent)" }} aria-label="done">✓</span>;
 }
 
 export default function ReasoningTrace({ steps, running }: Props) {
@@ -148,7 +176,7 @@ export default function ReasoningTrace({ steps, running }: Props) {
   // that just COMPLETED, so the header and the spinning row disagreed
   // ("Re-reading it against what you asked" while the list showed
   // "Querying the database" in progress).
-  const inFlight = NEXT_STEP[last.node] ?? last?.label ?? "Thinking";
+  const inFlight = nextLabel(last) || last?.label || "Thinking";
 
   const summary = running
     ? inFlight
@@ -162,8 +190,8 @@ export default function ReasoningTrace({ steps, running }: Props) {
     <div
       style={{
         marginBottom: 8, borderRadius: 10, fontSize: 13,
-        border: "1px solid var(--border,#e5e7eb)",
-        background: "var(--surface-2,#f9fafb)",
+        border: "1px solid var(--border)",
+        background: "var(--surface-2)",
       }}
     >
       <style>{CSS}</style>
@@ -176,7 +204,7 @@ export default function ReasoningTrace({ steps, running }: Props) {
           display: "flex", alignItems: "center", gap: 8, width: "100%",
           padding: "8px 12px", background: "none", border: "none",
           cursor: "pointer", textAlign: "left",
-          color: "var(--text-faint,#6b7280)",
+          color: "var(--text-faint)",
         }}
       >
         <span
@@ -196,7 +224,7 @@ export default function ReasoningTrace({ steps, running }: Props) {
           <span
             style={{
               marginLeft: "auto", borderRadius: 999, padding: "1px 8px",
-              fontSize: 11, background: "#fef3c7", color: "#b45309",
+              fontSize: 11, background: "var(--warn-soft)", color: "var(--warn)",
             }}
           >
             {corrections} correction{corrections > 1 ? "s" : ""}
@@ -208,7 +236,7 @@ export default function ReasoningTrace({ steps, running }: Props) {
         <ol
           ref={listRef}
           style={{
-            borderTop: "1px solid var(--border,#e5e7eb)",
+            borderTop: "1px solid var(--border)",
             padding: "6px 12px", margin: 0, listStyle: "none",
             maxHeight: 260, overflowY: "auto",
           }}
@@ -218,7 +246,7 @@ export default function ReasoningTrace({ steps, running }: Props) {
             // If a predicted row is showing, the last REAL step is already
             // finished — don't spin two rows at once.
             const live =
-              running && i === steps.length - 1 && !NEXT_STEP[s.node];
+              running && i === steps.length - 1 && !nextLabel(s);
             return (
               <li
                 key={s.seq}
@@ -231,14 +259,14 @@ export default function ReasoningTrace({ steps, running }: Props) {
                     className={live ? "rt-live" : undefined}
                     style={{
                       // Completed steps recede so the active one leads the eye.
-                      color: live ? undefined : "var(--text,#374151)",
+                      color: live ? undefined : "var(--text)",
                       opacity: live ? 1 : 0.85,
                     }}
                   >
                     {s.label}
                   </span>
                   {s.attempt > 1 && (
-                    <span style={{ marginLeft: 6, fontSize: 11, color: "#b45309" }}>
+                    <span style={{ marginLeft: 6, fontSize: 11, color: "var(--warn)" }}>
                       · attempt {s.attempt}
                     </span>
                   )}
@@ -246,7 +274,7 @@ export default function ReasoningTrace({ steps, running }: Props) {
                     <div
                       title={s.detail}
                       style={{
-                        fontSize: 11, color: "var(--text-faint,#6b7280)",
+                        fontSize: 11, color: "var(--text-faint)",
                         whiteSpace: "nowrap", overflow: "hidden",
                         textOverflow: "ellipsis", maxWidth: 460,
                       }}
@@ -260,14 +288,14 @@ export default function ReasoningTrace({ steps, running }: Props) {
           })}
 
           {/* Predicted next step — pending, never complete. See NEXT_STEP. */}
-          {running && NEXT_STEP[last.node] && (
+          {running && nextLabel(last) && (
             <li
               className="rt-row"
               style={{ display: "flex", gap: 8, padding: "3px 0" }}
             >
               <StepIcon status="ok" live />
               <div style={{ minWidth: 0 }}>
-                <span className="rt-live">{NEXT_STEP[last.node]}</span>
+                <span className="rt-live">{nextLabel(last)}</span>
               </div>
             </li>
           )}

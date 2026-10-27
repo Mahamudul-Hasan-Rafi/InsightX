@@ -47,6 +47,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.config import get_stream_writer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import langfuse_tracing
 from app.core.llm_factory import get_chat
 from app.modules.nl_query.agent.state import NLQueryState
 from app.modules.nl_query.agent.nodes.semantic_critic import render_review_caveat_text
@@ -125,6 +126,23 @@ async def result_analyzer_node(
     tenant_id = state["tenant_id"]
     db: AsyncSession = config["configurable"]["db"]
 
+    # Set by visualization_node when the chart the user NAMED was swapped for
+    # one the data actually supports. Appended to whichever narrative this node
+    # ends up returning — including the empty-result and fallback paths, since
+    # a substitution is just as silent there. deterministic_gate already says
+    # this on a re-render; without it, the same wording on a FRESH question got
+    # a different chart and no explanation.
+    note = (state.get("viz_substitution_note") or "").strip()
+
+    def answered(narrative: str, summary: str | None = None) -> dict:
+        full = f"{narrative}\n\n{note}" if note else narrative
+        if state.get('result_judge_warning'):
+            full=state['result_judge_warning']+'\n\n'+full
+        # The SUMMARY deliberately omits the note: narrative_summary is what a
+        # later turn's history shows the classifier, and "a pie chart does not
+        # suit this data" is about rendering, not about what was answered.
+        return {"narrative": full, "narrative_summary": summary or narrative}
+
     # ── Phase C1 — data-quality caveats for the SQL that actually ran ──────
     caveats = await compute_caveats(
         sql=sql,
@@ -138,17 +156,17 @@ async def result_analyzer_node(
     # "warn") are folded into the SAME prefix, after the data-quality caveat,
     # so they inherit its every-exit-path guarantee below. The structured copy
     # stays in state["review_caveats"], as data_quality_caveats does.
-    caveat_text = render_caveat_text(caveats) + render_review_caveat_text(state.get("review_caveats"))
+    caveat_text = ((state.get('result_judge_warning') or '')+'\n\n' if state.get('result_judge_warning') else '')
+    caveat_text += render_caveat_text(caveats) + render_review_caveat_text(state.get("review_caveats"))
     writer = get_stream_writer()
     if caveat_text:
         # First chunk, so the warning reaches the user BEFORE any number does.
         writer({"chunk": caveat_text})
 
     if row_count == 0:
-        # empty_result_message (main) gives an LLM-aware, question-specific
-        # explanation instead of a static line; the caveat prefix and
-        # structured data_quality_caveats field (Phase C1) are still applied
-        # here, matching every other exit path in this function.
+        # An empty result is not evidence that SQL was correct. This exit must
+        # retain both data-quality and unresolved-review caveats assembled above.
+        # Keep the warning out of narrative_summary used as later chat history.
         empty = await empty_result_message(question, sql, tenant_id=tenant_id, db=db)
         return {
             "narrative": caveat_text + empty,
@@ -204,6 +222,8 @@ async def result_analyzer_node(
         # "narrative_chunk" socket event, instead of waiting for this whole
         # node to finish.
         narrative_parts: list[str] = []
+        # Names this model call in Langfuse traces (no effect on the request).
+        langfuse_tracing.label_next_call("narrative")
         async for chunk in narrative_llm.astream([
             SystemMessage(content=_NARRATIVE_SYSTEM_PROMPT),
             HumanMessage(content=user_prompt),
@@ -384,6 +404,8 @@ def _is_usable_empty_message(text: str) -> bool:
 async def empty_result_message(question: str, sql: str, *, tenant_id: str, db: AsyncSession) -> str:
     try:
         llm = await get_chat(purpose="narrative", tenant_id=tenant_id, db=db, temperature=0, num_predict=60)
+        # Names this model call in Langfuse traces (no effect on the request).
+        langfuse_tracing.label_next_call("empty_result_message")
         reply = await asyncio.wait_for(
             llm.ainvoke([
                 SystemMessage(content=_EMPTY_RESULT_SYSTEM_PROMPT),
@@ -584,6 +606,8 @@ async def _generate_summary(narrative: str, *, tenant_id: str, db: AsyncSession)
             format="json",
         )
         parts: list[str] = []
+        # Names this model call in Langfuse traces (no effect on the request).
+        langfuse_tracing.label_next_call("narrative_summary")
         async for chunk in summary_llm.astream([
             SystemMessage(content=_SUMMARY_SYSTEM_PROMPT),
             HumanMessage(content=narrative),

@@ -1,0 +1,1464 @@
+[
+ {
+  "id": "H01",
+  "category": "easy",
+  "question": "List all employees currently in the Officer category.",
+  "domain": "employee",
+  "features": [],
+  "tags": [
+   "code-domain:CT"
+  ],
+  "ref_rows": 479,
+  "ref_ms": 173,
+  "sql_len": 85
+ },
+ {
+  "id": "H02",
+  "category": "easy",
+  "question": "What is employee 000032's designation and division?",
+  "domain": "employee",
+  "features": [
+   "join"
+  ],
+  "tags": [
+   "code-domain:DG",
+   "code-domain:DV",
+   "company-code-trap"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 127,
+  "sql_len": 331
+ },
+ {
+  "id": "H03",
+  "category": "easy",
+  "question": "How many employees joined the company in 2020?",
+  "domain": "employee",
+  "features": [
+   "aggregate",
+   "date_filter"
+  ],
+  "tags": [],
+  "ref_rows": 1,
+  "ref_ms": 8,
+  "sql_len": 107
+ },
+ {
+  "id": "H04",
+  "category": "easy",
+  "question": "List all leave types and their yearly day entitlement.",
+  "domain": "leave",
+  "features": [],
+  "tags": [
+   "code-domain:LV"
+  ],
+  "ref_rows": 16,
+  "ref_ms": 99,
+  "sql_len": 147
+ },
+ {
+  "id": "H05",
+  "category": "easy",
+  "question": "Show all approved out-of-station duty applications for employee 000076.",
+  "domain": "employee",
+  "features": [
+   "order_by"
+  ],
+  "tags": [],
+  "ref_rows": 78,
+  "ref_ms": 20,
+  "sql_len": 169
+ },
+ {
+  "id": "H06",
+  "category": "easy",
+  "question": "What is the late-arrival cutoff time for the SC001 schedule as of March 2024?",
+  "domain": "attendance",
+  "features": [
+   "date_filter"
+  ],
+  "tags": [
+   "ambiguous"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 9,
+  "sql_len": 176
+ },
+ {
+  "id": "H07",
+  "category": "easy",
+  "question": "How many payroll processing errors mention 'Attendance Not Found'?",
+  "domain": "attendance",
+  "features": [
+   "aggregate"
+  ],
+  "tags": [],
+  "ref_rows": 1,
+  "ref_ms": 8,
+  "sql_len": 105
+ },
+ {
+  "id": "H08",
+  "category": "medium",
+  "question": "What is the total number of late arrivals recorded across all employees in 2023?",
+  "domain": "attendance",
+  "features": [
+   "aggregate",
+   "date_filter",
+   "group_by",
+   "join",
+   "subquery"
+  ],
+  "tags": [],
+  "ref_rows": 1,
+  "ref_ms": 2099,
+  "sql_len": 1268
+ },
+ {
+  "id": "H09",
+  "category": "medium",
+  "question": "Which employee had the most approved leave applications in 2022?",
+  "domain": "leave",
+  "features": [
+   "aggregate",
+   "date_filter",
+   "group_by",
+   "order_by",
+   "top_n"
+  ],
+  "tags": [],
+  "ref_rows": 1,
+  "ref_ms": 48,
+  "sql_len": 191
+ },
+ {
+  "id": "H11",
+  "category": "medium",
+  "question": "What is the total encashable leave balance currently held across all employees?",
+  "domain": "leave",
+  "features": [
+   "aggregate"
+  ],
+  "tags": [],
+  "ref_rows": 1,
+  "ref_ms": 9,
+  "sql_len": 85
+ },
+ {
+  "id": "H12",
+  "category": "medium",
+  "question": "How many rows in PYCSTALL have an invalid company code?",
+  "domain": "attendance",
+  "features": [
+   "aggregate"
+  ],
+  "tags": [
+   "result-metadata-fabricated"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 39,
+  "sql_len": 105
+ },
+ {
+  "id": "H13",
+  "category": "medium",
+  "question": "How many days was employee 000241 late in 2023, and how many days was he absent?",
+  "domain": "absent",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "date_filter",
+   "group_by",
+   "join",
+   "multi_join",
+   "null_handling",
+   "subquery"
+  ],
+  "tags": [],
+  "ref_rows": 1,
+  "ref_ms": 176,
+  "sql_len": 1909
+ },
+ {
+  "id": "H14",
+  "category": "medium",
+  "question": "Which employees have never been assigned a bank account number on file?",
+  "domain": "employee",
+  "features": [
+   "null_handling"
+  ],
+  "tags": [
+   "empty-by-data"
+  ],
+  "ref_rows": 0,
+  "ref_ms": 4,
+  "sql_len": 83
+ },
+ {
+  "id": "H15",
+  "category": "medium",
+  "question": "What percentage of leave applications in PYLEVDTL were cancelled?",
+  "domain": "leave",
+  "features": [
+   "aggregate",
+   "case"
+  ],
+  "tags": [],
+  "ref_rows": 1,
+  "ref_ms": 10,
+  "sql_len": 139
+ },
+ {
+  "id": "H16",
+  "category": "hard",
+  "question": "Show the full name, current designation, and current leave balance for employee 000010.",
+  "domain": "leave",
+  "features": [
+   "join"
+  ],
+  "tags": [
+   "code-domain:DG",
+   "company-code-trap"
+  ],
+  "ref_rows": 4,
+  "ref_ms": 11,
+  "sql_len": 291
+ },
+ {
+  "id": "H17",
+  "category": "hard",
+  "question": "For every employee absent at least once in 2023, show their designation and division.",
+  "domain": "absent",
+  "features": [
+   "aggregate",
+   "cte",
+   "date_filter",
+   "distinct",
+   "group_by",
+   "join",
+   "multi_join",
+   "null_handling",
+   "order_by",
+   "subquery"
+  ],
+  "tags": [
+   "code-domain:DG",
+   "code-domain:GR"
+  ],
+  "ref_rows": 85,
+  "ref_ms": 4274,
+  "sql_len": 1749
+ },
+ {
+  "id": "H18",
+  "category": "hard",
+  "question": "For each employee category, what is the total number of approved absence applications?",
+  "domain": "absent",
+  "features": [
+   "aggregate",
+   "group_by",
+   "join"
+  ],
+  "tags": [
+   "result-metadata-fabricated",
+   "code-domain:CT"
+  ],
+  "ref_rows": 2,
+  "ref_ms": 23,
+  "sql_len": 239
+ },
+ {
+  "id": "H20",
+  "category": "hard",
+  "question": "Which employees had a late-arrival waiver in PYACSLOG that coincides with an approved outstation-duty absence?",
+  "domain": "absent",
+  "features": [
+   "date_filter",
+   "distinct",
+   "join"
+  ],
+  "tags": [
+   "padded-code-join"
+  ],
+  "ref_rows": 2000,
+  "ref_ms": 2155,
+  "sql_len": 313
+ },
+ {
+  "id": "H21",
+  "category": "hard",
+  "question": "What is the total number of approved leave applications per division in 2022?",
+  "domain": "leave",
+  "features": [
+   "aggregate",
+   "date_filter",
+   "group_by"
+  ],
+  "tags": [
+   "misleading-column-name"
+  ],
+  "ref_rows": 25,
+  "ref_ms": 58,
+  "sql_len": 183
+ },
+ {
+  "id": "H22",
+  "category": "hard",
+  "question": "List employees who have a Provident Fund record but no current leave balance record.",
+  "domain": "leave",
+  "features": [
+   "distinct",
+   "subquery"
+  ],
+  "tags": [
+   "result-metadata-fabricated"
+  ],
+  "ref_rows": 22,
+  "ref_ms": 48,
+  "sql_len": 150
+ },
+ {
+  "id": "H23",
+  "category": "hard",
+  "question": "For each recorded language skill, list the employee's name and current designation.",
+  "domain": "employee",
+  "features": [
+   "join"
+  ],
+  "tags": [
+   "reference-questionable",
+   "code-domain:LG"
+  ],
+  "ref_rows": 15,
+  "ref_ms": 137,
+  "sql_len": 191
+ },
+ {
+  "id": "H24",
+  "category": "hard",
+  "question": "Which employees have both 'Excellent' English proficiency and more than 5 late arrivals in 2023?",
+  "domain": "attendance",
+  "features": [
+   "aggregate",
+   "date_filter",
+   "group_by",
+   "having",
+   "join",
+   "multi_join",
+   "subquery"
+  ],
+  "tags": [
+   "code-domain:LG"
+  ],
+  "ref_rows": 2,
+  "ref_ms": 1664,
+  "sql_len": 1344
+ },
+ {
+  "id": "H25",
+  "category": "hard",
+  "question": "Compare each employee's designation currently on file against the designation recorded in their most recent HR change record \u2014 flag any mismatches.",
+  "domain": "employee",
+  "features": [
+   "aggregate",
+   "join",
+   "subquery"
+  ],
+  "tags": [],
+  "ref_rows": 91,
+  "ref_ms": 33,
+  "sql_len": 367
+ },
+ {
+  "id": "H27",
+  "category": "hard",
+  "question": "Which employees currently hold a different grade than what's recorded in their most recent HR change record?",
+  "domain": "employee",
+  "features": [
+   "aggregate",
+   "join",
+   "subquery"
+  ],
+  "tags": [],
+  "ref_rows": 1,
+  "ref_ms": 31,
+  "sql_len": 355
+ },
+ {
+  "id": "H28",
+  "category": "hard",
+  "question": "For each leave-approval policy document, does the required number of approval stages match how many stages are actually defined for it?",
+  "domain": "leave",
+  "features": [
+   "aggregate",
+   "group_by",
+   "having",
+   "join"
+  ],
+  "tags": [
+   "question-reconstructed"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 25,
+  "sql_len": 286
+ },
+ {
+  "id": "H29",
+  "category": "hard",
+  "question": "What is the average number of late arrivals in 2023, broken down by employee home district?",
+  "domain": "attendance",
+  "features": [
+   "aggregate",
+   "date_filter",
+   "group_by",
+   "join",
+   "multi_join",
+   "null_handling",
+   "order_by",
+   "subquery"
+  ],
+  "tags": [
+   "company-code-trap"
+  ],
+  "ref_rows": 36,
+  "ref_ms": 2087,
+  "sql_len": 1584
+ },
+ {
+  "id": "H30",
+  "category": "hard",
+  "question": "Which employees had more than 30 total days of approved out-of-station duty in 2023, and what's their designation?",
+  "domain": "employee",
+  "features": [
+   "aggregate",
+   "date_filter",
+   "group_by",
+   "having",
+   "join",
+   "subquery"
+  ],
+  "tags": [
+   "code-domain:DG",
+   "company-code-trap"
+  ],
+  "ref_rows": 39,
+  "ref_ms": 26,
+  "sql_len": 461
+ },
+ {
+  "id": "H31",
+  "category": "hard",
+  "question": "Compare full-day out-of-station duty applications against partial-day absence approvals per employee for 2022 \u2014 which employees used both?",
+  "domain": "absent",
+  "features": [
+   "aggregate",
+   "date_filter",
+   "group_by",
+   "join",
+   "null_handling",
+   "subquery"
+  ],
+  "tags": [],
+  "ref_rows": 151,
+  "ref_ms": 37,
+  "sql_len": 640
+ },
+ {
+  "id": "H32",
+  "category": "medium",
+  "question": "For each leave type, how many applications were approved, and what's the average number of days between the application date and the leave start date?",
+  "domain": "leave",
+  "features": [
+   "aggregate",
+   "group_by",
+   "order_by"
+  ],
+  "tags": [
+   "code-domain:LV"
+  ],
+  "ref_rows": 18,
+  "ref_ms": 16,
+  "sql_len": 239
+ },
+ {
+  "id": "H33",
+  "category": "easy",
+  "question": "List all bonus payments made to employee 000032, with amount and posting status.",
+  "domain": "employee",
+  "features": [
+   "order_by"
+  ],
+  "tags": [],
+  "ref_rows": 34,
+  "ref_ms": 40,
+  "sql_len": 144
+ },
+ {
+  "id": "H34",
+  "category": "real-world",
+  "question": "How many employees are there in ERA currently?",
+  "domain": "employee",
+  "features": [
+   "aggregate",
+   "join"
+  ],
+  "tags": [
+   "code-domain:ST",
+   "company-code-trap"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 13,
+  "sql_len": 210
+ },
+ {
+  "id": "H36",
+  "category": "real-world",
+  "question": "How many leave days did Mohammad Nazim Ullah take between 01-01-2024 and 31-12-2024?",
+  "domain": "leave",
+  "features": [
+   "aggregate",
+   "cte",
+   "date_filter",
+   "group_by",
+   "join",
+   "subquery"
+  ],
+  "tags": [
+   "question-parameterised"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 18,
+  "sql_len": 533
+ },
+ {
+  "id": "H37",
+  "category": "real-world",
+  "question": "How many scheduled working hours are there between 01-01-2023 and 31-12-2023?",
+  "domain": "attendance",
+  "features": [
+   "aggregate",
+   "cte",
+   "date_filter",
+   "join",
+   "subquery"
+  ],
+  "tags": [
+   "question-parameterised",
+   "ambiguous",
+   "reference-questionable",
+   "oracle-pseudocolumn-blocked"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 41,
+  "sql_len": 1035
+ },
+ {
+  "id": "H38",
+  "category": "real-world",
+  "question": "Break down ERA's current employees by gender \u2014 how many are male and how many are female?",
+  "domain": "employee",
+  "features": [
+   "aggregate",
+   "group_by",
+   "join"
+  ],
+  "tags": [
+   "code-domain:ST",
+   "company-code-trap"
+  ],
+  "ref_rows": 2,
+  "ref_ms": 15,
+  "sql_len": 235
+ },
+ {
+  "id": "H39",
+  "category": "real-world",
+  "question": "How many working days are there between 01-01-2024 and 31-12-2024?",
+  "domain": "attendance",
+  "features": [
+   "aggregate",
+   "date_filter",
+   "subquery"
+  ],
+  "tags": [
+   "oracle-pseudocolumn-blocked"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 8,
+  "sql_len": 390
+ },
+ {
+  "id": "H40",
+  "category": "real-world",
+  "question": "How many distinct types of leave did Rahat Ahmed take between 01-01-2024 and 31-12-2024?",
+  "domain": "leave",
+  "features": [
+   "aggregate",
+   "cte",
+   "date_filter",
+   "distinct",
+   "join",
+   "subquery"
+  ],
+  "tags": [
+   "question-parameterised",
+   "code-domain:LV"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 11,
+  "sql_len": 373
+ },
+ {
+  "id": "H41",
+  "category": "real-world",
+  "question": "For employee 000030 in 2024, how many overtime days were there \u2014 split by days they stayed past 6:30 pm and past 9 pm?",
+  "domain": "attendance",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "date_filter",
+   "group_by",
+   "subquery"
+  ],
+  "tags": [
+   "question-parameterised",
+   "padded-code-join",
+   "reference-questionable"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 10,
+  "sql_len": 669
+ },
+ {
+  "id": "H42",
+  "category": "real-world",
+  "question": "Which employees used more than 80% of their leave entitlement in 2024, assuming a 44-day annual entitlement?",
+  "domain": "leave",
+  "features": [
+   "aggregate",
+   "cte",
+   "group_by",
+   "join",
+   "order_by",
+   "subquery"
+  ],
+  "tags": [
+   "question-parameterised",
+   "reference-questionable"
+  ],
+  "ref_rows": 9,
+  "ref_ms": 15,
+  "sql_len": 515
+ },
+ {
+  "id": "H43",
+  "category": "attendance - Extremely Difficult",
+  "question": "Give me the attendance details of everyone for 2024 \u2014 scheduled days, present days, absences, late count, worked hours, overtime and leave by category, exactly like the yearly attendance report.",
+  "domain": "absent",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "date_filter",
+   "distinct",
+   "group_by",
+   "join",
+   "multi_join",
+   "null_handling",
+   "order_by",
+   "subquery",
+   "top_n"
+  ],
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested"
+  ],
+  "ref_rows": 189,
+  "ref_ms": 9606,
+  "sql_len": 20065
+ },
+ {
+  "id": "H44",
+  "category": "attendance - Extremely Difficult",
+  "question": "How many times was Mohammad Nazim Ullah late in 2024, and what were his total late hours?",
+  "domain": "attendance",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "date_filter",
+   "distinct",
+   "group_by",
+   "join",
+   "multi_join",
+   "null_handling",
+   "order_by",
+   "subquery",
+   "top_n"
+  ],
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "question-parameterised"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 9228,
+  "sql_len": 12539
+ },
+ {
+  "id": "H45",
+  "category": "attendance - Extremely Difficult",
+  "question": "How many days was Mohammad Nazim Ullah absent in 2024, and on which dates?",
+  "domain": "absent",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "date_filter",
+   "distinct",
+   "group_by",
+   "join",
+   "multi_join",
+   "null_handling",
+   "order_by",
+   "subquery",
+   "top_n"
+  ],
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "question-parameterised"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 8730,
+  "sql_len": 12474
+ },
+ {
+  "id": "H46",
+  "category": "attendance - Extremely Difficult",
+  "question": "Who was late the most in 2024? Give me the top 10.",
+  "domain": "attendance",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "date_filter",
+   "distinct",
+   "group_by",
+   "join",
+   "multi_join",
+   "null_handling",
+   "order_by",
+   "subquery",
+   "top_n"
+  ],
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested"
+  ],
+  "ref_rows": 10,
+  "ref_ms": 9245,
+  "sql_len": 12546
+ },
+ {
+  "id": "H47",
+  "category": "attendance - Extremely Difficult",
+  "question": "Which employees had at least one absence in 2024?",
+  "domain": "absent",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "date_filter",
+   "distinct",
+   "group_by",
+   "having",
+   "join",
+   "multi_join",
+   "null_handling",
+   "order_by",
+   "subquery",
+   "top_n"
+  ],
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested"
+  ],
+  "ref_rows": 52,
+  "ref_ms": 8848,
+  "sql_len": 12113
+ },
+ {
+  "id": "H48",
+  "category": "attendance - Extremely Difficult",
+  "question": "Who is the most punctual employee in 2024 (among people with at least 60 arrival days)?",
+  "domain": "attendance",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "date_filter",
+   "distinct",
+   "group_by",
+   "join",
+   "multi_join",
+   "null_handling",
+   "order_by",
+   "subquery",
+   "top_n"
+  ],
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "reference-questionable"
+  ],
+  "ref_rows": 10,
+  "ref_ms": 9358,
+  "sql_len": 13756
+ },
+ {
+  "id": "H49",
+  "category": "attendance - Extremely Difficult",
+  "question": "How punctual is Mohammad Nazim Ullah in 2024, and how does he rank against his colleagues?",
+  "domain": "attendance",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "date_filter",
+   "distinct",
+   "group_by",
+   "join",
+   "multi_join",
+   "null_handling",
+   "order_by",
+   "subquery",
+   "top_n"
+  ],
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "question-parameterised"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 9854,
+  "sql_len": 14283
+ },
+ {
+  "id": "H50",
+  "category": "attendance - Extremely Difficult",
+  "question": "Give me Mohammad Nazim Ullah's full attendance snapshot for 2024 \u2014 scheduled vs. actual hours, attendance rate, overtime.",
+  "domain": "attendance",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "date_filter",
+   "distinct",
+   "group_by",
+   "join",
+   "multi_join",
+   "null_handling",
+   "order_by",
+   "subquery",
+   "top_n"
+  ],
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "question-parameterised"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 9291,
+  "sql_len": 13546
+ },
+ {
+  "id": "H51",
+  "category": "attendance - Extremely Difficult",
+  "question": "How many employees took more than 15 days of leave in 2024?",
+  "domain": "leave",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "date_filter",
+   "distinct",
+   "group_by",
+   "join",
+   "multi_join",
+   "null_handling",
+   "order_by",
+   "subquery",
+   "top_n"
+  ],
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "ambiguous"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 9176,
+  "sql_len": 12704
+ },
+ {
+  "id": "H52",
+  "category": "attendance - Extremely Difficult",
+  "question": "Who took the most leave in 2023, and who took the least?",
+  "domain": "leave",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "date_filter",
+   "distinct",
+   "group_by",
+   "join",
+   "multi_join",
+   "null_handling",
+   "order_by",
+   "subquery",
+   "top_n"
+  ],
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "reference-questionable"
+  ],
+  "ref_rows": 6,
+  "ref_ms": 8874,
+  "sql_len": 13397
+ },
+ {
+  "id": "H53",
+  "category": "attendance - Extremely Difficult",
+  "question": "Which employee had the most medical leave in 2024?",
+  "domain": "leave",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "date_filter",
+   "distinct",
+   "group_by",
+   "join",
+   "multi_join",
+   "null_handling",
+   "order_by",
+   "subquery",
+   "top_n"
+  ],
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "code-domain:LV"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 8951,
+  "sql_len": 12467
+ },
+ {
+  "id": "H54",
+  "category": "attendance - Extremely Difficult",
+  "question": "How much leave did Mohammad Nazim Ullah take in 2024, broken down by leave type?",
+  "domain": "leave",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "date_filter",
+   "distinct",
+   "group_by",
+   "join",
+   "multi_join",
+   "null_handling",
+   "order_by",
+   "subquery",
+   "top_n"
+  ],
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "question-parameterised",
+   "code-domain:LV"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 8850,
+  "sql_len": 12922
+ },
+ {
+  "id": "H55",
+  "category": "attendance - Extremely Difficult",
+  "question": "How many employees are there in the HR department?",
+  "domain": "employee",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "group_by",
+   "join",
+   "multi_join",
+   "null_handling",
+   "order_by",
+   "subquery",
+   "top_n"
+  ],
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "reference-questionable"
+  ],
+  "ref_rows": 3,
+  "ref_ms": 48,
+  "sql_len": 1737
+ },
+ {
+  "id": "H56",
+  "category": "attendance - Extremely Difficult",
+  "question": "How many employees got a promotion in July 2024, and who were they?",
+  "domain": "employee",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "date_filter",
+   "distinct",
+   "join",
+   "multi_join",
+   "null_handling",
+   "order_by",
+   "subquery",
+   "top_n"
+  ],
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested"
+  ],
+  "ref_rows": 24,
+  "ref_ms": 50,
+  "sql_len": 1486
+ },
+ {
+  "id": "H57",
+  "category": "attendance - Extremely Difficult",
+  "question": "What was the opening and closing headcount in 2024?",
+  "domain": "employee",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "date_filter",
+   "join",
+   "null_handling",
+   "subquery"
+  ],
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 16,
+  "sql_len": 1114
+ },
+ {
+  "id": "H58",
+  "category": "attendance - Extremely Difficult",
+  "question": "How many employees left the organization in 2024?",
+  "domain": "employee",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "date_filter",
+   "join",
+   "order_by",
+   "subquery"
+  ],
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested",
+   "reference-questionable"
+  ],
+  "ref_rows": 28,
+  "ref_ms": 13,
+  "sql_len": 837
+ },
+ {
+  "id": "H59",
+  "category": "attendance - Extremely Difficult",
+  "question": "What was our attrition rate in 2024?",
+  "domain": "employee",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "date_filter",
+   "join",
+   "null_handling",
+   "subquery"
+  ],
+  "tags": [
+   "duckdb-verified-only",
+   "not-pipeline-tested"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 15,
+  "sql_len": 1125
+ },
+ {
+  "id": "H60",
+  "category": "adhoc",
+  "question": "What gratuity eligibility tier and payout multiplier does Mohammad Nazim Ullah qualify for, based on their years of confirmed service?",
+  "domain": "employee",
+  "features": [
+   "cte",
+   "date_filter",
+   "join",
+   "subquery"
+  ],
+  "tags": [
+   "question-parameterised",
+   "reference-questionable",
+   "confidence:medium"
+  ],
+  "ref_rows": 3,
+  "ref_ms": 44,
+  "sql_len": 807
+ },
+ {
+  "id": "H61",
+  "category": "adhoc",
+  "question": "Do contract employees get a different Provident Fund contribution rate than permanent staff?",
+  "domain": "employee",
+  "features": [
+   "order_by"
+  ],
+  "tags": [
+   "reference-questionable",
+   "confidence:high-medium"
+  ],
+  "ref_rows": 2,
+  "ref_ms": 49,
+  "sql_len": 310
+ },
+ {
+  "id": "H62",
+  "category": "adhoc",
+  "question": "What training has Mohammad Nazim Ullah done, and has he been sent abroad for anything?",
+  "domain": "employee",
+  "features": [
+   "case",
+   "cte",
+   "join",
+   "null_handling",
+   "order_by",
+   "subquery"
+  ],
+  "tags": [
+   "empty-by-data",
+   "question-parameterised",
+   "reference-questionable",
+   "confidence:high-low"
+  ],
+  "ref_rows": 0,
+  "ref_ms": 21,
+  "sql_len": 886
+ },
+ {
+  "id": "H63",
+  "category": "adhoc",
+  "question": "Which employees have never had any formal training on record?",
+  "domain": "employee",
+  "features": [
+   "join",
+   "null_handling",
+   "order_by"
+  ],
+  "tags": [
+   "reference-questionable",
+   "code-domain:ST",
+   "confidence:medium"
+  ],
+  "ref_rows": 142,
+  "ref_ms": 11,
+  "sql_len": 312
+ },
+ {
+  "id": "H64",
+  "category": "adhoc",
+  "question": "Is Mohammad Nazim Ullah's salary currently on hold, and since when?",
+  "domain": "employee",
+  "features": [
+   "case",
+   "cte",
+   "date_filter",
+   "join",
+   "null_handling",
+   "order_by",
+   "subquery"
+  ],
+  "tags": [
+   "empty-by-data",
+   "question-parameterised",
+   "confidence:high"
+  ],
+  "ref_rows": 0,
+  "ref_ms": 248,
+  "sql_len": 688
+ },
+ {
+  "id": "H65",
+  "category": "adhoc",
+  "question": "How many employees company-wide currently have their salary on hold?",
+  "domain": "employee",
+  "features": [
+   "aggregate",
+   "date_filter",
+   "distinct",
+   "null_handling"
+  ],
+  "tags": [
+   "confidence:high"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 8,
+  "sql_len": 150
+ },
+ {
+  "id": "H66",
+  "category": "adhoc",
+  "question": "What tax bracket is Mohammad Nazim Ullah in, based on their pay?",
+  "domain": "employee",
+  "features": [
+   "cte",
+   "date_filter",
+   "join",
+   "null_handling",
+   "order_by",
+   "subquery"
+  ],
+  "tags": [
+   "question-parameterised",
+   "reference-questionable",
+   "confidence:low-medium"
+  ],
+  "ref_rows": 3,
+  "ref_ms": 26,
+  "sql_len": 1021
+ },
+ {
+  "id": "H67",
+  "category": "adhoc",
+  "question": "How much tax did the company remit to the tax authority in a given year?",
+  "domain": "other",
+  "features": [
+   "aggregate",
+   "group_by"
+  ],
+  "tags": [
+   "question-parameterised",
+   "confidence:high"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 10,
+  "sql_len": 201
+ },
+ {
+  "id": "H68",
+  "category": "adhoc",
+  "question": "What leave types is Mohammad Nazim Ullah even eligible to apply for, under their assigned leave rule?",
+  "domain": "leave",
+  "features": [
+   "cte",
+   "join",
+   "order_by",
+   "subquery"
+  ],
+  "tags": [
+   "question-parameterised",
+   "reference-questionable",
+   "code-domain:LV",
+   "confidence:medium"
+  ],
+  "ref_rows": 4,
+  "ref_ms": 26,
+  "sql_len": 593
+ },
+ {
+  "id": "H69",
+  "category": "hard",
+  "question": "How many working days was employee 000161 scheduled for in 2023, how many was she present, and what is her attendance rate?",
+  "domain": "attendance",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "date_filter",
+   "distinct",
+   "join",
+   "subquery"
+  ],
+  "tags": [
+   "source:excel_verified",
+   "rules_derived_from"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 16252,
+  "sql_len": 1199
+ },
+ {
+  "id": "H70",
+  "category": "hard",
+  "question": "How many days was employee 000030 late in 2024, and how many late hours did that add up to?",
+  "domain": "attendance",
+  "features": [
+   "aggregate",
+   "cte",
+   "date_filter",
+   "group_by",
+   "join",
+   "multi_join",
+   "subquery"
+  ],
+  "tags": [
+   "source:excel_verified",
+   "rules_derived_from"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 253,
+  "sql_len": 1761
+ },
+ {
+  "id": "H71",
+  "category": "hard",
+  "question": "On how many days did employee 000030 stay after 7 PM and after 9 PM in 2024, and how many overtime hours did that add up to?",
+  "domain": "attendance",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "date_filter",
+   "group_by",
+   "join",
+   "subquery"
+  ],
+  "tags": [
+   "source:excel_verified",
+   "rules_derived_from"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 152,
+  "sql_len": 928
+ },
+ {
+  "id": "H72",
+  "category": "hard",
+  "question": "List all employees who stayed after 9 PM on more than 5 days in 2023.",
+  "domain": "employee",
+  "features": [
+   "aggregate",
+   "cte",
+   "date_filter",
+   "group_by",
+   "having",
+   "join",
+   "order_by",
+   "subquery"
+  ],
+  "tags": [
+   "source:excel_verified",
+   "rules_derived_from"
+  ],
+  "ref_rows": 22,
+  "ref_ms": 205,
+  "sql_len": 528
+ },
+ {
+  "id": "H73",
+  "category": "hard",
+  "question": "Who were the 10 employees most often late in 2023?",
+  "domain": "attendance",
+  "features": [
+   "aggregate",
+   "cte",
+   "date_filter",
+   "group_by",
+   "join",
+   "order_by",
+   "subquery",
+   "top_n"
+  ],
+  "tags": [
+   "source:excel_verified",
+   "rules_derived_from"
+  ],
+  "ref_rows": 10,
+  "ref_ms": 2255,
+  "sql_len": 1396
+ },
+ {
+  "id": "H74",
+  "category": "hard",
+  "question": "How many employees had at least one absence in 2024?",
+  "domain": "absent",
+  "features": [
+   "aggregate",
+   "cte",
+   "date_filter",
+   "distinct",
+   "join",
+   "subquery"
+  ],
+  "tags": [
+   "source:excel_verified",
+   "rules_derived_from"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 3187,
+  "sql_len": 1262
+ },
+ {
+  "id": "H75",
+  "category": "hard",
+  "question": "How many days was employee 000161 on leave in 2023 (any leave type)?",
+  "domain": "leave",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "date_filter",
+   "null_handling",
+   "subquery"
+  ],
+  "tags": [
+   "source:excel_verified",
+   "rules_derived_from"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 49,
+  "sql_len": 645
+ },
+ {
+  "id": "H76",
+  "category": "hard",
+  "question": "How many days of annual, medical, casual and special leave did employee 000161 take in 2023, and what is her leave utilisation?",
+  "domain": "leave",
+  "features": [
+   "aggregate",
+   "case",
+   "cte",
+   "date_filter",
+   "distinct",
+   "join",
+   "subquery"
+  ],
+  "tags": [
+   "source:excel_verified",
+   "rules_derived_from"
+  ],
+  "ref_rows": 1,
+  "ref_ms": 423,
+  "sql_len": 1208
+ }
+]

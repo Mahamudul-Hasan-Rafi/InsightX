@@ -19,7 +19,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
 
 class Settings(BaseSettings):
     # --- InsightX metadata database ---
@@ -28,14 +30,16 @@ class Settings(BaseSettings):
     #
     # PostgreSQL is the expected metadata database. SQLite remains supported by
     # session.py only for explicit local/test DATABASE_URL overrides.
-    database_url: str = "postgresql+asyncpg://insightx:insightx@localhost:5432/insightx_meta"
+    database_url: str = Field(default=(
+        "postgresql+asyncpg://insightx:insightx@localhost:5432/insightx_meta"
+    ), repr=False)
 
     # --- AES-256-GCM credential encryption key ---
     # 64 hex characters = 32 bytes = 256 bits.
     # REQUIRED — no default. The app will refuse to start without this.
     # Store in a secrets manager in production; never commit to version control.
     # Generate: python -c "import secrets; print(secrets.token_hex(32))"
-    credential_encryption_key: str
+    credential_encryption_key: str = Field(repr=False)
 
     # --- Secure file storage ---
     # Stores TLS certs, Oracle Wallets, and Kerberos keytabs.
@@ -61,7 +65,7 @@ class Settings(BaseSettings):
     keycloak_url: str = ""
     keycloak_realm: str = "InsightX"
     keycloak_client_id: str = "InsightX"
-    keycloak_client_secret: str = ""
+    keycloak_client_secret: str = Field(default="",repr=False)
     # --- Token Introspection Cache ---
     # Prevents excessive calls to Keycloak by caching token validation results for a short period.
     # Units: seconds
@@ -72,10 +76,10 @@ class Settings(BaseSettings):
     # realm-admin account used to call the Admin REST API and create client
     # roles. Used both by app startup's automatic role sync (see
     # keycloak_role_sync_* below) and by scripts/publish_keycloak_roles.py.
-    keycloak_admin_realm:      str = "master"
-    keycloak_admin_client_id:  str = "admin-cli"
-    keycloak_admin_username:   str = ""
-    keycloak_admin_password:   str = ""
+    keycloak_admin_realm: str = "master"
+    keycloak_admin_client_id: str = "admin-cli"
+    keycloak_admin_username: str = ""
+    keycloak_admin_password: str = Field(default="",repr=False)
 
     # When True (default), the startup role sync also DELETES any legacy flat
     # `table:{table_name}:read` roles — superseded by the datasource-scoped
@@ -116,7 +120,6 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
     )
 
-
     # ── ─────────────────────────────────────────────────────────────────────
     #    M3 — Local Ollama LLM configuration (dev-mode defaults / bootstrap)
     # ── ─────────────────────────────────────────────────────────────────────
@@ -142,11 +145,33 @@ class Settings(BaseSettings):
     # ─────────────────────────────────────────────────────────────────────────
 
     # URL of the local Ollama server.
-    ollama_base_url: str = "http://10.11.200.99:11434"
+    ollama_base_url: str = "http://10.11.200.109:11434"
 
     # Model for generating vector embeddings of table descriptions.
     # snowflake-arctic-embed2: 1024-dim, purpose-built for retrieval.
     ollama_embed_model: str = "snowflake-arctic-embed2:latest"
+
+    # Output dimension requested from an OpenRouter embedding model.
+    #
+    # LOAD-BEARING, NOT COSMETIC. Every pgvector column in this schema is
+    # `vector(1024)` — m3_table_embeddings.embedding and .heading_embedding,
+    # m3_column_embeddings.embedding, kg_column_embeddings.embedding,
+    # m3_code_domains.embedding. A model whose native width differs will have
+    # EVERY insert rejected on a dimension mismatch.
+    #
+    # MEASURED 2026-10-22 against OpenRouter: `openai/text-embedding-3-small`
+    # returns 1536 by default and exactly 1024 when the request carries
+    # `dimensions: 1024`. Matryoshka-trained models (OpenAI's
+    # text-embedding-3-*) support this truncation natively, so sending it keeps
+    # the existing schema valid and avoids a migration plus a rebuild of every
+    # vector column. OpenRouter's embeddings catalog reports `dimensions: null`
+    # for every model, so it cannot be validated from the catalog — this
+    # setting is the contract instead.
+    #
+    # A model that does NOT support the parameter will either ignore it or
+    # error; either way the mismatch surfaces at index time as a pgvector
+    # dimension error rather than as silently wrong retrieval.
+    openrouter_embed_dimensions: int = Field(default=1024, gt=0)
 
     # Model for SQL generation (text-to-SQL).
     # sqlcoder:7b is the best local SQL model available on Ollama.
@@ -203,6 +228,20 @@ class Settings(BaseSettings):
     retrieval_plan_critic_enabled: bool = False
     retrieval_sufficiency_enabled: bool = False
 
+    # Answer verification is independent of supplemental retrieval planning.
+    query_requirements_mode: Literal["off", "shadow", "enforce"] = "enforce"
+    query_requirements_planner_enabled: bool = True
+    query_definitions_max_chars: int = Field(default=18000, ge=2000, le=60000)
+    result_judge_enabled: bool = True
+    result_judge_model_override: str = ""  # Empty inherits tenant SQL purpose.
+    result_judge_threshold: float = Field(default=0.8, ge=0, le=1)
+    result_judge_max_retries: int = Field(default=1, ge=0, le=2)
+    # Advisory while the new proof gate is validated. Verified mode still
+    # requires independent material-defect proof; a low score cannot retry SQL.
+    result_judge_regeneration_mode: Literal["advisory", "verified"] = "advisory"
+    result_judge_timeout_seconds: float = Field(default=60, gt=0, le=180)
+    result_judge_max_tokens: int = Field(default=2000, ge=256, le=8000)
+
     # Lexical channel: OR the question's terms instead of ANDing them.
     #
     # plainto_tsquery ANDs every term, so the channel required a table document
@@ -253,6 +292,9 @@ class Settings(BaseSettings):
     # "STAIR without the training" — that configuration scores BELOW plain dense
     # retrieval in the paper's own Table 4.
     retrieval_llm_rerank_enabled: bool = True
+    # Ranked semantic tables, before required lookup/join/rule dependencies.
+    # A soft target: required evidence must never be evicted to meet a number.
+    retrieval_table_top_k: int = Field(default=12, ge=1, le=12)
 
     # DATASOURCE QUERY RULES (m3_query_rules, migration 0024; module
     # app/modules/query_rules/). Character budget for the "### DATA SOURCE
@@ -262,7 +304,24 @@ class Settings(BaseSettings):
     # convention is worse than none. 8,000 holds roughly 8-15 well-written
     # rules, a small fraction of a typical 60-120k-character schema context.
     # No-op for a datasource without rules (the block is then empty).
-    query_rules_max_chars: int = 8000
+    # RAISED 8000 -> 12000 on 2026-10-22.
+    #
+    # MEASURED: the 14 curated ORBHRM rules total ~8,760 characters of text and
+    # example SQL and render to roughly 9,500 with their headers, so at 8,000 two
+    # rules were dropped on 20 of 29 benchmark examples — and the two dropped
+    # were always the same ones, "Evening and overtime days" and "Leave days and
+    # leave categories". Seven of the ten failures in the best-scoring run ran
+    # with those two missing, and they are precisely the guidance the two weakest
+    # domains need (leave scored 3/8, attendance 4/8).
+    #
+    # The saving was never worth it: 1,586 characters withheld from a prompt
+    # measured at 100,000-190,000 characters, i.e. about 1%.
+    #
+    # Raise further ONLY on evidence. The rendering drops WHOLE rules and logs
+    # each one, so "did truncation still happen" is answerable from the logs
+    # rather than by guesswork; accuracy must also move beyond the measured
+    # noise band (about +/-3 cases on 29) before a further increase is justified.
+    query_rules_max_chars: int = 12000
     # Upper bound on tables appended to the selection because an APPLIED query
     # rule declares them in `required_tables` (migration 0025). Measured: when
     # a rule's table was in the prompt the model applied the rule's clause
@@ -291,7 +350,79 @@ class Settings(BaseSettings):
     # it can be made SAFE; it cannot show it HELPS, and every
     # context-composition change measured so far moved ORBHRM cases in both
     # directions inside variance. Enable only on a gate result that clears it.
-    ddl_column_pruning_enabled: bool = False
+    # ON since 2026-10-23. The schema DDL was measured at 69% of the generation
+    # prompt (102k of 147k chars, ~36.8k tokens a case) while only 2.3% of the
+    # columns shown were used by the reference answer — the attention-dilution
+    # problem this flag exists to address.
+    #
+    # It stayed off because a dropped column fails SILENTLY: the model
+    # substitutes a present-but-wrong column and returns a confident wrong
+    # number. What changed is that the selector now keeps rule-named columns,
+    # which took needed-column recall to parity with the full DDL at 60% fewer
+    # tokens. See column_pruner.py for the measurement and the failure it fixed.
+    ddl_column_pruning_enabled: bool = True
+
+    # Question-matched columns kept per table, on top of the structural floor.
+    #
+    # Swept on 15 dev cases against reference-parsed ground truth. k=8 reaches
+    # 0.994 needed-column recall — IDENTICAL to the full DDL, whose only miss
+    # (PYLEVAPR.APPROVED_LEAVES) is an annotation gap rather than a pruning
+    # failure — at 58% fewer DDL tokens. k=4 saves a further 8% of the DDL but
+    # drops ABSENT_APPROVAL_APPLICATION.APPLY_DATE, and k=0 drops five more.
+    #
+    # 8 rather than 4 because recall protects the answer while precision only
+    # buys tokens, and the prose caps below already supply most of the
+    # reduction — so the extra 8% was a bad trade for a real recall miss.
+    ddl_column_match_budget: int = 8
+
+    # Tables smaller than this are never pruned — the saving is not worth the
+    # risk on a narrow table. Was 20, which exempted most of this schema.
+    ddl_column_min_table_columns: int = 8
+
+    # ── DDL prose budget (0 disables a cap) ─────────────────────────────────
+    #
+    # Dropping columns turned out to be the SMALLER half of the problem. A
+    # census of one rendered schema context (72,478 chars, 380 lines) found:
+    #
+    #     column lines   191 lines   37,822 chars   52.2%   (mean 198 ch/line)
+    #     comment lines  121 lines   33,269 chars   45.9%
+    #
+    # That is, ~98% of the DDL is PROSE, not structure — single column lines
+    # reached 1,140 characters and one "Extended table semantics" block reached
+    # 4,015. It is why pruning 60% of columns bought only 11.9% of the context:
+    # the columns a question-aware selector keeps are precisely the ones
+    # carrying the long annotations.
+    #
+    # Measured over 6 cases (398,921 chars of already-pruned DDL): capping the
+    # per-column annotation at 120 chars recovers 27.3%, and the table-level
+    # "Extended table semantics" and "Description" lines are a further 21.0%
+    # and 15.6%.
+    #
+    # Both caps trim SEMANTIC prose only. Data-quality warnings and runtime
+    # instructions are prefixed to a column comment AFTER this cap applies, so
+    # a safety warning can never be truncated away.
+    # BOTH DEFAULT TO 0 (off). Measured on dev, 27 scored cases:
+    #
+    #   arm                     schema   prompt   adjudicated   discordant
+    #   prune only              -13.2%    -9.2%   18/27 66.7%   0 cases
+    #   prune + caps 250/800    -28.3%   -19.7%   16/27 59.3%   4 cases
+    #   prune + caps 160/400    -43.6%   -30.3%   16/27 59.3%   4 cases
+    #
+    # Column pruning alone reproduced the baseline EXACTLY — zero cases changed
+    # correctness in either direction (sign test p = 1.000) — and strict
+    # verdicts were one better (14/27 vs 13/27). Both capped arms sat 2 cases
+    # below baseline. Neither delta clears the ~37-point bootstrap interval, so
+    # the caps are not PROVEN harmful; they are simply not proven safe, and the
+    # brief's acceptance rule requires beating the baseline, not matching it.
+    #
+    # Telling detail: the two capped arms broke DIFFERENT cases (H17/H37/H45 vs
+    # H13/H17/H73). A systematic cost would break the same ones, so most of
+    # that movement is run-to-run variance — which is also why the caps are
+    # left available rather than deleted. Raise them deliberately to trade
+    # prompt size against an unmeasured accuracy risk; a 43.6% schema cut is
+    # real money and latency if that trade is wanted.
+    ddl_column_annotation_max_chars: int = 0
+    ddl_table_prose_max_chars: int = 0
 
     # Code-domain grounding: tell the SQL model what a code column's VALUES are.
     #
@@ -305,7 +436,54 @@ class Settings(BaseSettings):
     # Off by default. Coverage on ORBHRM today is six relationship rows pointing
     # at a registered lookup source, so most questions ground nothing; see
     # app/modules/nl_query/code_grounding.py for what has to be declared first.
-    code_domain_grounding_enabled: bool = False
+    # ENABLED 2026-10-22, once the metadata it depends on existed.
+    #
+    # It was off because it was inert: this datasource had no declared lookup
+    # source and no indexed domains, so the feature had nothing to retrieve.
+    # Curation on 2026-10-22 declared PYCODMAS (PYHDRCDE / PYSOFCDE / PYCODDES,
+    # filtered PYCOMCDE='999', concatenated references) and indexed all 76
+    # domains, which is what makes switching this on meaningful.
+    #
+    # Why it matters on this schema: every dimension a user asks about —
+    # designation, division, grade, category, leave type, status — is a code,
+    # and the model is shown schema but never data. Without grounding it has to
+    # GUESS that "executive" is CT001, and `code_filter_guard` then rejects the
+    # guess, so the turn dies with "Could not reliably resolve the requested
+    # code values" rather than answering.
+    #
+    # Only APPROVED domain labels are ever shown (retrieval._domain_dict passes
+    # domain_label=None unless label_status='approved'; rendering.domain_heading
+    # falls back to "PYHDRCDE=LV (unlabelled)"). All 76 domains are currently
+    # unlabelled, which costs only the friendly domain TITLE — the actual
+    # code-to-label pairs from PYCODDES still render, and those are the useful
+    # part. An unapproved LLM proposal is never shown, deliberately: a wrong
+    # label steers the model to trust the wrong domain.
+    #
+    # THIS FLAG GATES THE STRUCTURAL PATH ONLY, and the distinction matters —
+    # conflating the two cost a debugging session. There are two independent
+    # code-domain systems:
+    #
+    #   app/modules/nl_query/code_grounding.py   STRUCTURAL. Gated by THIS
+    #       flag, called from sql_generator. Selects domains from the
+    #       discriminator literal in table_relationships.join_condition, then
+    #       requires a question term to match the domain label, the referencing
+    #       column's annotation or a value label. No embedding, no threshold.
+    #
+    #   app/modules/code_domains/retrieval.py    SEMANTIC. NOT gated by this
+    #       flag — it runs in table_selector whenever domains are indexed.
+    #       CODE_DOMAIN_MIN_SIMILARITY (0.30) and CODE_DOMAIN_TOP_K (5) belong
+    #       to THAT module and are unaffected by anything here.
+    #
+    # Either path renders domains with <=40 values in full, and larger ones as
+    # label-matched values capped at 25.
+    #
+    # ON since 2026-10-22, on request, after curated join rules took structural
+    # coverage from 6 relationship rows to 13 — PYLEVAPR.PYLEVCDE -> LV among
+    # them, the row whose absence made every leave question ground nothing.
+    # NOT YET MEASURED at that coverage: the module's own "+1 case" result and
+    # two earlier measurements on the previous datasource all predate it, so
+    # treat the accuracy prior as neutral until the ablation runs.
+    code_domain_grounding_enabled: bool = True
 
     # VALUE GROUNDING RETRIEVAL (code_domains/retrieval.py). Kept in settings,
     # not as module constants, so they can be re-derived from retrieval-only
@@ -329,6 +507,15 @@ class Settings(BaseSettings):
     # the table is larger — and summarised per column (statistics + a few
     # values; governed columns statistics only, restricted never read).
     annotation_sample_rows: int = 2000
+
+    # ── SQL prompt section order (experiment, Phase 1) ──────────────────────
+    #
+    # context_v3 (2026-10-24) sends a separate system contract and unified
+    # datasource guidance. Historical legacy/v2 layouts remain selectable.
+    # Explicit rule repairs also changed legacy content; old byte fixtures
+    # are historical evidence, not a current byte-identity guarantee.
+    # Internal configuration only; end users cannot choose the prompt policy.
+    sql_prompt_layout: Literal['legacy', 'v2a', 'v2b', 'v2c', 'context_v3'] = 'context_v3'
 
     # EVAL DETERMINISM: pin OpenRouter to one upstream provider.
     #
@@ -356,6 +543,44 @@ class Settings(BaseSettings):
     # provider directly.
     openrouter_pinned_provider: str | None = None
 
+    # ── Eval determinism: a fixed decoding seed ─────────────────────────────
+    #
+    # None (the default) sends no `seed` at all, so ordinary product traffic is
+    # untouched. A measurement run sets it, and the two settings are meant to be
+    # used TOGETHER with openrouter_pinned_provider — a seed is only meaningful
+    # within one provider's weights and kernels.
+    #
+    # Why both are needed here. `z-ai/glm-5.3-flash` is served by TEN OpenRouter
+    # endpoints whose quantisation differs (fp4 on Parasail/DeepInfra/NextBit,
+    # fp8 on SiliconFlow/Z.AI/BaseTen/Inceptron, undeclared elsewhere), and only
+    # four of them accept a seed at all. Unpinned, OpenRouter is free to send
+    # two arms of the same A/B to different numeric precisions, which would show
+    # up as an accuracy delta that has nothing to do with the change under test.
+    #
+    # Honesty note: a seed makes a run REPRODUCIBLE, not deterministic in the
+    # strong sense. Batching and non-associative floating-point reduction on the
+    # provider's side can still move a token. Treat it as removing one known
+    # source of variance, not as proof that two runs are comparable.
+    openrouter_seed: int | None = None
+
+    # Which models the pin above applies to, comma-separated. EMPTY = every
+    # model, which is the original behaviour and the trap it created.
+    #
+    # The pin is a DIRECT provider choice with allow_fallbacks=false, so a
+    # model the pinned provider does not serve has ZERO candidate endpoints
+    # and OpenRouter answers 404 — not a fallback, a hard failure. Measured
+    # 2026-10-23: Parasail was pinned for z-ai/glm-5.3-flash and
+    # openai/gpt-oss-120b, but the gates and the intent classifier run
+    # google/gemini-2.5-flash, which Parasail does not serve. Every
+    # conversational_gate, domain_gate and lightweight call 404'd — 90 of 120
+    # model calls in one benchmark run — and every question fell through to
+    # the verifier with escalation reason 'lightweight_unavailable'.
+    #
+    # Listing the models the pin was actually validated for keeps eval
+    # determinism exactly where it was measured and leaves every other model
+    # on normal routing.
+    openrouter_pinned_models: str = ""
+
     # The LLM semantic critic (agent/nodes/semantic_critic.py).
     #
     # MEASURED: it fires on 18 of 20 ORBHRM golden questions and a large share
@@ -374,7 +599,6 @@ class Settings(BaseSettings):
     # cross product yields plausible-looking numbers from unrelated tables.
     # Default True preserves today's behaviour until the A/B says otherwise.
     semantic_critic_enabled: bool = True
-
     # Which configured model REVIEWS the SQL. "sql" (default) = the same
     # purpose that wrote it, so the reviewer is never weaker than the author.
     # It used to be hard-wired to "narrative", chosen when the SQL model was
@@ -386,12 +610,48 @@ class Settings(BaseSettings):
     # Reasoning effort requested from the critic model (unchanged default:
     # the review prompt is a multi-step procedure that needs reasoning room).
     semantic_critic_reasoning_effort: Literal["low", "medium", "high"] = "high"
-    # Deadline in seconds for EACH critic LLM call (first review and the
-    # re-check). Measured reviews took 18-233 s on OpenRouter with no client
-    # timeout at all; 180 cuts only the worst tail. Tunable per deployment. On
-    # timeout the review is "skipped_error" and the SQL proceeds unchanged
-    # (fail open, like every other critic error).
-    semantic_critic_timeout_seconds: float = 180
+    # Output budget for the review, in CONTENT tokens. The OpenRouter builder
+    # adds _REASONING_HEADROOM_TOKENS on top, so the real ceiling sent to the
+    # provider is this value + 8192.
+    #
+    # MEASURED 2026-10-22 on ERA HR DB. The symptom: the critic returned a
+    # ZERO-LENGTH reply with finish_reason='length' on 17 of 29 benchmark
+    # questions (59%), which is correctly classified `skipped_error` and fails
+    # open — so the critic was absent on most hard queries while appearing
+    # configured and enabled.
+    #
+    # The cause is NOT that 500 content tokens was too few. With the headroom
+    # the ceiling was already 8,692, and on a reconstructed 75,314-char critic
+    # prompt `openai/gpt-oss-120b` at effort="high" finished normally, spending
+    # 4,406 reasoning tokens — about 51% of that ceiling. The ceiling was
+    # roughly 2x the MEDIAN reasoning spend, and reasoning length varies a lot
+    # per question, so harder reviews cross it and return nothing. This is
+    # precisely the trap _REASONING_HEADROOM_TOKENS' own comment describes: "a
+    # ceiling sized on the median of one model is not a ceiling."
+    #
+    # 4000 gives a 12,192-token ceiling, ~2.8x the measured median spend. It is
+    # nearly free: max_tokens is a ceiling, not an allocation, so an unused
+    # budget is never billed, and it is charged against a context window with
+    # ample room.
+    #
+    # Note that the model matters more than the number here —
+    # `anthropic/claude-sonnet-5.5` on the same prompt spent ZERO reasoning
+    # tokens and returned 775-1,295 characters of verdict at both ceilings, so
+    # a non-reasoning reviewer does not exhibit this failure at all.
+    semantic_critic_max_tokens: int = Field(default=4000, gt=0)
+    # Pin the reviewer to a specific model, independent of the tenant's `sql`
+    # and `narrative` picks. Empty = use whatever `semantic_critic_llm_purpose`
+    # resolves to, which is the prior behaviour.
+    #
+    # WHY THIS EXISTS: a reviewer must not be weaker than the author, but the
+    # author is chosen for SQL throughput and the reviewer for judgement, and
+    # those are not always the same model. Without this the only way to give
+    # the critic its own model was to repoint the tenant's `narrative` pick,
+    # which also moves result_analyzer, chat_node and the intent verifier.
+    semantic_critic_model_override: str = ""
+    # The optional reviewer must not hold up an otherwise valid query through
+    # repeated provider waits. Includes model resolution and the review call.
+    semantic_critic_timeout_seconds: float = Field(default=180.0, gt=0)
     # Character budget for the schema text shown to the critic. Built from
     # WHOLE "-- Table:" sections (tables the SQL references first, never cut
     # mid-section) instead of the old schema_context[:6000], which on a
@@ -443,30 +703,18 @@ class Settings(BaseSettings):
     # removal into a coordinated-deployment problem for no benefit. Removing
     # the NEO4J_* lines from .env is safe and encouraged; these fields can be
     # deleted once no deployment carries them.
-    neo4j_uri:      str = ""
-    neo4j_user:     str = ""
-    neo4j_password: str = ""
+    neo4j_uri: str = ""
+    neo4j_user: str = ""
+    neo4j_password: str = Field(default="",repr=False)
 
     # ── M3 query execution safety limits ─────────────────────────────────────
     #
     # These protect production databases from runaway queries.
 
-    # Max rows returned to the frontend from any single NL query. Keep this
-    # above the 2,245-row H20 reference result so it is not cut off.
-    nl_query_max_result_rows: int = 2500
+    # Max rows returned to the frontend from any single NL query.
+    nl_query_max_result_rows: int = 2000
 
-    # Per-statement execution timeout for NL queries (seconds), applied to ALL
-    # three engines: PostgreSQL `SET statement_timeout`, Oracle
-    # `connection.call_timeout`, MSSQL's asyncio.wait_for. (The old comment
-    # said "PostgreSQL" only, which was never true.)
-    #
-    # 150 (was 30, then 120). Real analytical questions need it: day-by-day attendance
-    # reconstructions over a raw punch log measured 73 s in Toad for a correct
-    # reference query, and the 30 s ceiling turned correct-but-slow SQL into a
-    # failed turn — whose "timeout" then became a "Known Mistake" in later
-    # prompts. A timeout is now classified (execution_errors.py), excluded from
-    # known mistakes, and gets a speed-focused retry prompt rather than the
-    # "invented column" one. Override with NL_QUERY_STATEMENT_TIMEOUT_SECONDS.
+    # PostgreSQL statement_timeout for NL query execution (seconds).
     nl_query_statement_timeout_seconds: int = 150
 
     # asyncpg connection timeout (seconds).
@@ -542,7 +790,56 @@ class Settings(BaseSettings):
     # qwen3.5:4b could not load (host had 7.6 GiB free, model needs 10.1 GiB).
     # Ten cases is not an evaluation — re-benchmark with eval/intent_runner.py
     # once reviewed cases exist, and change this value, not code.
-    intent_model: str = "granite4.1:3b"
+    # REVERTED to the local 3B on 2026-10-08. The cloud 8B was tried and measured
+    # WORSE on the reviewed set (eval/intent_runner.py, 65 cases):
+    #
+    #                              route    relation   valid   escalated     p50
+    #   granite4.1:3b    (local)   96.9%      96.9%     100%     13.8%     3431ms
+    #   granite-4.2-8b   (cloud)   93.8%      96.9%     100%     21.5%     1225ms
+    #
+    # Faster per call, but 3.1pp less accurate AND escalating 7.7pp more often —
+    # and an escalation summons the 30s verifier, so the median win is partly
+    # paid back at the tail. Observed in production the same day: the 8B answered
+    # `clarification_required` on a clear question, the verifier then timed out at
+    # 29,995 ms, and the turn shipped the 8B's own clarification
+    # (`lightweight_unverified`). Bigger is not better for this job; the contract
+    # is a small structured decision, not a reasoning task.
+    # OPENROUTER, by product decision (2026-10-13): the whole intent layer runs
+    # on cloud models so a cold or contended Ollama host cannot time out the
+    # pipeline. Same family as the gate, and schema-capable — this call passes a
+    # JSON Schema, which the OpenRouter path translates to
+    # response_format.json_schema, so a model without `structured_outputs`
+    # support would silently answer unconstrained.
+    #
+    # It must stay DIFFERENT from openrouter_narrative_model (the verifier,
+    # gpt-oss-20b) or escalation re-asks the identical model and the five-stage
+    # design collapses into one call.
+    #
+    # MEASURED COST of leaving local (eval/intent_runner.py, 65 cases):
+    #   granite4.1:3b   (local)  route 96.9%  relation 96.9%  escalated 13.8%
+    #   granite-4.2-8b  (cloud)  route 93.8%  relation 96.9%  escalated 21.5%
+    # Cloud is 3.1pp less accurate and escalates more; it is chosen anyway
+    # because a local timeout costs the whole turn, which is worse than either.
+    # SWITCHED OFF granite-4.2-8b. That model is served by only TWO upstream
+    # providers on OpenRouter (DeepInfra, CoreWeave) at $0.00000006/token, and
+    # its shared pool saturates: every benchmark run here hit "temporarily
+    # rate-limited upstream" regardless of account balance (key had $40 of $50
+    # remaining). Measured cost of that: 4 of 5 resolver refusals in the leak
+    # benchmark were purely the model being unreachable, and 429s moved the
+    # 65-case intent benchmark's `valid output` from 100% to 53.8%.
+    intent_model: str = "google/gemini-2.5-flash"
+    # Mirrors conversational_gate_prefer_local — see the long note there for the
+    # measured reason both flipped to cloud. One extra constraint applies HERE:
+    # the lightweight model must stay DIFFERENT from the verifier
+    # (openrouter_narrative_model), or escalation re-asks the identical model and
+    # the five-stage design collapses into one call. mistral-nemo (12B) against a
+    # gpt-oss-20b verifier keeps that gap.
+    #
+    # NOTE the schema requirement: this call passes a JSON Schema, which the
+    # OpenRouter path translates to response_format.json_schema. A model without
+    # `structured_outputs` support silently answers unconstrained, so check the
+    # catalog before changing this value.
+    intent_prefer_local: bool = False
     # Keeps the small model loaded between turns. The same Ollama host serves
     # 27B-120B models, so without this the 3B model is evicted and every
     # classification pays a cold load — defeating the point of a small model.
@@ -555,9 +852,11 @@ class Settings(BaseSettings):
     # prompt + a clipped 3-turn window) plus <=350 output tokens, so 4096 fits
     # with room and makes the model small enough to load and stay loaded.
     intent_num_ctx: int = 4096
-    # Wall-clock budget for one lightweight call. A timeout escalates the turn
-    # to the verifier; it never fails the turn on its own.
-    intent_timeout_seconds: float = 12.0
+    # Budget shared by lightweight inference and its optional validation retry.
+    # A live follow-up replay took 17.2s, beyond the former 12s limit; allow
+    # headroom for shared-host queueing, prompt evaluation and model loading.
+    # A timeout escalates the turn to the verifier.
+    intent_timeout_seconds: float = 30.0
     # Output ceiling. The contract is ~60-120 tokens plus three short evidence
     # strings.
     intent_max_tokens: int = 350
@@ -565,11 +864,76 @@ class Settings(BaseSettings):
     # The larger VERIFIER is the tenant's narrative model (whichever provider
     # the tenant chose). It runs only when the lightweight output is invalid,
     # contradicts application state, or falls into a risk category.
-    intent_verifier_timeout_seconds: float = 30.0
+    # Allow cloud queueing/network time and the reasoning model's deliberation;
+    # the former 30s deadline cancelled an otherwise valid employee follow-up.
+    intent_verifier_timeout_seconds: float = 60.0
     intent_verifier_max_tokens: int = 400
     # Relations the verifier always double-checks during the cautious rollout
     # (comma-separated; empty disables relation-based escalation).
-    intent_escalate_relations: str = "correction,topic_switch"
+    #
+    # intent-v6: "correction" only. `topic_switch` no longer exists (it is
+    # `new_topic` now), and it was the costly half of this list: a label that
+    # changed no context still summoned the verifier on every topic change.
+    intent_escalate_relations: str = "correction"
+
+    # ── Conversational gate (intent/conversational_gate.py) ──────────────────
+    # A small model answering one question the regexes keep missing: does
+    # this message need the database at all? Runs AFTER every deterministic
+    # detector, so the free layer keeps the turns it already decides.
+    #
+    # WHY: "Very good" was not in the acknowledgement head-word list, fell
+    # through to the classifier, was labelled "a data question that builds on
+    # your last question", and the pipeline opened the datasource and searched
+    # the schema to answer it. Patching the word list after each user hits it
+    # does not converge; a model generalises.
+    #
+    # Measured on 151 cases: 96.7% correct destination, ZERO dangerous
+    # diversions (a data turn short-circuited away from the pipeline), 5 safe
+    # fall-throughs, p50/p95 200/259 ms.
+    #
+    # Enabled in active mode; shadow mode logs the judgement without routing.
+    conversational_gate_enabled: bool = True
+    # Shared by the conversational gate, domain check and value-request guard.
+    # Use the OpenRouter Granite ID, not an Ollama tag. These calls use the
+    # tenant's narrative provider and saved cloud credentials via get_chat.
+    # Earlier local benchmarks remain in eval/gate_runner.py; model judgement
+    # quality must be evaluated separately from these routing settings.
+    # Same switch as intent_model above, and it matters MORE here: this value
+    # is also the resolver's `model_override`, so it governs the pipeline's
+    # hardest reasoning job (restoring a follow-up's missing context), which
+    # was running on its weakest, most rate-limited model while the tenant's
+    # configured narrative model sat unused. Reasoning headroom is already
+    # added by llm_factory (+8192), so a thinking model does not starve the
+    # 6-token gate verdict budget.
+    conversational_gate_model: str = "google/gemini-2.5-flash"
+    # Do not force Ollama when the tenant has OpenRouter narrative enabled.
+    # For a local rollback, set this to True AND use an installed Ollama tag.
+    conversational_gate_prefer_local: bool = False
+    # Allow network/provider latency beyond the old 3-second local budget.
+    # Each call remains bounded and fails open on timeout.
+    conversational_gate_timeout_seconds: float = 8.0
+    # One word is the whole answer; this only bounds a model that rambles.
+    conversational_gate_max_tokens: int = 6
+    # A SECOND gate call asking whether the question is about THIS datasource,
+    # judged against a blurb derived from its own annotations. Only a confident
+    # OUTSIDE ends a turn; UNSURE falls through. Separate from the flag above so
+    # the cheaper reaction gate can run without it.
+    #
+    # WHY: "What is the population of Uganda" was answered with a dump of all 62
+    # annotated tables, and "how many people are in Bangladesh?" reached SQL
+    # generation against PYEMPMAS. The intent layer cannot catch these — it is
+    # never shown the schema.
+    conversational_gate_domain_check: bool = True
+
+    # Review the turn when the model's two answers about the previous turn
+    # DISAGREE — it labelled the turn a follow-up but also said the earlier
+    # restriction must be dropped. normalize() resolves that to new_topic (the
+    # concrete answer wins), and this decides whether the verifier double-checks.
+    #
+    # True reproduces the pre-v6 behaviour, which reviewed these turns only by
+    # accident (the override wrote topic_switch, which was escalated). Set False
+    # to trust the concrete answer outright and save the verifier call.
+    intent_escalate_on_filter_disagreement: bool = True
 
     # How much conversation the CLASSIFIER sees: the last N turns, with each
     # user message and assistant summary clipped. Deliberately small: reference
@@ -581,6 +945,51 @@ class Settings(BaseSettings):
     intent_history_user_chars: int = 300
     intent_history_summary_chars: int = 200
 
+    # Restore the context of a dependent SQL turn in one standalone question.
+    question_rewrite_timeout_seconds: float = 30.0
+    question_rewrite_max_tokens: int = 650
+
+    # Run the resolver at all. Off = the pre-resolver behaviour: the raw request
+    # and its scoped history go straight to SQL generation, which then resolves
+    # the reference itself. Exists so the resolver's value can be MEASURED
+    # (eval/leak_runner.py with it on vs off) rather than assumed — the SQL
+    # model demonstrably handles the inherit direction unaided; the open
+    # question is the remove/drop direction that caused the filter-leak bug.
+    question_resolver_enabled: bool = True
+
+    # A resolver REFUSAL degrades to the ordinary SQL path (question + scoped
+    # history) instead of ending the turn with a clarification prompt.
+    #
+    # DEFAULT OFF, ON MEASUREMENT. It was introduced to stop provider failures
+    # costing a turn, and it does — but eval/leak_runner showed what it costs:
+    # across two runs the degrade handled 7 dependent turns and silently dropped
+    # a required filter on 1 of them (K05 lost '2023', then K03 lost '2023'),
+    # producing a confident, wrong number. The same harness showed the no-
+    # resolver path loses filters generally, which is the path a degrade hands
+    # the turn to — so a degrade is most likely to corrupt exactly the turns the
+    # resolver would have protected, and it fires when the provider is failing,
+    # which is when that is most likely.
+    #
+    # The governing trade for this product: a refusal is recoverable (the user
+    # rephrases); a number missing a filter is not (nobody can see it is wrong).
+    # Turn this on only with a provider that is not rate-limited, and re-measure.
+    question_resolver_degrade_on_refusal: bool = False
+
+    # Bounded retry for PROVIDER failures (429/5xx) on intent-layer model calls.
+    # A user is waiting, so this is seconds, not the minutes a benchmark can use.
+    llm_retry_attempts: int = 3
+    llm_retry_backoff_seconds: float = 0.75
+    llm_retry_max_delay_seconds: float = 8.0
+
+    # Per-query JSONL records: model attempts, routing, relations and context.
+    # Relative paths resolve under api/, independent of the process cwd.
+    intent_diagnostics_enabled: bool = True
+    intent_diagnostics_dir: str = "logs"
+    intent_diagnostics_capture_text: bool = True
+    intent_diagnostics_max_text_chars: int = 65536
+    intent_diagnostics_max_bytes: int = 10485760
+    intent_diagnostics_backups: int = 5
+
     # Answering a follow-up FROM the previous result without re-querying
     # ("which district had the highest count?"). Bigger results go back to SQL
     # generation instead: a model reading hundreds of rows is slower, costlier
@@ -588,6 +997,27 @@ class Settings(BaseSettings):
     # to the tenant's narrative provider.
     result_answer_max_rows: int = 100
     result_answer_max_chars: int = 12000
+
+    # In-memory SQL over the previous result (nl_query/inmemory_result.py):
+    # instead of a model READING the stored table, the SQL model writes one
+    # SELECT over a throwaway DuckDB copy of it and the numbers come from the
+    # engine. Only the single most recent result of the conversation, at most
+    # `max_rows` rows, for the lifetime of one request.
+    #
+    # Enabled for explicit displayed-row scopes only; ordinary data follow-ups
+    # restore a standalone question and query the datasource. This scoped path
+    # uses it instead of the model reading the table, and RESULT_FIT guards that
+    # existed only because a model was reading (row budget, arithmetic) relax to
+    # the in-memory limits. Any refusal falls back to the normal SQL pipeline.
+    previous_result_inmemory_enabled: bool = True
+    previous_result_inmemory_max_rows: int = 1000
+    # Hard wall-clock limit for one query over the in-memory table.
+    previous_result_inmemory_timeout_seconds: float = 5.0
+    # Per-call model budget, including provider resolution/network latency.
+    previous_result_inmemory_model_timeout_seconds: float = 30.0
+    # A computed result longer than this is not stated as a sentence; the turn
+    # goes to the real pipeline, which returns it as a proper table.
+    previous_result_inmemory_max_answer_rows: int = 20
 
     # ── MCP server (mcp/server.py) — exposes the NL-to-SQL pipeline as an ────
     # ── "ask_database" tool for external MCP clients (Claude Desktop, Claude ─
@@ -631,7 +1061,7 @@ class Settings(BaseSettings):
     # library adds it based on `minio_secure`).
     minio_endpoint: str = "localhost:9000"
     minio_access_key: str = ""
-    minio_secret_key: str = ""
+    minio_secret_key: str = Field(default="",repr=False)
     minio_secure: bool = False
     minio_bucket: str = "insightx"
     # How long a presigned download URL handed to the frontend stays valid.
@@ -731,8 +1161,69 @@ class Settings(BaseSettings):
     # trace backend fills with healthcheck spans and nothing else.
     otel_excluded_urls: str = "docs,openapi.json,external/docs,external/openapi.json"
 
+    # ── Langfuse — LLM prompt-quality tracing (app/core/langfuse_tracing.py) ──
+    # The SWITCH. Default OFF: every tracing call is then a cheap no-op and no
+    # SDK thread starts. Flip it in api/.env and restart the backend (settings
+    # are read once per process). Unlike the OTel stack above, Langfuse
+    # receives FULL prompt and response text plus a sample of result rows —
+    # see CLAUDE.md "Langfuse tracing" for the data and access rules.
+    langfuse_enabled: bool = False
+    # Base URL of the Langfuse server, e.g. http://10.11.204.203:30001.
+    langfuse_host: str = ""
+    # Project API keys. Each deployment HOST has its own Langfuse organisation
+    # and "InsightX" project, so the keys decide where this host's traces land.
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    # Langfuse "environment" dimension (lowercase letters, digits, - and _;
+    # must not start with "langfuse"). Filter traces by it in the UI.
+    langfuse_environment: str = "local"
+    # Optional release/version label shown on every trace.
+    langfuse_release: str = ""
+    # Fraction of question turns / operations traced (0.0–1.0). Decided per
+    # trace; an unsampled turn costs nothing.
+    langfuse_sample_rate: float = 1.0
+    # Result rows exported per traced query (row count and column names are
+    # always included). Rows are exported AFTER column governance masking.
+    langfuse_rows_sample_size: int = 5
+    # Longest single string exported before it is cut (with a marker naming the
+    # original length). Real SQL prompts reach ~175 KB; the Langfuse server's
+    # per-field limit is 2 MiB.
+    langfuse_max_text_chars: int = 200_000
+    # Longest list exported before it is cut (head kept, remainder counted).
+    langfuse_max_list_items: int = 200
+    # SDK API request timeout (seconds) and background flush interval. Export
+    # runs on the SDK's own thread; neither value can delay a user's turn.
+    langfuse_timeout_seconds: int = 5
+    langfuse_flush_interval_seconds: float = 2.0
 
-@lru_cache()
+    # ── Elasticsearch prompt archive (app/core/prompt_archive.py) ───────────
+    # Full text of every LLM call — the system/user messages fed to the model
+    # and the reply — one document per call in a data stream, searchable in
+    # Kibana. Independent of Langfuse (either can be on alone). Default OFF;
+    # restart the backend after changing. Same data rules as Langfuse.
+    elastic_prompts_enabled: bool = False
+    elastic_prompts_url: str = ""
+    # The least-privilege writer created by scripts/setup_elastic_prompt_archive.py
+    # (append-only on the data stream) — never the `elastic` superuser.
+    elastic_prompts_username: str = ""
+    elastic_prompts_password: str = ""
+    # CA certificate that verifies the cluster's TLS (path relative to api/).
+    elastic_prompts_ca_certs: str = "certs/elasticsearch-http-ca.crt"
+    elastic_prompts_data_stream: str = "insightx-llm-prompts"
+    # Filterable environment label on every document (local | dev-server | …).
+    elastic_prompts_environment: str = "local"
+    # In-memory queue between the request path and the writer thread. A full
+    # queue DROPS documents (logged once) instead of slowing a turn.
+    elastic_prompts_queue_max: int = 2000
+    elastic_prompts_batch_size: int = 50
+    elastic_prompts_flush_seconds: float = 2.0
+    elastic_prompts_timeout_seconds: int = 10
+    # Longest single text kept (real SQL prompts are ~175 KB); longer text is
+    # cut with a marker naming the original length.
+    elastic_prompts_max_text_chars: int = 1_000_000
+
+
+@lru_cache
 def get_settings() -> Settings:
     """
     Returns a cached Settings instance.

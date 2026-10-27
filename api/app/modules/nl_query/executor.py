@@ -430,6 +430,11 @@ async def _execute_oracle(config: dict, sql: str, max_rows: int) -> dict:
                     # DPY-4024 (call timeout) becomes the standard timeout sentence.
                     # See _oracle_execution_error() for all of it.
                     # ─────────────────────────────────────────────────────────────
+                    # (This branch's earlier inline version raised ORA-00942 as a
+                    # PermissionError worded "does not exist OR lacks SELECT".
+                    # _oracle_execution_error supersedes it: 00942 now reaches
+                    # the generator as an object-name problem it can fix, and
+                    # ORA-01031 keeps that "check the spelling first" wording.)
                     raise _oracle_execution_error(exc, schema_name, oracle_sql) from exc
                 
                 # ── Fetch ──────────────────────────────────────────────────────
@@ -590,6 +595,45 @@ def _unquote_oracle_pseudo_columns(tree, schema_name: str | None = None) -> None
             tbl.set("this", exp.var("DUAL"))
 
 
+def _uppercase_unquoted_schema_qualifiers(tree) -> None:
+    """
+    Upper-case every UNQUOTED schema qualifier (the `orbhrm` of
+    `orbhrm."PYEMPMAS"`) before identify=True quotes it. Mutates in place.
+
+    THE BUG. identify=True quotes identifiers in the case they were WRITTEN.
+    Oracle folds an unquoted name to upper case, but a quoted one is a
+    case-sensitive lookup — so `orbhrm."PYEMPMAS"` became `"orbhrm"."PYEMPMAS"`,
+    a schema that does not exist. The resulting ORA-00942 was then reported as
+    a missing SELECT grant. MEASURED on the "HR Test DB Dump" registration
+    (default_schema stored as lower-case `orbhrm`, so the DDL the model copies
+    says `orbhrm."TABLE"`): every query failed, while the same credentials ran
+    `SELECT COUNT(*) FROM ORBHRM.PYEMPMAS` without error.
+
+    DELIBERATELY SCHEMA-ONLY. Table and column names keep today's
+    quote-as-written behaviour, which exists for schemas whose TABLES really
+    are lower case (EKYC's `"account"`, created quoted). Oracle users/schemas
+    are upper case unless created quoted, which neither registered schema is,
+    and a schema the model wrote QUOTED is left exactly as written.
+
+    WHY IT IS SAFE FOR EVERY OWNER, not only the configured schema. Oracle
+    itself folds an UNQUOTED name to upper case, so upper-casing one before
+    quoting changes nothing about which object it names — `sys.dual` and
+    `hr.x` mean SYS.DUAL and HR.X either way. It only prevents identify=True
+    from turning that unquoted name into a case-sensitive quoted one.
+
+    Complements the configured-schema canonicalisation in _transpile_to_oracle,
+    which handles the configured owner even when it is QUOTED in the wrong
+    case and needs schema_name; this pass needs no configuration, so it also
+    covers callers that do not pass one. It runs AFTER
+    _unquote_oracle_pseudo_columns, whose DUAL rewrite matches the configured
+    owner case-insensitively anyway.
+    """
+    for tbl in tree.find_all(exp.Table):
+        db = tbl.args.get("db")
+        if isinstance(db, exp.Identifier) and not db.quoted and db.this:
+            tbl.set("db", exp.to_identifier(db.this.upper(), quoted=False))
+
+
 def _transpile_to_oracle(sql: str, *, schema_name: str | None = None) -> str:
     """
     Re-parse and re-render SQL as Oracle dialect using sqlglot.
@@ -656,6 +700,10 @@ def _transpile_to_oracle(sql: str, *, schema_name: str | None = None) -> str:
                     owner = table.args.get("db")
                     if owner and owner.name.casefold() == configured_schema.casefold():
                         table.set("db", exp.to_identifier(configured_schema.upper()))
+            # Every other UNQUOTED owner, and every owner when no schema was
+            # configured: upper-case exactly as Oracle would fold it (see the
+            # helper's docstring). A quoted owner is left as written.
+            _uppercase_unquoted_schema_qualifiers(tree)
             transpiled = tree.sql(
                 dialect="oracle",
                 pretty=False,

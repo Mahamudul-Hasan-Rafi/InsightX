@@ -31,6 +31,7 @@ import { useRef, useState } from 'react';
 import useSWRMutation from 'swr/mutation';
 
 import Icon from '@/app/component/common/Icon';
+import { ModalPortal } from '@/app/component/modal/Modal';
 import DBLogo from '@/app/component/datasource/DBLogo';
 import { ENGINES, ENGINE_DISPLAY, DEFAULT_TLS_MODE, TO_ENGINE } from '@/config/engines';
 import {
@@ -451,6 +452,13 @@ export default function ConnectionModal({
   };
 
   return (
+    // ModalPortal: renders on document.body. This modal is rendered inside
+    // the Data Source page's `.page-inner.fade-up`, whose lingering transform
+    // made the fixed overlay position against the PAGE box — it appeared in
+    // one part of the page only. Also locks background scroll. Escape is not
+    // wired here on purpose: an accidental Escape mid-connection would lose a
+    // half-typed credential form. See component/modal/Modal.tsx.
+    <ModalPortal>
     <div className="overlay" onClick={onClose}>
       <div
         className="modal"
@@ -1177,5 +1185,6 @@ export default function ConnectionModal({
         </div>
       </div>
     </div>
+    </ModalPortal>
   );
 }

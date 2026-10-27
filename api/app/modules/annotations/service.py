@@ -7,6 +7,7 @@
 
 import json
 import logging
+import re
 import uuid
 from typing import Any, AsyncGenerator
 
@@ -502,47 +503,168 @@ async def put_table_annotations(
 
 
 _ANNOTATION_SYSTEM_PROMPT = """\
-You are a senior data engineer writing precise documentation for a database \
-schema that feeds an AI-powered natural-language-to-SQL system.
+You are a senior data engineer documenting a database schema that feeds an \
+AI-powered natural-language-to-SQL system. Business users ask questions in \
+their own words; your documentation is what lets the system pick the right \
+table and column and interpret their values correctly.
 
 CRITICAL RULE — avoid collisions with other tables:
-The "Other tables already documented in this schema" section below lists \
-tables that already have descriptions. If this table's purpose could be \
-confused with any of them (similar name, overlapping subject matter), your \
-description MUST explicitly state what makes THIS table different and when \
-to use it instead of the similar one. A vague or generic description that \
-could equally apply to more than one table is a failure: the downstream \
-system uses these exact descriptions to pick the RIGHT table for a user's \
-question, and ambiguous wording makes it pick the wrong one.
+The "Other tables already documented in this schema" section lists tables \
+that already have descriptions. If this table's purpose could be confused \
+with any of them (similar name, overlapping subject matter), the description \
+MUST say what makes THIS table different and when to use it instead. A vague \
+description that could equally apply to more than one table is a failure.
 
-Write descriptions that are:
-  - Specific about what real-world entity or event this table/column represents.
-  - Explicit about scale or frequency where it disambiguates (e.g. "one row \
-per customer" vs. "a log of every API call, much higher volume than X").
-  - Free of restating the column list in the table description (columns are \
-documented separately).
-  - Concise: 1-3 sentences for the table, 1 short sentence per column.
+EVIDENCE:
+Each column may come with a data sample summary. Use it to infer meaning: \
+code lists, units, formats, what a date marks, whether a flag is Y/N or 1/0. \
+The counts describe a SAMPLE — never state them as facts about the whole \
+table, and never put row counts or percentages into a description. Where the \
+evidence is thin, write less rather than guess. Never copy personal data \
+(names, ID numbers, phone numbers, addresses) into any field.
 
-Respond with ONLY valid JSON, no markdown fences, no prose outside the JSON, \
-in exactly this shape:
-{"table_description": "...", "columns": {"column_name": "description", ...}}
+FIELDS (write ONLY the fields listed for each item; omit a field you cannot \
+support — an omitted field is better than an invented one):
+  description / annotation   The main description. Table: 1-3 sentences, \
+specific about the real-world entity or event, with scale/frequency where it \
+disambiguates; do not restate the column list. Column: 1 short sentence.
+  business_description       The same meaning in plain business language for \
+a non-technical user, no column jargon.
+  synonyms                   0-5 other names a business user might type for \
+it (list of strings).
+  grain                      Table only: what ONE row represents ("one row per \
+employee per pay period").
+  semantic_role              Table: one of {table_roles}. Column: one of \
+{column_roles}.
+  business_domains           Table only: 1-3 short domain labels ("HR", \
+"Payroll").
+  unit                       Measures only: the unit ("BDT", "days", "%"). \
+Omit for non-measures.
+  temporal_role              Date/time columns only: the moment it marks \
+("effective date", "created at", "pay period end"). Omit otherwise.
+  value_semantics            Only when the sample clearly shows a coded or \
+flag column. An object with any of: "valid_values" (list of the codes), \
+"sentinel_values" (object: special value -> meaning, e.g. {{"9999-12-31": \
+"open-ended"}}), "boolean_encoding" (object: stored value -> true/false). \
+Never for a column whose values were withheld.
+
+Respond with ONLY valid JSON, no markdown fences, no prose, in this shape:
+{{"table": {{"description": "...", "business_description": "...", ...}},
+ "columns": {{"COLUMN_NAME": {{"annotation": "...", "synonyms": ["..."], ...}}, ...}}}}
+Use the column names exactly as given. Leave "table" out if no table fields \
+are requested.
 """
+
+# Role vocabularies — mirror StructuredAnnotationEditor.tsx's suggestion
+# chips, so a generated role is always one the editor offers.
+_TABLE_ROLES = ("master", "transaction", "event", "lookup", "history", "summary",
+                "bridge", "staging", "configuration", "other")
+_COLUMN_ROLES = ("identifier", "dimension", "measure", "date", "timestamp", "flag",
+                 "status", "code", "label", "key", "audit", "other")
+
+# The structured fields generation may write. extended_annotation is human
+# notes (join recipes, caveats) and is deliberately never generated.
+_GEN_TABLE_FIELDS = ("business_description", "synonyms", "grain", "semantic_role",
+                     "business_domains")
+_GEN_COLUMN_FIELDS = ("business_description", "synonyms", "semantic_role", "unit",
+                      "temporal_role", "value_semantics")
+# Columns per LLM call: the table context plus ~40 profiled columns stays well
+# inside the annotation model's context window; wider tables take more calls.
+_COLUMN_BATCH = 40
+_TEXT_MAX = 2000
+
+
+def _is_blank(value: Any) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return not value.strip()
+    if isinstance(value, (list, dict)):
+        return len(value) == 0
+    return False
+
+
+def _fields_to_write(existing: dict, fields: tuple[str, ...], legacy_key: str,
+                     *, overwrite: bool, force_legacy: bool = False) -> list[str]:
+    """Which fields to ask for: the empty ones, or all of them on overwrite.
+    `force_legacy` (per-column regenerate) always includes the main text."""
+    wanted = []
+    if overwrite or force_legacy or _is_blank(existing.get(legacy_key)):
+        wanted.append(legacy_key)
+    wanted += [f for f in fields if overwrite or _is_blank(existing.get(f))]
+    return wanted
+
+
+def _clean_fields(raw: Any, requested: list[str], *, allow_value_semantics: bool) -> dict:
+    """
+    Validate a model's fields with the SAME validators the API applies
+    (annotations/normalized.py). A field that fails is dropped and logged —
+    never written into a draft the user then cannot save.
+    """
+    from app.modules.annotations.normalized import string_list, validate_value_semantics
+
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, Any] = {}
+    for name in requested:
+        if name not in raw or _is_blank(raw[name]):
+            continue
+        value = raw[name]
+        try:
+            if name in ("synonyms", "business_domains"):
+                if isinstance(value, str):
+                    value = [v.strip() for v in re.split(r"[\n,;]", value) if v.strip()]
+                value = string_list([str(v).strip() for v in value if str(v).strip()][:10])
+            elif name == "value_semantics":
+                if not allow_value_semantics:
+                    continue
+                value = validate_value_semantics(value)
+            elif name in ("semantic_role", "temporal_role"):
+                value = str(value).strip()[:100]
+            elif name == "unit":
+                value = str(value).strip()[:255]
+            else:
+                value = str(value).strip()[:_TEXT_MAX]
+        except (ValueError, TypeError) as exc:
+            logger.info("Dropped invalid generated field %s: %s", name, exc)
+            continue
+        if not _is_blank(value):
+            out[name] = value
+    return out
 
 
 def _build_annotation_prompt(
-    table_name:        str,
-    schema_name:       str,
-    columns_needed:    list[dict],
-    other_tables:      list[dict],
-    existing_table_desc: str | None,
+    *,
+    table_name: str,
+    schema_name: str,
+    profile_header: str,
+    other_tables: list[dict],
+    existing_table: dict,
+    table_fields: list[str],
+    batch: list[dict],
+    profile: dict[str, str],
+    governed: set[str],
+    name_only: set[str],
 ) -> str:
+    """The user prompt for one batch. Pure — tested for its budget and for
+    never carrying a governed column's values (it never receives them)."""
     other_block = (
         "\n".join(f'- {t["table_name"]}: {t["description"]}' for t in other_tables)
         if other_tables else "(none documented yet)"
     )
-
-    col_lines = []
-    for col in columns_needed:
+    lines = [f"Table: {table_name}", f"Schema: {schema_name}", profile_header, "",
+             "Other tables already documented in this schema (avoid collisions with these):",
+             other_block, ""]
+    current = (existing_table.get("description") or "").strip()
+    if current:
+        lines.append(f"Current table description (context; keep consistent): {current}")
+    if table_fields:
+        lines.append("TABLE — write these fields: " + ", ".join(
+            "description" if f == "description" else f for f in table_fields))
+    lines += ["", "COLUMNS — for each, write ONLY the listed fields:"]
+    if not batch:
+        lines.append("(none — table fields only)")
+    for col in batch:
         flags = []
         if col.get("is_primary_key"):
             flags.append("primary key")
@@ -550,23 +672,39 @@ def _build_annotation_prompt(
             fk = f'{col.get("fk_table")}.{col.get("fk_column")}' if col.get("fk_table") else "another table"
             flags.append(f"foreign key -> {fk}")
         flag_str = f" ({', '.join(flags)})" if flags else ""
-        col_lines.append(f'- {col["name"]}: {col["type"]}{flag_str}')
-    col_block = "\n".join(col_lines) if col_lines else "(none — table description only)"
+        lines.append(f'- {col["name"]}: {col["type"]}{flag_str}')
+        existing_text = (col.get("_existing", {}).get("annotation") or "").strip()
+        if existing_text:
+            lines.append(f"    current description: {existing_text[:300]}")
+        if col["name"] in name_only:
+            lines.append("    data: not sampled (restricted or binary column)")
+        elif col["name"] in profile:
+            note = " (governed: values withheld)" if col["name"] in governed else ""
+            lines.append(f"    sample{note}: {profile[col['name']]}")
+        lines.append("    write: " + ", ".join(col["_fields"]))
+    return "\n".join(lines) + "\n"
 
-    existing_block = (
-        f"\nExisting draft description to refine (keep if already good): {existing_table_desc}\n"
-        if existing_table_desc else ""
-    )
 
-    return (
-        f"Table: {table_name}\n"
-        f"Schema: {schema_name}\n\n"
-        f"Other tables already documented in this schema (avoid collisions with these):\n"
-        f"{other_block}\n"
-        f"{existing_block}\n"
-        f"Columns needing descriptions:\n"
-        f"{col_block}\n"
-    )
+async def _ask_model(llm, system: str, prompt: str) -> dict:
+    """One call, plus ONE repair attempt when the reply is not valid JSON."""
+    messages = [SystemMessage(content=system), HumanMessage(content=prompt)]
+    response = await llm.ainvoke(messages)
+    raw = (response.content or "").strip()
+    try:
+        return json.loads(_strip_fences(raw))
+    except json.JSONDecodeError as exc:
+        logger.info("Annotation model returned invalid JSON (%s); asking once to repair.", exc)
+        repair = await llm.ainvoke(messages + [
+            response,
+            HumanMessage(content=f"That was not valid JSON ({exc.msg}). Reply with ONLY the JSON object."),
+        ])
+        return json.loads(_strip_fences((repair.content or "").strip()))
+
+
+def _strip_fences(text: str) -> str:
+    """Tolerate a ```json fence despite the instruction."""
+    m = re.match(r"^```(?:json)?\s*(.*?)\s*```$", text, re.DOTALL)
+    return m.group(1) if m else text
 
 
 async def generate_annotations(
@@ -578,72 +716,50 @@ async def generate_annotations(
     column_name:   str | None = None,
 ) -> AsyncGenerator[tuple[str, dict], None]:
     """
-    AI-generates a table description + per-column annotations via a bigger,
-    general-purpose model (routed through app/core/llm_factory.get_chat with
-    purpose="annotation" — Ollama by default, OpenRouter if this tenant has
-    enabled cloud for the annotation task), explicitly steered to avoid wording that could be
-    confused with OTHER tables already documented in the same schema (the
-    exact ambiguity that caused table_selector to pick the wrong table in
-    past runs — see nl_query's fetch_few_shot_examples/table_selector work).
+    AI-SUGGESTS a table's documentation — the legacy description AND the
+    structured metadata — from its schema plus a governed data sample.
 
-    Columns that already have a manual annotation are skipped unless
-    overwrite=True. Persists via put_table_annotations() (the same function
-    the manual "Save annotations" PUT endpoint uses) so there is exactly one
-    write path, then re-embeds the table for M3 exactly like a manual save does.
+    WRITES NOTHING (2026-10-27). It used to save through put_table_annotations
+    and re-index; now every suggestion streams to the browser, lands in the
+    editors as an unsaved draft, and is persisted only when a human presses
+    Save. That is the owner's decision, and it also means this read-only
+    endpoint needs no edit permission beyond feat:annotation:generate.
 
-    column_name: scopes generation to exactly this one column (the per-row
-    "regenerate" icon in the UI) instead of every empty column on the table.
-    Always regenerates it regardless of `overwrite` — clicking a specific
-    column's icon IS the overwrite signal — and never touches the table
-    description or any other column's text.
+    Inputs: the live columns (names, types, keys), the stored annotations
+    (what already exists, and the pii/sensitivity tags that govern the
+    sample), other tables' descriptions (anti-collision), and a data profile
+    from data_profile.profile_table — see that module for exactly what may
+    leave the database.
 
-    Yields (event_name, data) tuples — transport-agnostic, same pattern as
-    chat's run_message_pipeline() — the router formats these as SSE.
-      ("table_description", {"description": str})
-      ("column",            {"column_name": str, "annotation": str})
-      ("skipped",           {"column_name": str})
-      ("done",              {"generated_count": int, "skipped_count": int})
-      ("error",             {"message": str})
+    Which fields: the EMPTY ones, unless `overwrite`. `column_name` scopes the
+    run to one column (the per-row regenerate icon): its main description is
+    always regenerated, its structured fields only where empty unless
+    `overwrite`, and no table field is touched.
+
+    Yields (event, data), formatted as SSE by the router:
+      ("profile", {sampled_rows, method, row_estimate, governed, name_only, warnings})
+      ("table",   {"description": str|None, "metadata": {...}})
+      ("table_description", {"description": str})      # kept for older clients
+      ("column",  {"column_name": str, "annotation": str|None, "metadata": {...}})
+      ("skipped", {"column_name": str})
+      ("done",    {"generated_count": int, "skipped_count": int, "columns_generated": int})
+      ("error",   {"message": str})
     """
-    from app.modules.datasources.service import get_table_columns
-    from app.modules.nl_query.context_builder import index_single_table
+    from app.modules.annotations import data_profile
+    from app.modules.datasources.service import get_datasource_runtime_config, get_table_columns
 
     async with AsyncSessionLocal() as db:
         try:
             cols_result = await get_table_columns(
-                datasource_id=datasource_id,
-                schema_name=schema_name,
-                table_name=table_name,
-                tenant_id=tenant_id,
-                db=db,
+                datasource_id=datasource_id, schema_name=schema_name,
+                table_name=table_name, tenant_id=tenant_id, db=db,
             )
             column_meta: list[dict] = cols_result["columns"]
-
             existing = await get_table_annotations(
-                datasource_id=datasource_id,
-                schema_name=schema_name,
-                table_name=table_name,
-                tenant_id=tenant_id,
-                db=db,
+                datasource_id=datasource_id, schema_name=schema_name,
+                table_name=table_name, tenant_id=tenant_id, db=db,
             )
-            existing_col_text = {
-                c["column_name"]: (c["annotation"] or "").strip()
-                for c in existing["column_annotations"]
-            }
-            # AI-generated description text is the only thing this function
-            # produces — it has no opinion on PII/sensitivity classification.
-            # Capture whatever a human already set for each column here so
-            # the re-save below (which rewrites every column row, for BOTH
-            # the whole-table and single-column-regenerate paths) carries
-            # these governance fields forward unchanged.
-            existing_col_governance = {
-                c["column_name"]: {
-                    "pii_flag":        bool(c.get("pii_flag", False)),
-                    "sensitivity_tag": c.get("sensitivity_tag"),
-                }
-                for c in existing["column_annotations"]
-            }
-            existing_table_desc = (existing["description"] or "").strip()
+            existing_cols = {c["column_name"]: c for c in existing["column_annotations"]}
 
             ds_uuid = _parse_uuid(datasource_id)
             other_result = await db.execute(
@@ -660,108 +776,121 @@ async def generate_annotations(
                 for r in other_result.all() if r[1] and r[1].strip()
             ]
 
-            # ── Decide what actually needs generation ──────────────────────────
-            final_col_text: dict[str, str] = dict(existing_col_text)
-            generated_count = 0
+            # ── What needs writing ────────────────────────────────────────────
             skipped_count = 0
-
             if column_name is not None:
-                need_table_desc = False
-                target = next((c for c in column_meta if c["name"] == column_name), None)
+                target = next((dict(c) for c in column_meta if c["name"] == column_name), None)
                 if target is None:
                     yield ("error", {"message": f"Column '{column_name}' not found on this table."})
                     return
+                table_fields: list[str] = []
+                target["_fields"] = _fields_to_write(
+                    existing_cols.get(column_name, {}), _GEN_COLUMN_FIELDS, "annotation",
+                    overwrite=overwrite, force_legacy=True,
+                )
                 columns_needed = [target]
             else:
-                need_table_desc = overwrite or not existing_table_desc
+                table_fields = _fields_to_write(existing, _GEN_TABLE_FIELDS, "description",
+                                                overwrite=overwrite)
                 columns_needed = []
-                for col in column_meta:
-                    name = col["name"]
-                    if existing_col_text.get(name) and not overwrite:
-                        skipped_count += 1
-                        yield ("skipped", {"column_name": name})
-                    else:
+                for col in (dict(c) for c in column_meta):   # copies: annotated below
+                    fields = _fields_to_write(existing_cols.get(col["name"], {}),
+                                              _GEN_COLUMN_FIELDS, "annotation", overwrite=overwrite)
+                    if fields:
+                        col["_fields"] = fields
                         columns_needed.append(col)
+                    else:
+                        skipped_count += 1
+                        yield ("skipped", {"column_name": col["name"]})
+            for col in columns_needed:
+                col["_existing"] = existing_cols.get(col["name"], {})
 
-            if not need_table_desc and not columns_needed:
-                yield ("done", {"generated_count": 0, "skipped_count": skipped_count})
+            if not table_fields and not columns_needed:
+                yield ("done", {"generated_count": 0, "skipped_count": skipped_count,
+                                "columns_generated": 0})
                 return
 
-            # ── Call the LLM once for everything that needs generating ─────────
-            prompt = _build_annotation_prompt(
-                table_name=table_name,
-                schema_name=schema_name,
-                columns_needed=columns_needed,
-                other_tables=other_tables,
-                existing_table_desc=existing_table_desc if not need_table_desc else None,
-            )
-
-            llm = await get_chat(
-                purpose="annotation",
-                tenant_id=tenant_id,
-                db=db,
-                temperature=0.3,
-                format="json",
-            )
-            response = await llm.ainvoke([
-                SystemMessage(content=_ANNOTATION_SYSTEM_PROMPT),
-                HumanMessage(content=prompt),
-            ])
-            parsed: dict[str, Any] = json.loads(response.content.strip())
-
-            final_table_desc = existing_table_desc
-            if need_table_desc:
-                final_table_desc = str(parsed.get("table_description", "")).strip() or existing_table_desc
-                yield ("table_description", {"description": final_table_desc})
-                generated_count += 1
-
-            generated_cols: dict[str, str] = parsed.get("columns") or {}
-            for col in columns_needed:
-                name = col["name"]
-                text = str(generated_cols.get(name, "")).strip()
-                if text:
-                    final_col_text[name] = text
-                    generated_count += 1
-                    yield ("column", {"column_name": name, "annotation": text})
-                else:
-                    logger.warning("Annotation model returned nothing for column %s.%s", table_name, name)
-
-            # ── Persist via the SAME upsert path manual saves use ───────────────
-            await put_table_annotations(
-                datasource_id=datasource_id,
-                schema_name=schema_name,
-                table_name=table_name,
-                tenant_id=tenant_id,
-                payload=TableAnnotationPutPayload(
-                    description=final_table_desc or None,
-                    annotations=[
-                        ColumnAnnotationItem(
-                            column_name=c["name"],
-                            annotation=final_col_text.get(c["name"]),
-                            pii_flag=existing_col_governance.get(c["name"], {}).get("pii_flag", False),
-                            sensitivity_tag=existing_col_governance.get(c["name"], {}).get("sensitivity_tag"),
-                        )
-                        for c in column_meta
-                    ],
-                ),
-                db=db,
-            )
-
-            # Re-embed, matching what the manual-save background task does.
+            # ── Governed data profile (never fails the run) ───────────────────
+            profile = data_profile.TableProfile()
             try:
-                if await index_single_table(
-                    datasource_id=datasource_id, schema_name=schema_name,
-                    table_name=table_name, tenant_id=tenant_id, db=db,
-                ):
-                    logger.info("Re-indexed %s.%s after AI annotation generation.", schema_name, table_name)
-            except Exception as exc:
-                logger.warning("Re-index after AI generation failed (non-fatal): %s", exc)
+                config = await get_datasource_runtime_config(datasource_id, tenant_id, db)
+                profile = await data_profile.profile_table(
+                    config=config, schema_name=schema_name, table_name=table_name,
+                    # The columns being written; all of them when only the
+                    # table needs describing, so the table text has evidence.
+                    columns=columns_needed or column_meta,
+                    annotations=existing["column_annotations"],
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Data profile unavailable for %s.%s: %s", schema_name, table_name, exc)
+                profile.warnings.append("No data sample could be read; suggestions use names and types only.")
+            yield ("profile", {
+                "sampled_rows": profile.sampled_rows, "method": profile.method,
+                "row_estimate": profile.row_estimate, "governed": profile.governed,
+                "name_only": profile.name_only, "warnings": profile.warnings,
+            })
+            header = data_profile.render_profile_header(profile)
+            governed, name_only = set(profile.governed), set(profile.name_only)
 
-            await db.commit()
-            yield ("done", {"generated_count": generated_count, "skipped_count": skipped_count})
+            llm = await get_chat(purpose="annotation", tenant_id=tenant_id, db=db,
+                                 temperature=0.3, format="json", timeout=180)
+            system = _ANNOTATION_SYSTEM_PROMPT.format(
+                table_roles=", ".join(_TABLE_ROLES), column_roles=", ".join(_COLUMN_ROLES),
+            )
+
+            generated_count = 0
+            columns_generated = 0
+            batches = [columns_needed[i:i + _COLUMN_BATCH]
+                       for i in range(0, len(columns_needed), _COLUMN_BATCH)] or [[]]
+            for index, batch in enumerate(batches):
+                batch_table_fields = table_fields if index == 0 else []
+                prompt = _build_annotation_prompt(
+                    table_name=table_name, schema_name=schema_name, profile_header=header,
+                    other_tables=other_tables, existing_table=existing,
+                    table_fields=batch_table_fields, batch=batch, profile=profile.columns,
+                    governed=governed, name_only=name_only,
+                )
+                parsed = await _ask_model(llm, system, prompt)
+
+                if batch_table_fields:
+                    raw_table = parsed.get("table")
+                    if raw_table is None and "table_description" in parsed:   # older shape
+                        raw_table = {"description": parsed.get("table_description")}
+                    cleaned = _clean_fields(raw_table, batch_table_fields, allow_value_semantics=False)
+                    if cleaned:
+                        description = cleaned.pop("description", None)
+                        generated_count += len(cleaned) + (1 if description else 0)
+                        yield ("table", {"description": description, "metadata": cleaned})
+                        if description:
+                            yield ("table_description", {"description": description})
+
+                raw_columns = parsed.get("columns") or {}
+                folded = {str(k).upper(): v for k, v in raw_columns.items()} if isinstance(raw_columns, dict) else {}
+                for col in batch:
+                    raw = raw_columns.get(col["name"]) if isinstance(raw_columns, dict) else None
+                    if raw is None:
+                        raw = folded.get(col["name"].upper())
+                    if isinstance(raw, str):                      # older shape: plain text
+                        raw = {"annotation": raw}
+                    cleaned = _clean_fields(
+                        raw, col["_fields"],
+                        # A value list for a column whose values were withheld
+                        # or never read could only be invented.
+                        allow_value_semantics=col["name"] not in governed and col["name"] not in name_only,
+                    )
+                    if not cleaned:
+                        logger.info("Annotation model returned nothing for %s.%s", table_name, col["name"])
+                        continue
+                    annotation = cleaned.pop("annotation", None)
+                    generated_count += len(cleaned) + (1 if annotation else 0)
+                    columns_generated += 1
+                    yield ("column", {"column_name": col["name"], "annotation": annotation,
+                                      "metadata": cleaned})
+
+            yield ("done", {"generated_count": generated_count, "skipped_count": skipped_count,
+                            "columns_generated": columns_generated})
 
         except Exception as exc:
-            await db.rollback()
             logger.exception("AI annotation generation failed for %s.%s", schema_name, table_name)
             yield ("error", {"message": str(exc)})
 

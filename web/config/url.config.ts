@@ -272,6 +272,42 @@ export const getAnnotationExport = (id: string, schemaName: string) =>
 export const postAnnotationImport = (id: string, schemaName: string) =>
   `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/import`;
 
+/**
+ * GET one table's annotations as a portable JSON file — the schema export's
+ * format narrowed to a single table (its columns, the hand-curated
+ * relationships touching it, its lookup declaration; no query rules).
+ * Call with `{ responseFormat: "blob" }`.
+ */
+export const getTableAnnotationExport = (id: string, schemaName: string, tableName: string) =>
+  `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/${encodeURIComponent(tableName)}/export`;
+
+/**
+ * POST an annotation file into ONE table.
+ *
+ * Body: FormData { file: File, mode: "merge" | "replace", dry_run: "true" | "false" }.
+ * A one-table file applies even under a different table name; a schema file
+ * is searched for this table. `dry_run=true` returns the exact diff without
+ * writing anything.
+ */
+export const postTableAnnotationImport = (id: string, schemaName: string, tableName: string) =>
+  `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/${encodeURIComponent(tableName)}/import`;
+
+/**
+ * POST — preview importing the database's own DDL column comments as
+ * annotations. Body: { table_names?: string[] } (omit for the whole schema).
+ * Writes nothing.
+ */
+export const postColumnCommentsPreview = (id: string, schemaName: string) =>
+  `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/column-comments/preview`;
+
+/**
+ * POST — copy the DDL column comments into column annotations.
+ * Body: { mode: "fill_empty" | "overwrite", table_names?: string[] }.
+ * The server re-reads the comments; a previous preview is never replayed.
+ */
+export const postColumnCommentsImport = (id: string, schemaName: string) =>
+  `${baseURL}/api/v1/annotations/${id}/${encodeURIComponent(schemaName)}/column-comments/import`;
+
 /** DELETE a dropped table's annotation metadata permanently (only valid while is_stale). */
 export const deleteTableAnnotation = (
   id: string,
@@ -805,11 +841,11 @@ export const getModelConfigUsage = (
 ) => `${baseURL}/api/v1/model-config/usage?period=${period}`;
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Value grounding — code domains (ORBHRM accuracy plan, Phase B1)
+// Value grounding — code annotations (ORBHRM accuracy plan, Phase B1)
 // ─────────────────────────────────────────────────────────────────────────────
 // Declared code-lookup tables (e.g. ORBHRM PYCODMAS), the embedded catalog of
-// their code domains, and the human review of each domain's label. See
-// api/app/modules/code_domains/ and the "Code Domains" tab.
+// their code annotations, and the human review of each domain's label. See
+// api/app/modules/code_domains/ and the "Code Annotations" tab.
 
 /** GET list / POST declare lookup sources for a datasource. */
 export const getCodeLookupSources = (datasourceId: string, schemaName: string) =>
@@ -817,9 +853,53 @@ export const getCodeLookupSources = (datasourceId: string, schemaName: string) =
 export const postCodeLookupSource = (datasourceId: string) =>
   `${baseURL}/api/v1/code-domains/${datasourceId}/sources`;
 
-/** DELETE a lookup source (its domains cascade). */
+/** DELETE a lookup source (its domains and row annotations cascade); PATCH its structure. */
 export const deleteCodeLookupSource = (datasourceId: string, sourceId: string) =>
   `${baseURL}/api/v1/code-domains/${datasourceId}/sources/${encodeURIComponent(sourceId)}`;
+export const patchCodeLookupSource = deleteCodeLookupSource;
+
+/** GET live tables a lookup may be declared on (the declare dropdown). */
+export const getCodeLookupTableOptions = (datasourceId: string, schemaName: string) =>
+  `${baseURL}/api/v1/code-domains/${datasourceId}/table-options?schema_name=${encodeURIComponent(schemaName)}`;
+
+/**
+ * GET one page of a DECLARED lookup table's rows (TOAD-like grid), governed
+ * for the viewer. Every argument is part of the SWR key.
+ */
+export const getCodeLookupData = (
+  datasourceId: string,
+  schemaName: string,
+  table: string,
+  opts: {
+    offset: number;
+    limit: number;
+    sort?: string | null;
+    order?: "asc" | "desc";
+    filterColumn?: string | null;
+    filterText?: string | null;
+    applyFilters?: boolean;
+  },
+) =>
+  `${baseURL}/api/v1/code-domains/${datasourceId}/data` +
+  `?schema_name=${encodeURIComponent(schemaName)}&table=${encodeURIComponent(table)}` +
+  `&offset=${opts.offset}&limit=${opts.limit}` +
+  (opts.sort ? `&sort=${encodeURIComponent(opts.sort)}&order=${opts.order ?? "asc"}` : "") +
+  (opts.filterColumn && opts.filterText
+    ? `&filter_column=${encodeURIComponent(opts.filterColumn)}&filter_text=${encodeURIComponent(opts.filterText)}`
+    : "") +
+  (opts.applyFilters === false ? "&apply_filters=false" : "");
+
+/** GET list / PUT upsert row annotations of one lookup source. */
+export const codeLookupRowAnnotations = (datasourceId: string, sourceId: string) =>
+  `${baseURL}/api/v1/code-domains/${datasourceId}/sources/${encodeURIComponent(sourceId)}/rows`;
+
+/** POST (SSE) AI-suggested annotations for every row of a declared table — drafts only. */
+export const postGenerateCodeLookupRows = (datasourceId: string, sourceId: string) =>
+  `${codeLookupRowAnnotations(datasourceId, sourceId)}/generate`;
+
+/** DELETE one row annotation by its key hash. */
+export const deleteCodeLookupRowAnnotation = (datasourceId: string, sourceId: string, rowKeyHash: string) =>
+  `${codeLookupRowAnnotations(datasourceId, sourceId)}/${encodeURIComponent(rowKeyHash)}`;
 
 /** POST read every declared source from the target DB and embed changed domains. */
 export const postIndexCodeDomains = (datasourceId: string, schemaName: string) =>
@@ -837,11 +917,14 @@ export const getCodeDomains = (
   offset: number,
   search = "",
   fullValues = false,
+  /** Restrict to one structure (0026): "category" or "hierarchy". */
+  domainKind: "category" | "hierarchy" | null = null,
 ) =>
   `${baseURL}/api/v1/code-domains/${datasourceId}/domains` +
   `?schema_name=${encodeURIComponent(schemaName)}&limit=${limit}&offset=${offset}` +
   (search ? `&search=${encodeURIComponent(search)}` : "") +
-  (fullValues ? "&full_values=true" : "");
+  (fullValues ? "&full_values=true" : "") +
+  (domainKind ? `&domain_kind=${domainKind}` : "");
 
 /** POST label review actions for one domain. */
 export const postProposeDomainLabel = (datasourceId: string, domainId: string) =>

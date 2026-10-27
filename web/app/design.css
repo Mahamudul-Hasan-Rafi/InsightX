@@ -824,7 +824,185 @@
 }
 .modal-head h2 { margin: 0; font-size: 16px; font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
 .modal-head .x { margin-left: auto; flex-shrink: 0; }
-.modal-body { padding: clamp(16px, 2.6vw, 22px); overflow-y: auto; overscroll-behavior: contain; }
+/* flex + min-height:0 make the body the ONLY region that shrinks and scrolls
+   inside the height-capped .modal. Without them a tall form pushed the footer
+   (Save / Cancel) below the visible area and the dialog felt stuck. */
+.modal-body { padding: clamp(16px, 2.6vw, 22px); overflow-y: auto; overscroll-behavior: contain; flex: 1 1 auto; min-height: 0; }
+.modal:focus { outline: none; }
+.modal-md { max-width: 560px; }
+.modal-lg { max-width: 780px; }
+.modal-xl { max-width: 960px; }
+/* Muted one-line context under a modal title (schema, row key, …). */
+.modal-sub { font-size: 12px; color: var(--text-faint); margin-top: 2px; overflow-wrap: anywhere; }
+/* Neutral tile behind the title icon — gray-first; the glyph carries the accent. */
+.modal-icon {
+  width: 32px; height: 32px; border-radius: var(--r-md); flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--surface-2); color: var(--accent-text);
+}
+.modal-foot .foot-note { margin-right: auto; align-self: center; font-size: 12px; color: var(--text-faint); }
+
+/* ── Form layout helpers (modals and inline editors) ── */
+/* Two columns that fold to one on narrow screens. */
+.modal-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 20px; }
+.modal-grid.even { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 720px) { .modal-grid, .modal-grid.even { grid-template-columns: minmax(0, 1fr); } }
+/* A titled group of fields. */
+.form-section { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.form-section + .form-section { margin-top: 18px; }
+.form-section-title {
+  font-size: 11px; font-weight: 700; color: var(--text-faint);
+  text-transform: uppercase; letter-spacing: 0.06em;
+  display: flex; align-items: center; gap: 6px;
+}
+/* An inset panel: secondary settings beside the main fields. */
+.inset-panel {
+  background: var(--surface-2); border: 1px solid var(--border-soft);
+  border-radius: var(--r-lg); padding: 14px; display: flex; flex-direction: column; gap: 14px; min-width: 0;
+}
+.field-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.field-hint { font-size: 11.5px; color: var(--text-faint); line-height: 1.45; }
+.field-error { font-size: 11.5px; color: var(--danger); }
+.field-count { font-size: 11px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.field-count.near { color: var(--warn); }
+/* Inline notice inside a modal body (server error, stale row, …). */
+.inline-banner {
+  display: flex; gap: 10px; align-items: flex-start; font-size: 12.5px;
+  padding: 10px 12px; border-radius: var(--r-md); background: var(--danger-soft); color: var(--danger);
+  margin-bottom: 14px;
+}
+
+/* Segmented control — neutral track, accent only on the active option. */
+.seg { display: inline-flex; padding: 3px; gap: 2px; background: var(--surface-3); border-radius: var(--r-md); }
+.seg button {
+  border: none; background: transparent; font: inherit; font-size: 12.5px; color: var(--text-muted);
+  padding: 6px 12px; border-radius: calc(var(--r-md) - 2px); cursor: pointer; transition: background .15s, color .15s;
+}
+.seg button:hover:not(:disabled) { color: var(--text); }
+.seg button.on { background: var(--surface); color: var(--accent-text); font-weight: 600; box-shadow: var(--shadow-sm); }
+.seg button:disabled { cursor: not-allowed; opacity: .55; }
+
+/* Non-error banner variants: a caution (rename, overwrite) and a neutral note. */
+.inline-banner.warn { background: var(--warn-soft); color: var(--warn); }
+.inline-banner.info { background: var(--surface-2); color: var(--text-muted); border: 1px solid var(--border-soft); }
+
+/* Compact counters at the top of an import preview. Neutral tiles; only the
+   number takes a status colour, and only where it asks for attention. */
+.mini-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(112px, 100%), 1fr)); gap: 8px; margin-bottom: 14px; }
+.mini-stat { border: 1px solid var(--border-soft); border-radius: var(--r-md); padding: 9px 12px; background: var(--surface); min-width: 0; }
+.mini-stat-val { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.mini-stat-label { font-size: 11.5px; color: var(--text-muted); }
+.mini-stat.accent .mini-stat-val { color: var(--accent-text); }
+.mini-stat.warn .mini-stat-val { color: var(--warn); }
+.mini-stat.danger .mini-stat-val { color: var(--danger); }
+
+/* Denser rows for tables inside a modal. */
+.tbl-compact th, .tbl-compact td { padding: 7px 12px; }
+
+/* A wrapped list of monospace names (skipped columns, tables …). */
+.name-list { display: flex; flex-wrap: wrap; gap: 4px 6px; font-family: var(--mono); font-size: 11.5px; }
+.name-list > span { background: var(--surface-2); border: 1px solid var(--border-soft); border-radius: var(--r-sm); padding: 1px 6px; overflow-wrap: anywhere; }
+
+/* "Current text" vs "comment" side by side in the comment-import preview. */
+.compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 12.5px; }
+.compare-grid > div { padding: 7px 9px; border-radius: var(--r-sm); background: var(--surface-2); overflow-wrap: anywhere; white-space: pre-wrap; min-width: 0; }
+.compare-grid .compare-label { display: block; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--text-faint); margin-bottom: 3px; white-space: normal; }
+@media (max-width: 640px) { .compare-grid { grid-template-columns: 1fr; } }
+
+/* Page-header action groups: each cluster keeps its buttons together, the
+   clusters wrap as units and stay right-aligned instead of drifting left. */
+.header-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap; min-width: 0; margin-left: auto; }
+.btn-cluster { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.btn-cluster + .btn-cluster { padding-left: 10px; border-left: 1px solid var(--border-soft); }
+
+/* Chip input (component/common/ChipInput.tsx). */
+.chip-input {
+  display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-height: 38px;
+  padding: 5px 8px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-sm);
+  transition: border-color .15s, box-shadow .15s;
+}
+.chip-input:focus-within { border-color: var(--border-accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+.chip-input.disabled { background: var(--surface-2); }
+.chip-input input {
+  flex: 1 1 120px; min-width: 80px; border: none; outline: none; background: transparent;
+  font: inherit; font-size: 13px; color: var(--text); padding: 3px 2px;
+}
+.chip-input input::placeholder { color: var(--text-faint); }
+.chip {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%;
+  font-size: 12px; padding: 3px 4px 3px 9px; border-radius: 99px;
+  background: var(--surface-2); border: 1px solid var(--border-soft); color: var(--text);
+  overflow-wrap: anywhere;
+}
+.chip-x {
+  border: none; background: transparent; color: var(--text-faint); cursor: pointer;
+  width: 18px; height: 18px; border-radius: 99px; display: inline-flex; align-items: center; justify-content: center;
+}
+.chip-x:hover { background: var(--surface-3); color: var(--text); }
+/* Selectable suggestion chips (e.g. semantic role presets). */
+.chip-option {
+  font: inherit; font-size: 11.5px; padding: 3px 9px; border-radius: 99px; cursor: pointer;
+  background: var(--surface); border: 1px solid var(--border); color: var(--text-muted);
+  transition: border-color .15s, color .15s, background .15s;
+}
+.chip-option:hover:not(:disabled) { border-color: var(--border-strong); color: var(--text); }
+.chip-option.on { background: var(--accent-soft); border-color: transparent; color: var(--accent-text); font-weight: 600; }
+
+/* Selectable tiles (lookup structure hints). */
+.tile-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+.tile {
+  text-align: left; font: inherit; cursor: pointer; display: flex; gap: 10px; align-items: flex-start;
+  padding: 12px; border-radius: var(--r-lg); background: var(--surface); border: 1px solid var(--border);
+  color: var(--text); transition: border-color .15s, box-shadow .15s;
+}
+.tile:hover:not(:disabled) { border-color: var(--border-strong); box-shadow: var(--shadow-sm); }
+.tile.on { border-color: var(--border-accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+.tile:disabled { cursor: not-allowed; opacity: .5; }
+.tile-icon {
+  width: 28px; height: 28px; border-radius: var(--r-md); flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center; background: var(--surface-2); color: var(--text-muted);
+}
+.tile.on .tile-icon { background: var(--accent-soft); color: var(--accent-text); }
+.tile-name { font-size: 13px; font-weight: 600; }
+.tile-help { font-size: 11.5px; color: var(--text-faint); line-height: 1.4; margin-top: 2px; }
+
+/* Key → value list (a row's columns in the row-annotation modal). */
+.kv-list {
+  display: grid; grid-template-columns: minmax(110px, max-content) minmax(0, 1fr);
+  border: 1px solid var(--border-soft); border-radius: var(--r-md); max-height: 230px; overflow-y: auto;
+}
+.kv-list > div { padding: 6px 10px; font-size: 12.5px; border-bottom: 1px solid var(--border-soft); min-width: 0; }
+.kv-list > div:nth-last-child(-n + 2) { border-bottom: none; }
+.kv-key { color: var(--text-muted); font-family: var(--mono, monospace); background: var(--surface-2); display: flex; gap: 6px; align-items: center; }
+.kv-val { font-family: var(--mono, monospace); overflow-wrap: anywhere; }
+
+/* Accordion with an inline card body (structured metadata). */
+.accordion { border: 1px solid var(--border-soft); border-radius: var(--r-lg); background: var(--surface); }
+.accordion.open { box-shadow: var(--shadow-sm); }
+.accordion-head {
+  width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 14px;
+  background: transparent; border: none; font: inherit; color: var(--text); cursor: pointer; text-align: left;
+  border-radius: var(--r-lg);
+}
+.accordion-head:hover { background: var(--surface-2); }
+.accordion-head .chev { color: var(--text-faint); transition: transform .18s var(--ease); flex-shrink: 0; }
+.accordion.open .accordion-head .chev { transform: rotate(90deg); }
+.accordion-title { font-size: 13px; font-weight: 600; }
+.accordion-meta { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; min-width: 0; }
+.accordion-body { padding: 4px 16px 16px; border-top: 1px solid var(--border-soft); animation: fadeIn .18s var(--ease); }
+.fill-chip {
+  font-size: 11px; padding: 2px 8px; border-radius: 99px; background: var(--surface-2);
+  color: var(--text-muted); border: 1px solid var(--border-soft); white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.fill-chip.full { background: var(--success-soft); color: var(--success); border-color: transparent; }
+.preview-chip {
+  font-size: 11px; padding: 2px 8px; border-radius: 99px; background: var(--surface-2); color: var(--text-muted);
+  max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.table-pick-row:hover { background: var(--surface-2); }
+
+/* The full-width row that holds one column's metadata under the column row. */
+.meta-row > td { padding: 0 12px 14px !important; background: var(--surface); }
 /* wrap so a 3-button footer doesn't overflow a 320px-wide sheet */
 .modal-foot {
   padding: clamp(12px, 2vw, 16px) clamp(16px, 2.6vw, 22px);

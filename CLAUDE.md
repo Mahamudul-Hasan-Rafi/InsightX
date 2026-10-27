@@ -277,6 +277,21 @@ Docker Compose maps the frontend to host port `5500` (container listens on `5500
   that underlying gap first. `useSearchParams()` needs a Suspense boundary,
   which is why these pages are split into an inner component plus a wrapper
   default export.
+- **Every modal goes through `component/modal/Modal.tsx`** (or, for an existing
+  hand-built `.overlay`/`.modal`, its `ModalPortal` wrapper). Two real bugs
+  explain why: (1) `.page-inner.fade-up` keeps `transform: translateY(0)`
+  after its animation (fill-mode `both`), and a transformed ancestor becomes
+  the containing block for `position: fixed` — an un-portalled overlay
+  rendered inside a page was positioned against the PAGE box and appeared in
+  one part of the page only (`ConnectionModal`, `ShareModal`); (2) `.modal`
+  caps its height, and without `flex: 1; min-height: 0` on `.modal-body` a
+  tall form pushed the footer's Save/Cancel out of reach. `Modal` portals to
+  `document.body`, ref-counts a body scroll lock, closes on Escape (not while a
+  `ConfirmModal` is open), traps focus, closes on the backdrop only when the
+  press AND release both land on it (dragging a text selection out no longer
+  closes the dialog), and asks "Discard changes?" when `dirty`. Forms never
+  expand inline under a list — the Query Rules editor, the lookup-table
+  declaration and row annotations are all `Modal`s.
 - **`app/error.tsx`** is the app-wide error boundary (Next 16: the recovery
   prop is `unstable_retry`, NOT the `reset` of Next 13-15 — `reset` only
   re-renders, `unstable_retry` re-fetches). It does not cover `app/layout.tsx`
@@ -622,12 +637,18 @@ Seven REST endpoints under `/api/v1/annotations`:
 | POST   | `/generate`                                | AI-assisted description generation (SSE stream)    |
 | GET    | `/{ds_id}/{schema}/export`                 | Download the schema's annotations as a JSON file    |
 | POST   | `/{ds_id}/{schema}/import`                 | Import such a file (multipart; `merge` / `replace`) |
+| POST   | `/{ds_id}/{schema}/column-comments/preview` | Preview copying DDL column comments into annotations |
+| POST   | `/{ds_id}/{schema}/column-comments/import`  | Apply it (`fill_empty` / `overwrite`, optional `table_names`) |
+| GET    | `/{ds_id}/{schema}/{table}/export`         | One table's annotations (same file format)          |
+| POST   | `/{ds_id}/{schema}/{table}/import`         | Import into one table (`merge`/`replace`, `dry_run`) |
 
 **Route order matters:** `/relationships` routes are registered before `/{table_name}` routes in the router to prevent FastAPI matching the literal string "relationships" as a table name.
 
 **Auto-reindex:** `PUT` on a table annotation fires a `BackgroundTask` after the 200 response that re-embeds only that table into the M3 pgvector index. It uses `AsyncSessionLocal()` directly because the request DB session closes before background tasks execute.
 
-**AI-assisted generation (`POST /generate`):** streams SSE events (`table_description`, `column`, `skipped`, `error`, then a final `done` carrying `{generated_count, skipped_count}`) while an LLM generates descriptions for all columns in a table, skipping any that already have a manual description unless `overwrite` is requested. Reuses the same upsert path as manual `PUT`, then re-indexes. Requires the `feat:annotation:generate` client role — **not** auto-provisioned by `keycloak_roles.py` like the `feat:`/`table:` roles are, so it must be created manually in Keycloak today.
+**AI-assisted generation (`POST /generate`) — suggests, never saves (2026-10-27).** Streams SSE events `profile`, `table` (`description` + `metadata`), `column` (`annotation` + `metadata`), `skipped`, `done`, `error` (plus the old `table_description` for compatibility). It fills the legacy description AND the structured fields (business_description, synonyms, grain, semantic_role from the editor's role lists, business_domains, unit, temporal_role, value_semantics — never extended_annotation), only the EMPTY ones unless `overwrite`; per-column regenerate always rewrites that column's description. Every field passes the API's own validators (`normalized.py`); invalid ones are dropped. Columns go to the model in batches of 40 with one JSON-repair retry. **It writes nothing** — the frontend merges suggestions into the editors as unsaved drafts (AI · unsaved pill, review banner) and Save persists them. The model also sees a governed **data profile** (`annotations/data_profile.py`): one bounded SELECT (≤ `annotation_sample_rows`=2000 rows, engine-native `TABLESAMPLE`/`SAMPLE` when the browser's row estimate is larger, first-rows fallback, 15 s deadline, never fails the run); restricted columns are never selected, PII/confidential columns yield statistics and character shapes only (classified by `build_governance(clearance=None)` from the stored tags), LOB/binary name+type only; per-column text budgeted (24k chars total). The same rule applies to local and cloud annotation models. Requires the `feat:annotation:generate` client role — **not** auto-provisioned by `keycloak_roles.py`, so it must be created manually in Keycloak today.
+
+**Structured-only documentation is indexed (2026-10-27).** `context_builder.column_document_text` / `effective_table_description` fall back to `business_description` (+ synonyms for columns) when the legacy text is empty — fallback only, so documents with legacy text are byte-identical. Membership (`_ANNOTATION_ROWS_SQL`, `index_single_table`, `reconcile_index_membership`, `comment_import`, `eval/scope.py`) counts a structured business description as documentation, and the KG `column_embedder` embeds structured-only columns too.
 
 **PII / sensitivity governance — ENFORCED AT RUNTIME, four tiers plus an orthogonal PII flag.** Each column annotation carries a `pii_flag` (boolean) and a `sensitivity_tag` (`public` / `internal` / `confidential` / `restricted`, nullable — unset means "not yet classified"). These are independent axes: a column can be `confidential` business data without being personal, and personal without carrying any tag.
 
@@ -783,6 +804,47 @@ reviewer legitimately sees those in the annotations UI. Treat it as a governed
 artefact. Export applies `get_allowed_tables` scoping (which the sibling bulk
 reads do not) so a caller with partial grants gets only their slice; import
 requires `feat:annotation:edit` on top.
+
+**Single-table export/import (2026-10-27).** Same file format (v7, with an
+optional provenance-only `source.table_name`), same write path:
+`transfer_service.import_table_annotations` picks the file's table (a one-table
+file applies to the target WHATEVER its name — a rename is reported, not
+refused; a schema file is searched for the target), maps columns to the live
+table (exact, then a unique case-insensitive match), rewrites the document into
+the target's names, and hands it to `import_schema_annotations` with
+`scope_tables={table}` — which narrows `targets`, the `replace` wipe (that
+table's rows, the portable relationships touching it) and the lookup replace,
+and is deliberately separate from `allowed_tables` (authorization). A table
+file carries no query rules (`query_rules: null`, so even replace cannot touch
+them) and only that table's lookup declaration (`null` when it has none, so a
+replace never deletes a declaration the file did not mention). The preview
+(`dry_run=true`) runs the real import inside `db.begin_nested()` and rolls it
+back; the per-column diff (`new`/`changed`+fields/`unchanged`/`cleared`, extra
+in file, missing from file, case-remapped, ambiguous) is computed from stored
+rows read BEFORE the savepoint — a rollback expires them. Data types are NOT in
+the file (introspected facts never travel), so there is no type-mismatch check.
+A target missing from the live schema is 409. Both import routes parse uploads
+through one helper, `router._read_annotation_upload`.
+
+**Import from column comments (2026-10-27).** `EngineDriver.column_comments()`
+(one query per schema: PostgreSQL `col_description` over `pg_attribute`, Oracle
+`ALL_COL_COMMENTS` with `UPPER(owner)`, SQL Server `MS_Description` extended
+properties; not abstract, so drift test doubles stay valid) behind
+`discover_column_comments` (15 s, readable timeout). `annotations/comment_import.py`
+plans per column — `fill` / `conflict` / `same` / `stale` — (a third UI mode,
+"Choose columns", sends `columns: [{table_name, column_name}]`: exactly those
+are written, a ticked conflict overwritten, now-unwritable ones returned in
+`skipped_selection`) — and writes ONLY
+`annotation` (never governance, structured metadata or drift fields; not
+through `put_table_annotations`). Preview then apply; apply re-reads the
+comments and re-plans (never replays the preview). These routes are declared
+BEFORE the `/{table}/export|import` routes: `POST .../column-comments/import`
+otherwise matches `/{table_name}/import`. A request naming an ungranted table
+is 403. Reindex: one table touched → `_reindex_table_after_annotation_save`,
+several → `_reindex_schema_after_reconcile(reason=...)` (no force — no edges
+change). Frontend: `ColumnCommentImportModal` / `TableAnnotationImportModal`;
+the table view warns before an import when `hasUnsavedChanges()` (the same
+comparison Save sends), because the reload reseeds every draft.
 
 ### Data Deviation Detection (US 116892 — schema drift detect & reconcile)
 
@@ -1153,6 +1215,8 @@ generator actually sees.
 | `critic_fail_final_action` | `"warn"` | `execute` / `warn` / `block` when concerns survive the one revision |
 | `critic_persist_mistakes_enabled` | `False` | Persist "confirmed" critic findings to `m3_known_mistakes` (was `True`) |
 | `query_rules_max_chars` | `8000` | Budget for the "### DATA SOURCE RULES" prompt block (whole rules only) |
+| `code_domain_top_k` / `code_domain_min_similarity` | `5` / `0.30` | Structured code groups (category / hierarchy) retrieved per question |
+| `code_row_top_k` / `code_row_min_similarity` | `15` / `0.30` | Annotated lookup rows per question; the floor applies to dense-only hits |
 | `query_rules_max_required_tables` | `8` | Cap on rule-required tables appended per question (0 = off) |
 | `semantic_critic_timeout_seconds` | `180` | Deadline per critic LLM call (timeout -> `skipped_error`, fail open) |
 | `few_shot_enabled` / `known_mistakes_enabled` | `True` | A/B switches: off skips the block's DB/embedding work |
@@ -1534,6 +1598,45 @@ populated in `table_selector_node`, after classification.
   larger domains only label-matched values (cap 25). A needed lookup table not
   in the top 12 is APPENDED (never evicting). Domain labels: LLM proposes,
   only an approved label is ever embedded or shown.
+- **B1′ — generic lookup tables (2026-10-26, revision `0026_generic_code_lookups`).**
+  B1 assumed every lookup looks like PYCODMAS. Now a table is declared ON ITS
+  OWN (picked from live tables only — `GET /code-domains/{ds}/table-options`,
+  one `discover_schema_columns` query; the server re-validates and
+  canonicalises every name in `declarations.py`) and every structure hint is
+  optional: key columns, code/label, category (`discriminator_column`),
+  parent/child hierarchy (`parent_column` + `root_markers`, e.g. NULL/`***`),
+  AND-ed `row_filters` (the legacy single filter pair is folded in and only
+  read as a fallback). One declaration per table. **Flat tables contribute
+  ANNOTATED ROWS only** (`m3_code_row_annotations`): a TOAD-like grid
+  (`GET /{ds}/data`, `LookupDataGrid.tsx`, also the schema browser's **Data**
+  sub-tab for declared tables) lets a steward annotate any row. Row identity is
+  declared key → PK → whole-row fingerprint (a changed row goes STALE, never
+  re-attaches). Governance twice: the grid uses the VIEWER's clearance
+  (restricted not selected, confidential/PII masked); anything STORED (keys,
+  snapshots, embedded docs) uses NO clearance, so the metadata DB never holds a
+  governed value. Hierarchy groups reuse `m3_code_domains` with
+  `domain_kind='hierarchy'` (parent column in `discriminator_column`). "Index
+  code domains" re-checks every row annotation against the live table first
+  (`row_annotations.refresh_source_rows`), folds notes into domain values
+  (`values_json[].note`, keyed on (group, code)), then builds groups.
+  Retrieval: rows are a hybrid dense + lexical (`'simple'` FTS, OR-ed prefix
+  terms) + exact (key value / synonym) channel fused by RRF, every channel in
+  its own SAVEPOINT (fail open), dense-only hits floored. Defaults in settings:
+  `code_domain_top_k=5`, `code_row_top_k=15` (a row is ~one prompt line;
+  recall matters among similar siblings; >20 crowds), both floors 0.30. The
+  "### CODE VALUES" block is appended to `code_domain_context`, so every
+  prompt consumer carries it with no new parameter; empty → byte-identical
+  prompt. `code_grounding.py` and glossary bindings stay category-only.
+  **Row "Generate with AI" (2026-10-27):** `POST /{ds}/sources/{id}/rows/generate`
+  (SSE: start/row/progress/warning/done/error; `feat:annotation:generate`)
+  suggests an annotation + synonyms for every row (≤500 per run, batches of
+  25, annotated rows skipped unless `overwrite`) from `code_domains/row_generation.py`.
+  The model sees only key + strictly ungoverned columns (`matchable_columns()`),
+  withheld ones named. It WRITES NOTHING: `RowAnnotationGenerateModal` shows
+  editable drafts and saves the ticked ones one by one via the ordinary row PUT
+  (live re-read, 409 per changed row).
+  Export format **v7** carries `code_lookups` (structure + row annotations by
+  key; never snapshots/vectors — rebuilt on the target's next index).
 - **B2 — `glossary_terms.resolves_to`.** A term bound to exact codes is matched
   automatically (whole-phrase) against every question and rendered as
   "### RESOLVED BUSINESS TERMS". `value_checks.check_resolved_codes` verifies it
@@ -2011,7 +2114,7 @@ the `GRAFANA_PG_*` variables.
 
 1. Create `api/app/modules/<name>/` with `router.py`, `schemas.py`, `service.py`.
 2. Register the router in `api/app/main.py`.
-3. Add an **Alembic revision** under `api/alembic/versions/` (the `.sql` files in `api/database/migrations/` are frozen — `0001_baseline` replays them). Chain `down_revision` to the current head, add any new table to `_ALEMBIC_CREATED_TABLES` in `tests/test_alembic_migrations.py`, and any pgvector column to `alembic/env.py::_PGVECTOR_TEXT_COLUMNS`. **Current head in this tree: `0025_rule_required_tables` (2026-10-18; chain `0023_error_kind_companions` -> `0024_query_rules` -> `0025_rule_required_tables`).** Caution: the shared dev metadata DB was observed stamped `0024_datasource_profile` and later `0025_datasource_dialect`, and another branch adds `0021_chat_message_schema_exploration` — revisions not in this tree. Re-check against `origin/main` and the target DB before picking a prefix; the unapplied revision is the one that moves (see `0023_error_kind_companions.py`). Keep revision ids ≤ 32 characters (`alembic_version.version_num` is `VARCHAR(32)`).
+3. Add an **Alembic revision** under `api/alembic/versions/` (the `.sql` files in `api/database/migrations/` are frozen — `0001_baseline` replays them). Chain `down_revision` to the current head, add any new table to `_ALEMBIC_CREATED_TABLES` in `tests/test_alembic_migrations.py`, and any pgvector column to `alembic/env.py::_PGVECTOR_TEXT_COLUMNS`. **Current head in this tree: `0026_generic_code_lookups` (2026-10-26; chain `0023_error_kind_companions` -> `0024_query_rules` -> `0025_rule_required_tables` -> `0026_generic_code_lookups`).** Caution: the shared dev metadata DB was observed stamped `0024_datasource_profile` and later `0025_datasource_dialect`, and another branch adds `0021_chat_message_schema_exploration` — revisions not in this tree. Re-check against `origin/main` and the target DB before picking a prefix; the unapplied revision is the one that moves (see `0023_error_kind_companions.py`). Keep revision ids ≤ 32 characters (`alembic_version.version_num` is `VARCHAR(32)`).
 
    **Two branches have now independently hit the exact same collision twice.** First: `0014_auth_sessions` and a since-renumbered `0014_orbhrm_value_grounding` both claimed `0014` off `0013`. Then, separately, this branch's `dev/intent-...` work ALSO started a `0014_chat_message_route_relation` → `0019` chain off the same `0013`, re-colliding with `0014_auth_sessions` a second time — resolved on `main` by moving `auth_sessions` to the END of that chain as `0020_auth_sessions` rather than renumbering the newer six-revision chain (see `0020_auth_sessions.py`'s own docstring for why). **Re-check your prefix against `origin/main` before merging, not just when you branch.** The rule either time: the revision that moves is the one NOT yet relied upon elsewhere — a revision ID is what a database records in `alembic_version`, so renumbering one that has already been applied somewhere leaves that database pointing at a revision Alembic cannot locate (recoverable with `alembic stamp --purge <parent>` + `upgrade head`, but only because every revision here is idempotent). Renumber the FILE and the ID together — every file's stem equals its revision ID, which is what `alembic.ini`'s `file_template` produces.
 

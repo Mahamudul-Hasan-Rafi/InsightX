@@ -38,11 +38,16 @@ from app.core.guards import get_allowed_datasources, get_allowed_tables, require
 from app.db.session import AsyncSessionLocal, get_db
 from app.modules.annotations import service
 from app.modules.datasources.service import get_datasource_name
-from app.modules.annotations import deviation_detector, service, transfer_service
+from app.modules.annotations import comment_import, deviation_detector, service, transfer_service
 from app.modules.annotations.schemas import (
     ANNOTATION_EXPORT_FORMAT,
     SUPPORTED_IMPORT_VERSIONS,
     AnnotationExport,
+    ColumnCommentImportRequest,
+    ColumnCommentImportResponse,
+    ColumnCommentPreviewRequest,
+    ColumnCommentPreviewResponse,
+    ImportTableAnnotationsResponse,
     DeviationReport,
     DriftSummaryResponse,
     GenerateAnnotationsRequest,
@@ -222,6 +227,7 @@ async def _reindex_schema_after_reconcile(
     datasource_id: str,
     schema_name:   str,
     tenant_id:     str,
+    reason:        str = "reconcile",
 ) -> None:
     """
     Background task: full schema-wide re-embed after /reconcile.
@@ -257,14 +263,14 @@ async def _reindex_schema_after_reconcile(
             )
             await db.commit()
             logger.info(
-                "Background full-schema re-index OK after reconcile: %s (datasource=%s): %s",
-                schema_name, datasource_id, result,
+                "Background full-schema re-index OK after %s: %s (datasource=%s): %s",
+                reason, schema_name, datasource_id, result,
             )
         except Exception as exc:
             await db.rollback()
             logger.warning(
-                "Background full-schema re-index FAILED after reconcile for %s (datasource=%s): %s",
-                schema_name, datasource_id, exc,
+                "Background full-schema re-index FAILED after %s for %s (datasource=%s): %s",
+                reason, schema_name, datasource_id, exc,
             )
 
 
@@ -349,6 +355,77 @@ def _content_disposition(filename: str) -> dict[str, str]:
         "Content-Disposition":
             f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
     }
+
+
+async def _read_annotation_upload(file: UploadFile) -> AnnotationExport:
+    """
+    Read and validate an uploaded annotation export — shared by the schema and
+    the single-table import so the two can never disagree on what a valid file
+    is. Raises HTTPException (400 / 413 / 422) for anything unusable.
+    """
+    if not file.filename or Path(file.filename).suffix.lower() != ".json":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Import expects a .json file produced by the export endpoint.",
+        )
+
+    raw = await file.read()
+    max_bytes = settings.max_upload_size_mb * 1024 * 1024
+    if len(raw) > max_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"File exceeds the {settings.max_upload_size_mb} MB limit",
+        )
+    # Never written to disk, unlike /datasources/upload: this payload is
+    # consumed entirely in-process, and annotation text routinely describes PII
+    # columns. Leaving a copy in the upload directory would create an unmanaged
+    # second copy of the data dictionary.
+
+    try:
+        document = AnnotationExport.model_validate_json(raw)
+    except ValidationError as exc:
+        # include_input=False is load-bearing, not tidiness. On malformed JSON
+        # pydantic reports the offending value, and here that value is the raw
+        # uploaded BYTES — which FastAPI then cannot serialise into the 422
+        # body, turning a clean validation error into a 500. It also keeps the
+        # file's contents out of an error payload, which matters when the file
+        # describes PII columns.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "message": "This file is not a valid annotation export.",
+                "errors": exc.errors(
+                    include_input=False, include_url=False, include_context=False,
+                )[:20],
+            },
+        )
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Could not read this file as JSON.",
+        )
+
+    if document.format != ANNOTATION_EXPORT_FORMAT:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"This is not an InsightX annotation export "
+                f"(found format {document.format!r})."
+            ),
+        )
+    if document.format_version not in SUPPORTED_IMPORT_VERSIONS:
+        # Never best-effort-parse an unknown version. A future format that
+        # renamed a field would otherwise import hundreds of blank columns and
+        # report success.
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"This file is format version {document.format_version}; this "
+                f"server reads {sorted(SUPPORTED_IMPORT_VERSIONS)}. Upgrade "
+                f"InsightX, or re-export from a matching version."
+            ),
+        )
+    return document
 
 
 async def _probe_live_schema(
@@ -877,68 +954,7 @@ async def import_annotations(
             detail=f"Invalid mode {mode!r}. Must be 'merge' or 'replace'.",
         )
 
-    if not file.filename or Path(file.filename).suffix.lower() != ".json":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Import expects a .json file produced by the export endpoint.",
-        )
-
-    raw = await file.read()
-    max_bytes = settings.max_upload_size_mb * 1024 * 1024
-    if len(raw) > max_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"File exceeds the {settings.max_upload_size_mb} MB limit",
-        )
-    # Never written to disk, unlike /datasources/upload: this payload is
-    # consumed entirely in-process, and annotation text routinely describes PII
-    # columns. Leaving a copy in the upload directory would create an unmanaged
-    # second copy of the data dictionary.
-
-    try:
-        document = AnnotationExport.model_validate_json(raw)
-    except ValidationError as exc:
-        # include_input=False is load-bearing, not tidiness. On malformed JSON
-        # pydantic reports the offending value, and here that value is the raw
-        # uploaded BYTES — which FastAPI then cannot serialise into the 422
-        # body, turning a clean validation error into a 500. It also keeps the
-        # file's contents out of an error payload, which matters when the file
-        # describes PII columns.
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail={
-                "message": "This file is not a valid annotation export.",
-                "errors": exc.errors(
-                    include_input=False, include_url=False, include_context=False,
-                )[:20],
-            },
-        )
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Could not read this file as JSON.",
-        )
-
-    if document.format != ANNOTATION_EXPORT_FORMAT:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                f"This is not an InsightX annotation export "
-                f"(found format {document.format!r})."
-            ),
-        )
-    if document.format_version not in SUPPORTED_IMPORT_VERSIONS:
-        # Never best-effort-parse an unknown version. A future format that
-        # renamed a field would otherwise import hundreds of blank columns and
-        # report success.
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                f"This file is format version {document.format_version}; this "
-                f"server reads {sorted(SUPPORTED_IMPORT_VERSIONS)}. Upgrade "
-                f"InsightX, or re-export from a matching version."
-            ),
-        )
+    document = await _read_annotation_upload(file)
 
     # Per-table scoping for a schema-wide WRITE — the mark-reviewed template.
     async with AsyncSessionLocal() as _db:
@@ -955,7 +971,10 @@ async def import_annotations(
         # against.
         {t.table_name for t in document.tables}
         | {r.from_table for r in document.relationships}
-        | {r.to_table for r in document.relationships},
+        | {r.to_table for r in document.relationships}
+        # Format v7 — declared lookup tables, whose structure columns are
+        # validated against the live table like annotated columns are.
+        | {c.table_name for c in (document.code_lookups or [])},
     )
 
     try:
@@ -988,6 +1007,389 @@ async def import_annotations(
         tenant_id=current_user["tenant_id"],
     )
     return ImportAnnotationsResponse(**result)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Import from DDL column comments (2026-10-27)
+#
+# ORDER MATTERS TWICE. These are above the /{table_name} catch-alls like the
+# routes above, AND above the single-table routes below:
+# POST .../column-comments/import has the same shape as
+# POST .../{table_name}/import, so declared later it would be swallowed as an
+# import into a table called "column-comments".
+# ─────────────────────────────────────────────────────────────────────────────
+
+async def _read_live_comments(
+    datasource_id: str,
+    schema_name:   str,
+    tenant_id:     str,
+) -> tuple[dict[str, dict[str, str]], dict[str, list[dict]] | None]:
+    """
+    Read the target database's column comments, plus (best-effort) its column
+    list so the preview can say how many columns have no comment at all.
+
+    Unlike _probe_live_schema this DOES raise: the comments ARE the content of
+    this feature, so with the database unreachable there is nothing to preview
+    and the user must be told why. Errors become readable HTTP errors — a
+    timeout is 504 with the snapshot's own message, a driver failure is 502
+    with the same classified, user-safe message the /test endpoint gives.
+    """
+    from app.modules.datasources.connection_tester import classify_error
+    from app.modules.datasources.schema_inspector import (
+        discover_column_comments, discover_schema_columns,
+    )
+    from app.modules.datasources.service import get_datasource_runtime_config
+
+    try:
+        async with AsyncSessionLocal() as _db:
+            config = await get_datasource_runtime_config(datasource_id, tenant_id, _db)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+
+    try:
+        comments = await discover_column_comments(config, schema_name)
+    except TimeoutError as exc:
+        raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail=str(exc))
+    except NotImplementedError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except Exception as exc:
+        classified = classify_error(str(config.get("engine", "")), exc)
+        logger.warning(
+            "Reading column comments failed for ds=%s schema=%s (%s): %s",
+            datasource_id, schema_name, classified.get("category"), exc,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Could not read column comments from the database: {classified['message']}",
+        )
+
+    # Only for the "N columns have no comment" figure — never fatal.
+    try:
+        live_columns: dict[str, list[dict]] | None = await discover_schema_columns(config, schema_name)
+    except Exception as exc:
+        logger.info("Column list unavailable for the comment preview (non-fatal): %s", exc)
+        live_columns = None
+    return comments, live_columns
+
+
+async def _comment_scope(
+    current_user:  dict,
+    datasource_id: str,
+    table_names:   list[str] | None,
+) -> tuple[set[str] | None, set[str] | None]:
+    """
+    (allowed_tables, requested_tables). A request naming a table the caller may
+    not see is refused outright (403) rather than silently previewed as empty —
+    the single-table view always names exactly one, and "no comments" would be
+    a confidently wrong answer there. A schema-wide request simply never sees
+    ungranted tables (plan_comment_import filters them before counting).
+    """
+    async with AsyncSessionLocal() as _db:
+        ds_name = await get_datasource_name(datasource_id, current_user["tenant_id"], _db)
+    allowed = get_allowed_tables(current_user, ds_name)
+    requested = {t for t in table_names} if table_names else None
+    if allowed is not None and requested is not None:
+        permitted = {t.upper() for t in allowed}
+        if any(t.upper() not in permitted for t in requested):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You don't have permission to access this table.",
+            )
+    return allowed, requested
+
+
+@router.post(
+    "/{datasource_id}/{schema_name}/column-comments/preview",
+    response_model=ColumnCommentPreviewResponse,
+    summary="Preview importing the database's DDL column comments as annotations",
+    description=(
+        "Reads the column comments stored in the target database's own data "
+        "dictionary (Oracle `COMMENT ON COLUMN`, PostgreSQL `col_description`, SQL "
+        "Server `MS_Description`) and reports, per column, whether importing them "
+        "would fill an empty annotation, conflict with text already written, or "
+        "change nothing. Writes nothing."
+    ),
+)
+async def preview_column_comments(
+    datasource_id: str,
+    schema_name:   str,
+    payload:       ColumnCommentPreviewRequest,
+    current_user:  CurrentUser,
+    db:            DB,
+    _edit_perm:    EditPerm,
+) -> ColumnCommentPreviewResponse:
+    # EditPerm even though this only reads: it is the first step of a write,
+    # and a caller who cannot apply it has no use for the preview.
+    await _require_datasource_access(current_user, datasource_id)
+    allowed, requested = await _comment_scope(current_user, datasource_id, payload.table_names)
+
+    comments, live_columns = await _read_live_comments(
+        datasource_id, schema_name, current_user["tenant_id"],
+    )
+    stored_cols, stored_tbls = await comment_import.load_stored_annotations(
+        datasource_id=datasource_id, schema_name=schema_name,
+        tenant_id=current_user["tenant_id"], db=db,
+    )
+    plan = comment_import.plan_comment_import(
+        comments=comments, stored_columns=stored_cols, stored_tables=stored_tbls,
+        allowed_tables=allowed, table_names=requested, live_columns=live_columns,
+    )
+    return ColumnCommentPreviewResponse(
+        datasource_id=datasource_id, schema_name=schema_name,
+        **comment_import.summarize_plan(plan),
+    )
+
+
+@router.post(
+    "/{datasource_id}/{schema_name}/column-comments/import",
+    response_model=ColumnCommentImportResponse,
+    summary="Copy the database's DDL column comments into column annotations",
+    description=(
+        "`mode=fill_empty` (default) writes a comment only where a column has no "
+        "annotation text; `mode=overwrite` also replaces text that differs. Only "
+        "the annotation text is written — PII flags, sensitivity tags, structured "
+        "metadata and drift-tracking fields are never touched. The comments are "
+        "re-read at apply time; a previous preview is never replayed."
+    ),
+)
+async def import_column_comments(
+    datasource_id:    str,
+    schema_name:      str,
+    payload:          ColumnCommentImportRequest,
+    background_tasks: BackgroundTasks,
+    current_user:     CurrentUser,
+    db:               DB,
+    _edit_perm:       EditPerm,
+) -> ColumnCommentImportResponse:
+    await _require_datasource_access(current_user, datasource_id)
+    allowed, requested = await _comment_scope(current_user, datasource_id, payload.table_names)
+
+    # Re-plan from a fresh read — see comment_import's module docstring.
+    comments, _ = await _read_live_comments(datasource_id, schema_name, current_user["tenant_id"])
+    stored_cols, stored_tbls = await comment_import.load_stored_annotations(
+        datasource_id=datasource_id, schema_name=schema_name,
+        tenant_id=current_user["tenant_id"], db=db,
+    )
+    plan = comment_import.plan_comment_import(
+        comments=comments, stored_columns=stored_cols, stored_tables=stored_tbls,
+        allowed_tables=allowed, table_names=requested,
+    )
+    try:
+        result = await comment_import.apply_comment_import(
+            plan=plan, mode=payload.mode, datasource_id=datasource_id,
+            schema_name=schema_name, tenant_id=current_user["tenant_id"], db=db,
+            selected=(
+                {(c.table_name, c.column_name) for c in payload.columns}
+                if payload.columns is not None else None
+            ),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail=f"Failed to import column comments: {exc}")
+
+    # Re-embed what changed. One table -> the single-table task the manual save
+    # uses; several -> the incremental schema re-index (no force: only document
+    # text changed, no relationships, so the join graph needs no rebuild).
+    touched = result["tables_touched"]
+    if len(touched) == 1:
+        background_tasks.add_task(
+            _reindex_table_after_annotation_save,
+            datasource_id=datasource_id, schema_name=schema_name,
+            table_name=touched[0], tenant_id=current_user["tenant_id"],
+        )
+    elif touched:
+        background_tasks.add_task(
+            _reindex_schema_after_reconcile,
+            datasource_id=datasource_id, schema_name=schema_name,
+            tenant_id=current_user["tenant_id"], reason="column-comment import",
+        )
+    return ColumnCommentImportResponse(
+        datasource_id=datasource_id, schema_name=schema_name, **result,
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Single-table export / import (2026-10-27)
+#
+# The schema export/import narrowed to one table — same file format, same
+# write path (transfer_service.import_table_annotations hands the actual writes
+# to import_schema_annotations with scope_tables). Above the /{table_name}
+# catch-alls for the same reason as everything in this block.
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.get(
+    "/{datasource_id}/{schema_name}/{table_name}/export",
+    response_class=Response,
+    summary="Download one table's annotations as a portable JSON file",
+    description=(
+        "The schema export narrowed to one table: its description, column "
+        "annotations and tags, the hand-curated relationships touching it, and "
+        "its lookup-table declaration. Query rules are schema-level and are not "
+        "included. `POST .../{table_name}/import` reads it back — into this table "
+        "or a differently named one."
+    ),
+)
+async def export_table_annotations(
+    datasource_id: str,
+    schema_name:   str,
+    table_name:    str,
+    current_user:  CurrentUser,
+    db:            DB,
+) -> Response:
+    # Read-only, so no EditPerm — the same reasoning as the schema export.
+    # Guards outside the try (a bare Exception maps to 502 there).
+    await _require_datasource_access(current_user, datasource_id)
+    await _require_table_access(current_user, datasource_id, table_name)
+
+    async with AsyncSessionLocal() as _db:
+        ds_name = await get_datasource_name(datasource_id, current_user["tenant_id"], _db)
+    # Still needed for the relationships: the far endpoint of an edge must be
+    # a table the caller may see, or the file would leak its existence.
+    allowed_tables = get_allowed_tables(current_user, ds_name)
+
+    try:
+        payload = await transfer_service.export_schema_annotations(
+            datasource_id=datasource_id,
+            schema_name=schema_name,
+            tenant_id=current_user["tenant_id"],
+            datasource_name=ds_name,
+            engine=None,
+            db=db,
+            allowed_tables=allowed_tables,
+            only_table=table_name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail=f"Failed to export annotations: {exc}")
+
+    return Response(
+        content=payload.body,
+        media_type=payload.media_type,
+        headers=_content_disposition(payload.filename),
+    )
+
+
+@router.post(
+    "/{datasource_id}/{schema_name}/{table_name}/import",
+    response_model=ImportTableAnnotationsResponse,
+    summary="Import an annotation file into one table (with a dry-run preview)",
+    description=(
+        "Accepts a single-table export (applied to this table even under a "
+        "different name — the response says so) or a schema export (the table "
+        "with this name is taken from it). Columns are matched to the live table, "
+        "case-insensitively when needed; columns the file has but the table "
+        "lacks, and columns the file leaves out, are reported in `column_diff`.\n\n"
+        "`dry_run=true` runs the real import inside a savepoint and rolls it "
+        "back, returning exactly what would change. `mode=replace` clears only "
+        "THIS table's annotations (and the hand-curated relationships touching "
+        "it) before writing."
+    ),
+)
+async def import_table_annotations(
+    datasource_id:    str,
+    schema_name:      str,
+    table_name:       str,
+    background_tasks: BackgroundTasks,
+    current_user:     CurrentUser,
+    db:               DB,
+    _edit_perm:       EditPerm,
+    file:    UploadFile = File(..., description="A JSON file produced by an export endpoint"),
+    mode:    str        = Form("merge", description="merge | replace"),
+    dry_run: bool       = Form(False, description="Preview only: write nothing"),
+) -> ImportTableAnnotationsResponse:
+    # Guards first and outside any try — before the body is even read.
+    await _require_datasource_access(current_user, datasource_id)
+    await _require_table_access(current_user, datasource_id, table_name)
+
+    if mode not in ("merge", "replace"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid mode {mode!r}. Must be 'merge' or 'replace'.",
+        )
+
+    document = await _read_annotation_upload(file)
+
+    async with AsyncSessionLocal() as _db:
+        ds_name = await get_datasource_name(datasource_id, current_user["tenant_id"], _db)
+    allowed_tables = get_allowed_tables(current_user, ds_name)
+
+    live_tables, live_columns, warnings = await _probe_live_schema(
+        datasource_id,
+        schema_name,
+        current_user["tenant_id"],
+        # The target (its columns drive the diff) plus every relationship
+        # endpoint and lookup table, as in the schema import.
+        {table_name}
+        | {r.from_table for r in document.relationships}
+        | {r.to_table for r in document.relationships}
+        | {c.table_name for c in (document.code_lookups or [])},
+    )
+    if live_tables is not None and table_name not in live_tables:
+        # A dropped (stale) table keeps its annotations readable, but writing
+        # new ones for a table that no longer exists recreates the phantom-table
+        # problem the live check exists to prevent.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Table {table_name!r} does not exist in the live schema "
+                f"{schema_name!r}, so annotations cannot be imported into it."
+            ),
+        )
+
+    try:
+        result = await transfer_service.import_table_annotations(
+            datasource_id=datasource_id,
+            schema_name=schema_name,
+            tenant_id=current_user["tenant_id"],
+            target_table=table_name,
+            document=document,
+            db=db,
+            mode=mode,
+            dry_run=dry_run,
+            allowed_tables=allowed_tables,
+            live_tables=live_tables,
+            live_columns=live_columns,
+        )
+    except transfer_service.TableImportError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail=f"Failed to import annotations: {exc}")
+
+    result["warnings"] = warnings + list(result.get("warnings") or [])
+
+    if not dry_run:
+        # Relationship or lookup changes need the join graph rebuilt — the
+        # forced schema re-index, for the reason _reindex_schema_after_import
+        # documents. Otherwise only this table's document changed.
+        graph_changed = any(result.get(k) for k in (
+            "relationships_created", "relationships_deleted",
+            "code_lookups_created", "code_lookups_updated", "code_lookups_deleted",
+        ))
+        wrote = any(result.get(k) for k in (
+            "tables_created", "tables_updated", "tables_deleted",
+            "columns_created", "columns_updated", "columns_deleted",
+            "code_row_annotations_imported",
+        ))
+        if graph_changed:
+            background_tasks.add_task(
+                _reindex_schema_after_import,
+                datasource_id=datasource_id, schema_name=schema_name,
+                tenant_id=current_user["tenant_id"],
+            )
+        elif wrote:
+            background_tasks.add_task(
+                _reindex_table_after_annotation_save,
+                datasource_id=datasource_id, schema_name=schema_name,
+                table_name=table_name, tenant_id=current_user["tenant_id"],
+            )
+    return ImportTableAnnotationsResponse(**result)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1175,15 +1577,18 @@ def _sse(event: str, data: dict) -> str:
 
 @router.post(
     "/generate",
-    summary="AI-generate table + column annotations",
+    summary="AI-suggest table + column annotations (drafts; writes nothing)",
     description=(
-        "Generates a table description and per-column annotations via a local "
-        "Ollama model, explicitly steered to avoid wording that collides with "
-        "other tables already documented in the same schema. Columns that "
-        "already have a manual annotation are left untouched unless "
-        "overwrite=true. Streams progress as Server-Sent Events; results are "
-        "persisted through the same upsert path the manual 'Save annotations' "
-        "PUT endpoint uses, and the table is re-embedded for M3 afterward."
+        "Suggests the table description, per-column descriptions AND the "
+        "structured metadata (business description, synonyms, roles, grain, "
+        "domains, unit, temporal role, value semantics) from the schema plus a "
+        "governed data sample: restricted columns are never read, PII and "
+        "confidential columns contribute statistics only, everything else a few "
+        "frequent and random values. Steered to avoid wording that collides "
+        "with other tables already documented in the schema. Only EMPTY fields "
+        "are suggested unless overwrite=true. Streams Server-Sent Events "
+        "(profile, table, column, skipped, done, error). Nothing is persisted: "
+        "the suggestions become unsaved drafts in the editor (2026-10-27)."
     ),
 )
 async def generate_table_annotations(

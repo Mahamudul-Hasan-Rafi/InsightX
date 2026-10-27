@@ -103,6 +103,7 @@ _PGVECTOR_TEXT_COLUMNS = {
     ("m3_table_embeddings", "embedding"),
     ("kg_column_embeddings", "embedding"),
     ("m3_code_domains", "embedding"),        # 0014 — code-value catalog
+    ("m3_code_row_annotations", "embedding"),  # 0026 — annotated lookup rows
 }
 
 

@@ -34,6 +34,7 @@ import {
   postInsightShare,
 } from "@/config/url.config";
 import ConfirmModal from "@/app/component/modal/ConfirmModal";
+import { ModalPortal } from "@/app/component/modal/Modal";
 import { del, get, post } from "@/lib/utils/fetch.utils";
 import { toast } from "@/lib/utils/toast.utils";
 import type {
@@ -189,6 +190,11 @@ export default function ShareModal({ insightId, insightTitle, onClose }: ShareMo
     : "";
 
   return (
+    // ModalPortal: renders on document.body (the viewer page is inside a
+    // transformed .fade-up container, which would otherwise make this fixed
+    // overlay position against the page box), locks background scroll and
+    // closes on Escape. See component/modal/Modal.tsx.
+    <ModalPortal onEscape={onClose}>
     <div className="overlay" onClick={onClose}>
       <div
         className="modal"
@@ -496,6 +502,7 @@ export default function ShareModal({ insightId, insightTitle, onClose }: ShareMo
         />
       )}
     </div>
+    </ModalPortal>
   );
 }
 

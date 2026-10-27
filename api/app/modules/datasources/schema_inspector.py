@@ -195,6 +195,23 @@ class EngineDriver(ABC):
         Object set matches `inspect()` for the same schema.
         """
 
+    async def column_comments(self, schema_name: str) -> dict[str, dict[str, str]]:
+        """
+        DDL column comments for one schema, in ONE query:
+            {table_name: {column_name: comment}}
+
+        Only non-blank comments are returned; a table with no commented column
+        is simply absent. Names come back exactly as the data dictionary stores
+        them (Oracle folds unquoted identifiers to upper case), so callers match
+        them against live column names, not against user-typed casing.
+
+        Used by the annotation "Import from column comments" flow, which copies
+        a database's own documentation into column annotations. Deliberately
+        NOT abstract: every real driver implements it, and a test double that
+        only fakes the drift methods should not have to.
+        """
+        raise NotImplementedError(f"{type(self).__name__} cannot read column comments")
+
     @abstractmethod
     async def discover_relationships(self, schema_name: str) -> list[dict]:
         """
@@ -555,6 +572,36 @@ class PostgresDriver(EngineDriver):
             """, schema_name)
             return _group_schema_columns(
                 (r["table_name"], r["name"], r["type"]) for r in rows
+            )
+        finally:
+            await self._release()
+
+    async def column_comments(self, schema_name: str) -> dict[str, dict[str, str]]:
+        conn = await self._connect()
+        try:
+            # pg_catalog rather than information_schema: comments live in
+            # pg_description, reached through col_description(). attnum > 0
+            # skips system columns (ctid, xmin …) and attisdropped skips the
+            # ghosts a DROP COLUMN leaves behind in pg_attribute. relkind covers
+            # tables, partitioned tables, views, materialized and foreign tables
+            # — the same objects a user can browse and annotate.
+            rows = await conn.fetch("""
+                SELECT
+                    c.relname AS table_name,
+                    a.attname AS column_name,
+                    col_description(c.oid, a.attnum) AS comment
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                JOIN pg_attribute a ON a.attrelid = c.oid
+                WHERE n.nspname = $1
+                  AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+                  AND a.attnum > 0
+                  AND NOT a.attisdropped
+                  AND col_description(c.oid, a.attnum) IS NOT NULL
+                ORDER BY c.relname, a.attnum
+            """, schema_name)
+            return _group_column_comments(
+                (r["table_name"], r["column_name"], r["comment"]) for r in rows
             )
         finally:
             await self._release()
@@ -941,6 +988,31 @@ class OracleDriver(EngineDriver):
         finally:
             await self._release()
 
+    async def column_comments(self, schema_name: str) -> dict[str, dict[str, str]]:
+        conn = await self._connect()
+        try:
+            cursor = conn.cursor()
+            try:
+                # ALL_COL_COMMENTS covers tables AND views (COMMENT ON COLUMN
+                # works on both). Owner is folded with UPPER() exactly like
+                # columns()/schema_columns(), so a schema registered as
+                # "orbhrm" still reads ORBHRM's dictionary. Comments are
+                # VARCHAR2(4000), so no LOB handling is needed.
+                cursor.arraysize = 2000
+                await cursor.execute("""
+                    SELECT table_name, column_name, comments
+                    FROM all_col_comments
+                    WHERE owner = UPPER(:schema_name)
+                      AND comments IS NOT NULL
+                    ORDER BY table_name, column_name
+                """, schema_name=schema_name)
+                rows = await cursor.fetchall()
+            finally:
+                cursor.close()
+            return _group_column_comments((r[0], r[1], r[2]) for r in rows)
+        finally:
+            await self._release()
+
     async def key_columns(self, schema_name: str) -> dict[tuple[str, str], tuple[bool, bool]]:
         conn = await self._connect()
         try:
@@ -1056,6 +1128,9 @@ class MSSQLDriver(EngineDriver):
 
     async def key_columns(self, schema_name: str) -> dict[tuple[str, str], tuple[bool, bool]]:
         return await asyncio.to_thread(self._sync_key_columns, schema_name)
+
+    async def column_comments(self, schema_name: str) -> dict[str, dict[str, str]]:
+        return await asyncio.to_thread(self._sync_column_comments, schema_name)
 
     async def discover_relationships(self, schema_name: str) -> list[dict]:
         return await asyncio.to_thread(self._sync_discover_relationships, schema_name)
@@ -1402,6 +1477,39 @@ class MSSQLDriver(EngineDriver):
         finally:
             conn.close()
 
+    def _sync_column_comments(self, schema_name: str) -> dict[str, dict[str, str]]:
+        conn = self._connect()
+        try:
+            cursor = conn.cursor()
+            try:
+                # SQL Server has no COMMENT ON: SSMS and most tools store the
+                # description as the 'MS_Description' extended property.
+                # class = 1 is OBJECT_OR_COLUMN; minor_id > 0 is a column
+                # (minor_id = 0 would be the table's own description). The
+                # value is sql_variant, so cast it to text before fetching.
+                cursor.execute("""
+                    SELECT
+                        o.name AS table_name,
+                        c.name AS column_name,
+                        CAST(ep.value AS NVARCHAR(MAX)) AS comment
+                    FROM sys.extended_properties ep
+                    JOIN sys.objects o ON o.object_id = ep.major_id
+                    JOIN sys.schemas s ON s.schema_id = o.schema_id
+                    JOIN sys.columns c ON c.object_id = ep.major_id
+                                      AND c.column_id = ep.minor_id
+                    WHERE ep.class = 1
+                      AND ep.minor_id > 0
+                      AND ep.name = 'MS_Description'
+                      AND s.name = ?
+                    ORDER BY o.name, c.column_id
+                """, schema_name)
+                rows = cursor.fetchall()
+            finally:
+                cursor.close()
+            return _group_column_comments((r[0], r[1], r[2]) for r in rows)
+        finally:
+            conn.close()
+
     def _sync_key_columns(self, schema_name: str) -> dict[tuple[str, str], tuple[bool, bool]]:
         conn = self._connect()
         try:
@@ -1594,6 +1702,30 @@ async def discover_schema_columns(
         ) from None
 
 
+async def discover_column_comments(
+    config: dict,
+    schema_name: str,
+) -> dict[str, dict[str, str]]:
+    """
+    {table: {column: comment}} for one schema in one query — see
+    EngineDriver.column_comments(). Same ceiling as the schema snapshot (below
+    the browser's 20s abort) and the same readable timeout, because the
+    "Import from column comments" preview runs it inside a user request.
+    """
+    driver = _get_driver(config)
+    try:
+        return await asyncio.wait_for(
+            driver.column_comments(schema_name),
+            timeout=_SCHEMA_SNAPSHOT_TIMEOUT,
+        )
+    except asyncio.TimeoutError:
+        raise TimeoutError(
+            f"Reading the column comments for schema '{schema_name}' took longer "
+            f"than {_SCHEMA_SNAPSHOT_TIMEOUT}s. The database is reachable but its "
+            f"data-dictionary views are responding slowly; try again shortly."
+        ) from None
+
+
 async def discover_key_columns(
     config: dict,
     schema_name: str,
@@ -1695,6 +1827,25 @@ def _group_schema_columns(rows) -> dict[str, list[dict]]:
         if column_name is None:
             continue
         cols.append({"name": str(column_name), "type": str(col_type)})
+    return grouped
+
+
+def _group_column_comments(rows) -> dict[str, dict[str, str]]:
+    """
+    Fold flat `(table_name, column_name, comment)` rows into
+    `{table_name: {column_name: comment}}`, dropping NULL and whitespace-only
+    comments (a blank COMMENT ON is how some tools "clear" one). The text is
+    stripped at the edges only; inner line breaks are kept, since multi-line
+    comments are usually deliberate (one line per code value, for instance).
+    """
+    grouped: dict[str, dict[str, str]] = {}
+    for table_name, column_name, comment in rows:
+        if table_name is None or column_name is None or comment is None:
+            continue
+        text = str(comment).strip()
+        if not text:
+            continue
+        grouped.setdefault(str(table_name), {})[str(column_name)] = text
     return grouped
 
 

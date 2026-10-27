@@ -20,7 +20,7 @@
  *
  * RESOLVES TO CODES (ORBHRM accuracy plan, Phase B2)
  *   An optional section binds the term to EXACT lookup codes from the indexed
- *   code catalog (Datasource page -> Code Domains). A bound term is matched
+ *   code catalog (Datasource page -> Code Annotations). A bound term is matched
  *   automatically against every question for its datasource and becomes a
  *   hard constraint in SQL generation — e.g. "sick leave" -> leave type 003
  *   MEDICAL LEAVE, not the literally-named SICK LEAVE codes. Because it
@@ -114,7 +114,9 @@ export default function GlossaryTermModal({
   const bindSchema = selectedDs?.default_schema ?? "";
   const { data: domainList, isLoading: domainsLoading } = useSWR<CodeDomainListResult>(
     bindEnabled && datasourceId && bindSchema
-      ? getCodeDomains(datasourceId, bindSchema, DOMAIN_PICKER_LIMIT, 0)
+      ? // Bindings target CATEGORY domains only (discriminator semantics);
+        // hierarchy groups reuse those columns with a different meaning.
+        getCodeDomains(datasourceId, bindSchema, DOMAIN_PICKER_LIMIT, 0, "", false, "category")
       : null,
     get,
   );
@@ -175,7 +177,7 @@ export default function GlossaryTermModal({
     }
     const binding = buildBinding();
     if (bindEnabled && (!binding || !binding.code_column)) {
-      toast.error("Choose a code domain and at least one code, or turn off the code binding.");
+      toast.error("Choose a code annotation and at least one code, or turn off the code binding.");
       return;
     }
 
@@ -375,11 +377,11 @@ export default function GlossaryTermModal({
                 {!datasourceId ? (
                   <span className="faint" style={{ fontSize: 12.5 }}>Pick a schema above first.</span>
                 ) : domainsLoading ? (
-                  <span className="faint" style={{ fontSize: 12.5 }}>Loading code domains…</span>
+                  <span className="faint" style={{ fontSize: 12.5 }}>Loading code annotations…</span>
                 ) : !domainList?.items.length ? (
                   <span className="faint" style={{ fontSize: 12.5 }}>
-                    No code domains are indexed for this schema — declare a lookup table on the Data Source
-                    page’s Code Domains tab first.
+                    No code annotations are indexed for this schema — declare a lookup table on the Data Source
+                    page’s Code Annotations tab first.
                   </span>
                 ) : (
                   <>
@@ -392,7 +394,7 @@ export default function GlossaryTermModal({
                         setCodesText("");
                       }}
                     >
-                      <option value="">Select a code domain</option>
+                      <option value="">Select a code annotation</option>
                       {domainList.items.map((d) => {
                         const key = `${d.table_name}|${d.discriminator_column}|${d.discriminator_value}`;
                         return (

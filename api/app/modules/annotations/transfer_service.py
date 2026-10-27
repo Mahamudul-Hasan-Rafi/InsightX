@@ -62,7 +62,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
-from sqlalchemy import delete as sa_delete, select
+from sqlalchemy import delete as sa_delete, or_, select
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -137,11 +137,19 @@ def _safe_stem(value: Optional[str], fallback: str) -> str:
     return (cleaned.strip("_-") or fallback)[:60]
 
 
-def build_export_filename(datasource_name: Optional[str], schema_name: str) -> str:
+def build_export_filename(
+    datasource_name: Optional[str],
+    schema_name: str,
+    table_name: Optional[str] = None,
+) -> str:
+    """`{ds}_{schema}[_{table}]_annotations_{date}.json`. The frontend mirrors
+    this (CORS hides Content-Disposition) — keep web/app/datasource/page.tsx
+    in step."""
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    table_part = f"_{_safe_stem(table_name, 'table')}" if table_name else ""
     return (
         f"{_safe_stem(datasource_name, 'datasource')}"
-        f"_{_safe_stem(schema_name, 'schema')}_annotations_{stamp}.json"
+        f"_{_safe_stem(schema_name, 'schema')}{table_part}_annotations_{stamp}.json"
     )
 
 
@@ -433,6 +441,8 @@ def build_export_envelope(
     engine: Optional[str],
     schema_name: str,
     query_rules: Optional[list[Any]] = None,
+    code_lookups: Optional[list[dict]] = None,
+    table_name: Optional[str] = None,
 ) -> dict:
     """
     Assemble the file from already-loaded rows. Pure, so the format is testable
@@ -525,6 +535,8 @@ def build_export_envelope(
             datasource_name=datasource_name,
             engine=engine,
             schema_name=schema_name,
+            # Single-table export only; provenance for the human reading it.
+            table_name=table_name,
         ),
         # Computed from what was actually written, not from the query row
         # counts — a checksum a human can eyeball against the import result.
@@ -533,12 +545,16 @@ def build_export_envelope(
             columns=sum(len(t.columns) for t in out_tables),
             relationships=len(out_rels),
             query_rules=len(out_rules or []),
+            code_lookups=len(code_lookups or []),
+            code_row_annotations=sum(len(c.get("row_annotations") or []) for c in code_lookups or []),
         ),
         tables=out_tables,
         relationships=out_rels,
         # [] states "the source had no rules", which `replace` honours by
         # clearing the target's; None (unreadable) says nothing.
         query_rules=out_rules,
+        # Format v7 — same None-vs-[] contract (code_domains/transfer.py).
+        code_lookups=code_lookups,
     )
     return envelope.model_dump(mode="json")
 
@@ -563,9 +579,17 @@ async def export_schema_annotations(
     engine:          Optional[str],
     db:              AsyncSession,
     allowed_tables:  Optional[set[str]] = None,
+    only_table:      Optional[str] = None,
 ) -> TransferPayload:
     """
     Serialise one datasource+schema's annotations into a portable file.
+
+    `only_table` (2026-10-27) narrows the same file format to ONE table: its
+    description and columns, the relationships touching it (the other endpoint
+    still has to be permitted, as below), and its lookup-table declaration.
+    Query rules are schema-level conventions, so a table file carries none —
+    `query_rules` is None ("says nothing"), which also guarantees importing a
+    table file can never touch the target's rules.
 
     `allowed_tables is None` is the unrestricted sentinel (guards.py); an empty
     SET means "may see nothing" and correctly yields an empty file. Filtering is
@@ -591,6 +615,14 @@ async def export_schema_annotations(
         *scope(TableRelationship),
         TableRelationship.discovery_method.in_(PORTABLE_DISCOVERY_METHODS),
     )
+
+    if only_table is not None:
+        tbl_stmt = tbl_stmt.where(TableAnnotation.table_name == only_table)
+        col_stmt = col_stmt.where(ColumnAnnotation.table_name == only_table)
+        rel_stmt = rel_stmt.where(or_(
+            TableRelationship.from_table == only_table,
+            TableRelationship.to_table == only_table,
+        ))
 
     if allowed_tables is not None:
         permitted = sorted(allowed_tables)
@@ -620,17 +652,29 @@ async def export_schema_annotations(
     # yet the export still succeeds, WITHOUT a rules array (None — "this file
     # says nothing about rules"), so a later `replace` import cannot mistake
     # the failure for "the source had no rules" and wipe the target's.
-    rule_rows: Optional[list[QueryRule]]
-    try:
-        async with db.begin_nested():
-            rule_rows = list((await db.execute(
-                select(QueryRule).where(*scope(QueryRule)).order_by(QueryRule.priority, QueryRule.title)
-            )).scalars().all())
-        rule_rows = [r for r in rule_rows
-                     if rule_visible_to(r.trigger_tables, allowed_tables, getattr(r, "required_tables", None))]
-    except Exception as exc:  # noqa: BLE001 — rules are optional in an export
-        logger.warning("Annotation export: query rules could not be read (%s); exported without them.", exc)
-        rule_rows = None
+    # A table file carries no rules (only_table) — see the docstring.
+    rule_rows: Optional[list[QueryRule]] = None
+    if only_table is None:
+        try:
+            async with db.begin_nested():
+                rule_rows = list((await db.execute(
+                    select(QueryRule).where(*scope(QueryRule)).order_by(QueryRule.priority, QueryRule.title)
+                )).scalars().all())
+            rule_rows = [r for r in rule_rows
+                         if rule_visible_to(r.trigger_tables, allowed_tables, getattr(r, "required_tables", None))]
+        except Exception as exc:  # noqa: BLE001 — rules are optional in an export
+            logger.warning("Annotation export: query rules could not be read (%s); exported without them.", exc)
+            rule_rows = None
+
+    # Format v7 — declared lookup tables + row annotations (savepointed,
+    # fail-soft to None exactly like the rules above).
+    from app.modules.code_domains.transfer import export_code_lookups
+    lookups = await export_code_lookups(
+        ds_uuid=ds_uuid, tenant_id=tenant_id, schema_name=schema_name,
+        allowed_tables=allowed_tables, db=db,
+    )
+    if only_table is not None and lookups is not None:
+        lookups = [c for c in lookups if c.get("table_name") == only_table]
 
     envelope = build_export_envelope(
         tables=list(tbl_rows),
@@ -640,6 +684,8 @@ async def export_schema_annotations(
         engine=engine,
         schema_name=schema_name,
         query_rules=rule_rows,
+        code_lookups=lookups,
+        table_name=only_table,
     )
 
     # Pretty-printed: the whole deployment's annotation text is ~180 KB, so
@@ -654,7 +700,7 @@ async def export_schema_annotations(
     return TransferPayload(
         body=body,
         media_type="application/json",
-        filename=build_export_filename(datasource_name, schema_name),
+        filename=build_export_filename(datasource_name, schema_name, only_table),
     )
 
 
@@ -742,9 +788,18 @@ async def import_schema_annotations(
     allowed_tables: Optional[set[str]] = None,
     live_tables:    Optional[set[str]] = None,
     live_columns:   Optional[dict[str, set[str]]] = None,
+    scope_tables:   Optional[set[str]] = None,
 ) -> dict:
     """
     Write a file's annotations into this datasource+schema.
+
+    `scope_tables` (2026-10-27, single-table import) narrows the WRITE scope:
+    only these tables are written, and `replace` wipes only their table/column
+    rows, the portable relationships touching them and their lookup
+    declaration — never the rest of the schema. It is deliberately separate
+    from `allowed_tables`, which is AUTHORIZATION: a relationship from the
+    imported table to another table the caller may see must still pass, so
+    intersecting the two would wrongly refuse it as unauthorized.
 
     WHAT THIS MUST NOT TOUCH, and why each one matters:
 
@@ -783,6 +838,9 @@ async def import_schema_annotations(
     if allowed_tables is not None:
         skipped_unauthorized = sorted(targets - allowed_tables)
         targets &= allowed_tables
+
+    if scope_tables is not None:
+        targets &= scope_tables
 
     skipped_unknown_tables: list[str] = []
     if live_tables is not None:
@@ -832,6 +890,8 @@ async def import_schema_annotations(
             ]
             if allowed_tables is not None:
                 clauses.append(model.table_name.in_(sorted(allowed_tables)))
+            if scope_tables is not None:
+                clauses.append(model.table_name.in_(sorted(scope_tables)))
             return clauses
 
         res = await db.execute(
@@ -859,6 +919,13 @@ async def import_schema_annotations(
             permitted = sorted(allowed_tables)
             rel_clauses.append(TableRelationship.from_table.in_(permitted))
             rel_clauses.append(TableRelationship.to_table.in_(permitted))
+        if scope_tables is not None:
+            # An edge belongs to a table if either end is it.
+            scoped = sorted(scope_tables)
+            rel_clauses.append(or_(
+                TableRelationship.from_table.in_(scoped),
+                TableRelationship.to_table.in_(scoped),
+            ))
         res = await db.execute(
             sa_delete(TableRelationship).where(*rel_clauses)
             .execution_options(synchronize_session=False)
@@ -1073,6 +1140,27 @@ async def import_schema_annotations(
             f"{len(skipped_rules)} query rule(s) were not imported — see skipped_query_rules."
         )
 
+    # ── Phase 6 — declared lookup tables + row annotations (format v7) ───────
+    from app.modules.code_domains.transfer import import_code_lookups
+    # The lookup importer has a single "may touch" set (it decides both what a
+    # replace deletes and what may be written), so the write scope folds into
+    # it here: a table import must never delete another table's declaration.
+    lookup_scope = allowed_tables
+    if scope_tables is not None:
+        lookup_scope = set(scope_tables) if allowed_tables is None else (
+            {t for t in scope_tables if t.upper() in {a.upper() for a in allowed_tables}}
+        )
+    lookup_counts, skipped_lookups, lookup_warnings = await import_code_lookups(
+        ds_uuid=ds_uuid, tenant_id=tenant_id, schema_name=schema_name,
+        lookups=document.code_lookups, replace=replace, allowed_tables=lookup_scope,
+        live_tables=live_tables, live_columns=live_columns, db=db,
+    )
+    warnings.extend(lookup_warnings)
+    if skipped_lookups:
+        warnings.append(
+            f"{len(skipped_lookups)} lookup table declaration(s) were not imported — see skipped_code_lookups."
+        )
+
     unknown_names, unknown_trunc = _cap(skipped_unknown_tables)
     unauth_names, unauth_trunc = _cap(skipped_unauthorized)
     unresolved_names, unresolved_trunc = _cap(skipped_unresolved)
@@ -1114,6 +1202,8 @@ async def import_schema_annotations(
         # "Title: T1, T2" — rule-required tables not in this database, removed
         # from that rule's list (the rule itself was kept). Format v6.
         "skipped_rule_required_tables": removed_required[:MAX_REPORTED_NAMES],
+        **lookup_counts,
+        "skipped_code_lookups": skipped_lookups[:MAX_REPORTED_NAMES],
         "skipped_truncated": (
             unknown_trunc or unauth_trunc or unresolved_trunc
             or rel_unauth_trunc or unverified_trunc
@@ -1125,5 +1215,390 @@ async def import_schema_annotations(
         "Imported annotations into ds=%s schema=%s (mode=%s): %s",
         datasource_id, schema_name, result["mode"],
         {k: v for k, v in counts.items() if v},
+    )
+    return result
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Single-table import (2026-10-27)
+#
+# The same file format and the same write path as the schema import —
+# import_schema_annotations does every write, narrowed by `scope_tables` — with
+# three things a single table needs on top:
+#
+#   1. The file may describe a DIFFERENTLY NAMED table (PYEMPMAS_TEST ->
+#      PYEMPMAS). A one-table file is applied to the target whatever its name,
+#      and the response says so; a schema file is searched for the target.
+#   2. Columns are matched to the LIVE table, case-insensitively when exact
+#      matching fails (an Oracle export applied to a PostgreSQL copy), and the
+#      file is rewritten to the live casing before anything is written.
+#   3. A column-level DIFF — what is new, what changes and which fields, what
+#      is extra in the file, what the file leaves out — is computed against the
+#      stored rows before the write, so the UI can preview it. The preview runs
+#      the real import inside a savepoint and rolls it back, so its counts are
+#      the apply path's own, not a re-implementation that could disagree.
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TableImportError(Exception):
+    """The file cannot be applied to this table (reported as 422)."""
+
+
+def select_source_table(document: AnnotationExport, target_table: str) -> ExportedTable:
+    """
+    Which of the file's tables to apply to `target_table`.
+
+      * exactly one table in the file -> that table, whatever its name (a rename
+        is reported, never refused: carrying annotations between two names of
+        the same table is the point of a table file);
+      * several tables (a schema export) -> the one named like the target —
+        exact first, then case-insensitive when that is unique;
+      * otherwise -> TableImportError naming what the file does contain.
+    """
+    tables = list(document.tables)
+    if not tables:
+        raise TableImportError(
+            "This file contains no table annotations — the exported table had "
+            "nothing documented yet."
+        )
+    if len(tables) == 1:
+        return tables[0]
+    for t in tables:
+        if t.table_name == target_table:
+            return t
+    folded = [t for t in tables if t.table_name.upper() == target_table.upper()]
+    if len(folded) == 1:
+        return folded[0]
+    names = sorted(t.table_name for t in tables)
+    shown = ", ".join(names[:20]) + (f" … (+{len(names) - 20} more)" if len(names) > 20 else "")
+    raise TableImportError(
+        f"This file has {len(tables)} tables and none is named {target_table!r}. "
+        f"It contains: {shown}. Export the table on its own, or import the whole "
+        f"file from the schema's Import annotations button."
+    )
+
+
+def map_table_columns(
+    file_columns: list[str],
+    live_columns: Optional[set[str]],
+) -> tuple[dict[str, str], list[str], list[str], list[str]]:
+    """
+    Map the file's column names onto the live table's.
+
+    Returns (mapping file->live, extra_in_file, ambiguous, case_remapped).
+    Exact names win; a case-insensitive match is used only when exactly one
+    unclaimed live column fits, so two file columns can never land on one live
+    column (the unique constraint would reject the second at flush). With no
+    live column list (database unreachable) every name maps to itself and
+    nothing can be called extra.
+    """
+    if live_columns is None:
+        return {c: c for c in file_columns}, [], [], []
+
+    mapping: dict[str, str] = {}
+    claimed: set[str] = set()
+    for name in file_columns:
+        if name in live_columns:
+            mapping[name] = name
+            claimed.add(name)
+
+    extra: list[str] = []
+    ambiguous: list[str] = []
+    remapped: list[str] = []
+    for name in file_columns:
+        if name in mapping:
+            continue
+        candidates = [c for c in live_columns
+                      if c.upper() == name.upper() and c not in claimed]
+        if len(candidates) == 1:
+            mapping[name] = candidates[0]
+            claimed.add(candidates[0])
+            remapped.append(f"{name} -> {candidates[0]}")
+        elif candidates:
+            ambiguous.append(name)
+        else:
+            extra.append(name)
+    return mapping, sorted(extra), sorted(ambiguous), remapped
+
+
+def rewrite_table_document(
+    document: AnnotationExport,
+    source: ExportedTable,
+    target_table: str,
+    column_map: dict[str, str],
+) -> AnnotationExport:
+    """
+    The file narrowed to one table and renamed into the target's names, ready
+    for import_schema_annotations.
+
+      * the table is renamed to the target; only mapped columns remain, under
+        their live names (extra and ambiguous ones are dropped — the diff
+        reports them);
+      * relationships are kept only if they touch the source table, with that
+        endpoint renamed (and its column remapped); the other endpoint is left
+        as written and goes through the normal authorization/existence checks;
+      * query_rules is None: rules are schema-level, and None means "this file
+        says nothing", so even `replace` cannot touch the target's rules;
+      * the source table's lookup declaration (if the file has one) is renamed;
+        any other table's is dropped. With none for this table the key is
+        None, so a `replace` never deletes a declaration the file did not
+        mention.
+    """
+    src = source.table_name
+    columns = [
+        c.model_copy(update={"column_name": column_map[c.column_name]})
+        for c in source.columns if c.column_name in column_map
+    ]
+    table = source.model_copy(update={"table_name": target_table, "columns": columns})
+
+    def end(table_name: str, column: str) -> tuple[str, str]:
+        if table_name == src:
+            return target_table, column_map.get(column, column)
+        return table_name, column
+
+    relationships = []
+    for rel in document.relationships:
+        if rel.from_table != src and rel.to_table != src:
+            continue
+        ft, fc = end(rel.from_table, rel.from_column)
+        tt, tc = end(rel.to_table, rel.to_column)
+        relationships.append(rel.model_copy(update={
+            "from_table": ft, "from_column": fc, "to_table": tt, "to_column": tc,
+        }))
+
+    lookups = None
+    for lk in document.code_lookups or []:
+        if lk.table_name.upper() == src.upper():
+            lookups = [lk.model_copy(update={"table_name": target_table})]
+            break
+
+    return document.model_copy(update={
+        "tables": [table],
+        "relationships": relationships,
+        "query_rules": None,
+        "code_lookups": lookups,
+    })
+
+
+def _changed_fields(row, incoming, *, replace: bool, fields: tuple[str, ...],
+                    plain: tuple[str, ...]) -> list[str]:
+    """
+    Which fields importing `incoming` over `row` would alter — mirroring the
+    write path exactly: merge never blanks a field and only ever turns
+    `pii_flag` on; replace recreates the row from the file, so a field the file
+    leaves blank is cleared.
+    """
+    changed: list[str] = []
+    for name in plain:
+        old = getattr(row, name, None)
+        new = getattr(incoming, name, None)
+        if name == "pii_flag":
+            old, new = bool(old), bool(new)
+            if (new and not old) or (replace and new != old):
+                changed.append(name)
+            continue
+        if replace:
+            if (old or None) != (new or None):
+                changed.append(name)
+        elif merge_field(old, new) != old:
+            changed.append(name)
+    set_fields = getattr(incoming, "model_fields_set", set())
+    for name in fields:
+        old = getattr(row, name, None)
+        new = getattr(incoming, name, None)
+        if replace:
+            if (old or None) != (new or None):
+                changed.append(name)
+        elif name in set_fields and new and new != old:
+            changed.append(name)
+    return changed
+
+
+_COLUMN_PLAIN = ("annotation", "pii_flag", "sensitivity_tag", "data_quality_flag", "coverage_note")
+_TABLE_PLAIN = ("description", "data_quality_flag", "coverage_note")
+
+
+def diff_table_columns(
+    table: ExportedTable,
+    stored_columns: dict[str, Any],
+    stored_table: Any,
+    *,
+    replace: bool,
+) -> dict:
+    """
+    Per-column preview of a single-table import. `table` is the REWRITTEN
+    table (live names); `stored_columns` maps column name -> stored row.
+    Pure — the caller loads the rows, so this is testable with stand-ins.
+    """
+    changes: list[dict] = []
+    tally = {"new": 0, "changed": 0, "unchanged": 0, "cleared": 0}
+    in_file = set()
+    for col in table.columns:
+        in_file.add(col.column_name)
+        row = stored_columns.get(col.column_name)
+        if row is None:
+            status, fields = "new", []
+        else:
+            fields = _changed_fields(row, col, replace=replace,
+                                     fields=COLUMN_FIELDS, plain=_COLUMN_PLAIN)
+            status = "changed" if fields else "unchanged"
+        tally[status] += 1
+        changes.append({"column_name": col.column_name, "status": status, "fields": fields})
+
+    if replace:
+        # The wipe removes every stored row of the table; those the file does
+        # not recreate lose whatever a human wrote on them.
+        for name, row in sorted(stored_columns.items()):
+            if name in in_file:
+                continue
+            if column_has_content(row.annotation, row.pii_flag, row.sensitivity_tag,
+                                  row.data_quality_flag, row.coverage_note) \
+                    or has_metadata(row, COLUMN_FIELDS):
+                tally["cleared"] += 1
+                changes.append({"column_name": name, "status": "cleared", "fields": []})
+
+    if stored_table is None:
+        has_table_content = bool((table.description or "").strip() or table.data_quality_flag
+                                 or (table.coverage_note or "").strip()
+                                 or has_metadata(table, TABLE_FIELDS))
+        table_fields = ["created"] if has_table_content else []
+    else:
+        table_fields = _changed_fields(stored_table, table, replace=replace,
+                                       fields=TABLE_FIELDS, plain=_TABLE_PLAIN)
+
+    # Most informative first: what is lost, what changes, what is new, the rest.
+    order = {"cleared": 0, "changed": 1, "new": 2, "unchanged": 3}
+    changes.sort(key=lambda c: (order[c["status"]], c["column_name"]))
+    listed, truncated = changes[:MAX_REPORTED_NAMES], len(changes) > MAX_REPORTED_NAMES
+    return {**tally, "changes": listed, "table_fields_changed": table_fields,
+            "truncated": truncated}
+
+
+async def import_table_annotations(
+    *,
+    datasource_id:  str,
+    schema_name:    str,
+    tenant_id:      str,
+    target_table:   str,
+    document:       AnnotationExport,
+    db:             AsyncSession,
+    mode:           str = "merge",
+    dry_run:        bool = False,
+    allowed_tables: Optional[set[str]] = None,
+    live_tables:    Optional[set[str]] = None,
+    live_columns:   Optional[dict[str, set[str]]] = None,
+) -> dict:
+    """
+    Apply (or preview, `dry_run`) a file's annotations to ONE table.
+
+    Raises TableImportError when the file cannot be matched to the table.
+    Everything else — authorization, existence, merge/replace semantics, the
+    fields that must never be written — is import_schema_annotations' own,
+    reached with `scope_tables={target_table}`.
+    """
+    replace = mode == "replace"
+    source = select_source_table(document, target_table)
+    warnings: list[str] = []
+
+    live_cols = live_columns.get(target_table) if live_columns is not None else None
+    column_map, extra, ambiguous, remapped = map_table_columns(
+        [c.column_name for c in source.columns], live_cols,
+    )
+    rewritten = rewrite_table_document(document, source, target_table, column_map)
+
+    renamed = source.table_name != target_table
+    if renamed:
+        warnings.append(
+            f"The file describes table {source.table_name!r}; it was applied to "
+            f"{target_table!r}."
+        )
+    if document.query_rules:
+        warnings.append(
+            f"The file carries {len(document.query_rules)} query rule(s). Rules are "
+            "schema-level and are not imported from a table — use the schema's "
+            "Import annotations button for them."
+        )
+    others = [lk.table_name for lk in (document.code_lookups or [])
+              if lk.table_name.upper() != source.table_name.upper()]
+    if others:
+        warnings.append(
+            f"{len(others)} lookup-table declaration(s) for other tables were ignored."
+        )
+    if ambiguous:
+        warnings.append(
+            f"{len(ambiguous)} column(s) match several live columns that differ "
+            "only in case and were skipped: " + ", ".join(ambiguous[:10])
+        )
+
+    # Stored state for the diff — read BEFORE the savepoint. A dry run rolls
+    # it back, which expires these ORM objects; touching one afterwards would
+    # lazy-load from sync context inside an AsyncSession (MissingGreenlet).
+    ds_uuid = _parse_uuid(datasource_id)
+    stored_cols = {
+        r.column_name: r
+        for r in (await db.execute(select(ColumnAnnotation).where(
+            ColumnAnnotation.datasource_id == ds_uuid,
+            ColumnAnnotation.tenant_id == tenant_id,
+            ColumnAnnotation.schema_name == schema_name,
+            ColumnAnnotation.table_name == target_table,
+        ))).scalars().all()
+    }
+    stored_table = (await db.execute(select(TableAnnotation).where(
+        TableAnnotation.datasource_id == ds_uuid,
+        TableAnnotation.tenant_id == tenant_id,
+        TableAnnotation.schema_name == schema_name,
+        TableAnnotation.table_name == target_table,
+    ))).scalars().first()
+
+    diff = diff_table_columns(rewritten.tables[0], stored_cols, stored_table, replace=replace)
+    mapped_live = set(column_map.values())
+    missing = sorted(set(live_cols) - mapped_live) if live_cols is not None else []
+    diff.update({
+        "matched": len(column_map) if live_cols is not None else 0,
+        "extra_in_file": extra[:MAX_REPORTED_NAMES],
+        "missing_from_file": missing[:MAX_REPORTED_NAMES],
+        "case_remapped": remapped[:MAX_REPORTED_NAMES],
+        "ambiguous": ambiguous[:MAX_REPORTED_NAMES],
+    })
+    diff["truncated"] = diff["truncated"] or any(
+        len(x) > MAX_REPORTED_NAMES for x in (extra, missing, remapped, ambiguous)
+    )
+
+    # The real write path, in a savepoint so a preview can be rolled back
+    # without discarding anything else the request's session holds.
+    nested = await db.begin_nested()
+    try:
+        result = await import_schema_annotations(
+            datasource_id=datasource_id,
+            schema_name=schema_name,
+            tenant_id=tenant_id,
+            document=rewritten,
+            db=db,
+            mode=mode,
+            allowed_tables=allowed_tables,
+            live_tables=live_tables,
+            live_columns=live_columns,
+            scope_tables={target_table},
+        )
+    except BaseException:
+        await nested.rollback()
+        raise
+    if dry_run:
+        await nested.rollback()
+    else:
+        await nested.commit()
+
+    result.update({
+        "table_name": target_table,
+        "source_table_name": source.table_name,
+        "renamed": renamed,
+        "dry_run": dry_run,
+        "column_diff": diff,
+        "warnings": warnings + list(result.get("warnings") or []),
+    })
+    logger.info(
+        "Table annotation import ds=%s schema=%s table=%s (source=%s mode=%s dry_run=%s): "
+        "new=%d changed=%d cleared=%d extra=%d missing=%d",
+        datasource_id, schema_name, target_table, source.table_name, mode, dry_run,
+        diff["new"], diff["changed"], diff["cleared"], len(extra), len(missing),
     )
     return result

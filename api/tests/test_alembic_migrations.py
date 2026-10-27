@@ -297,6 +297,8 @@ _ALEMBIC_CREATED_TABLES = {
     "m3_column_embeddings",
     # 0024_query_rules — curated per-datasource/schema query rules.
     "m3_query_rules",
+    # 0026_generic_code_lookups — row-level annotations on declared lookup tables.
+    "m3_code_row_annotations",
 }
 
 

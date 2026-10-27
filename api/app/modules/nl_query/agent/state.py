@@ -165,10 +165,17 @@ class NLQueryState(TypedDict):
     #                       discriminator, discriminator_value, code_column,
     #                       codes, note}] — consumed by the semantic critic's
     #                       deterministic code check.
+    # code_row_context      (0026) pre-rendered "### CODE VALUES" block of
+    #                       annotated lookup rows. ALSO appended to
+    #                       code_domain_context (which is what the prompt
+    #                       reads); kept separately for tracing.
+    # code_row_hits         [{row_id, table, row_key, similarity, reason}]
     code_domain_context:    str
     code_domain_hits:       list[dict[str, Any]]
     resolved_terms_context: str
     resolved_terms:         list[dict[str, Any]]
+    code_row_context:       str
+    code_row_hits:          list[dict[str, Any]]
 
     # ── Datasource query rules (m3_query_rules; app/modules/query_rules/) ────
     # Populated by table_selector_node AFTER value grounding, from the FINAL

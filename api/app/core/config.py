@@ -307,6 +307,29 @@ class Settings(BaseSettings):
     # app/modules/nl_query/code_grounding.py for what has to be declared first.
     code_domain_grounding_enabled: bool = False
 
+    # VALUE GROUNDING RETRIEVAL (code_domains/retrieval.py). Kept in settings,
+    # not as module constants, so they can be re-derived from retrieval-only
+    # traces — never tuned until the eval gate passes.
+    #
+    # Structured groups (category / hierarchy domains): unchanged since B1.
+    code_domain_top_k: int = 5
+    code_domain_min_similarity: float = 0.30
+    # Annotated lookup ROWS (0026). 15, not 5: a row is roughly one prompt line
+    # (~40 tokens), so 15 rows cost less than one mid-size domain; in a flat
+    # table the right answer is ONE row among siblings worded alike, so recall
+    # matters more than for whole domains; and several declared tables share
+    # the budget. Past ~20, near-duplicate rows start to crowd the right one.
+    # The floor applies to DENSE-only hits; a lexical or exact key/synonym hit
+    # is always kept (that is a direct, checkable match).
+    code_row_top_k: int = 15
+    code_row_min_similarity: float = 0.30
+
+    # "Generate with AI" data profile (2026-10-27, annotations/data_profile.py):
+    # at most this many rows are read from the table — randomly sampled when
+    # the table is larger — and summarised per column (statistics + a few
+    # values; governed columns statistics only, restricted never read).
+    annotation_sample_rows: int = 2000
+
     # EVAL DETERMINISM: pin OpenRouter to one upstream provider.
     #
     # MEASURED: ten IDENTICAL calls to openai/gpt-oss-120b at temperature 0

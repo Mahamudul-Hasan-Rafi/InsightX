@@ -303,6 +303,10 @@ async def select_domains(
                   AND tr.schema_name = :schema
                   AND UPPER(tr.from_table) = ANY(:names)
                   AND d.label_status = 'approved'
+                  -- Discriminator-keyed matching below is CATEGORY semantics;
+                  -- hierarchy groups (0026) reuse the columns with a different
+                  -- meaning (parent column / parent code) and are excluded.
+                  AND d.domain_kind = 'category'
                 ORDER BY d.value_count ASC, tr.from_table, tr.from_column
             """),
             {"ds": str(uuid.UUID(datasource_id)), "tid": tenant_id,

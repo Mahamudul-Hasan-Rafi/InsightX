@@ -382,7 +382,7 @@ def test_default_budget_setting():
 # ── Export / import ──────────────────────────────────────────────────────────
 
 def test_export_version_and_old_versions_still_import():
-    assert ANNOTATION_EXPORT_VERSION == 6 and {1, 2, 3, 4, 5, 6} <= SUPPORTED_IMPORT_VERSIONS
+    assert ANNOTATION_EXPORT_VERSION == 7 and {1, 2, 3, 4, 5, 6, 7} <= SUPPORTED_IMPORT_VERSIONS
     old = AnnotationExport.model_validate({"format": ANNOTATION_EXPORT_FORMAT, "format_version": 3,
                                            "tables": [{"table_name": "t", "description": "d"}]})
     assert old.query_rules is None       # "says nothing about rules"
@@ -395,7 +395,7 @@ def test_export_envelope_round_trips_rules():
                                                  datasource_name="X", engine="oracle", schema_name="S",
                                                  query_rules=[row])
     doc = AnnotationExport.model_validate(env)
-    assert doc.counts.query_rules == 1 and doc.format_version == 6
+    assert doc.counts.query_rules == 1 and doc.format_version == 7
     rule = doc.query_rules[0]
     assert (rule.title, rule.scope, rule.trigger_tables, rule.enabled, rule.priority) == \
         ("Current employee", "tables", ["EMP"], False, 5)

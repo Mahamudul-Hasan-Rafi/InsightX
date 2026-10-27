@@ -16,7 +16,7 @@ from . import (  # noqa: F401
     artifact,         # chat_artifacts
     auth_session,     # auth_sessions (server-side BFF login sessions)
     chat,             # chat_conversations, chat_messages
-    code_domain,      # m3_code_lookup_sources, m3_code_domains, m3_known_mistakes
+    code_domain,      # m3_code_lookup_sources, m3_code_domains, m3_code_row_annotations, m3_known_mistakes
     datasource,       # datasources
     glossary,         # glossary_terms
     insight,          # insights

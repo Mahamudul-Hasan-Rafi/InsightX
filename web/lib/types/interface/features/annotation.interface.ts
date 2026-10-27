@@ -265,6 +265,101 @@ export interface AnnotationImportResult {
    */
   validated_against_live_schema: boolean;
   warnings: string[];
+
+  /** Declared lookup tables + row notes (format v7). */
+  code_lookups_created?: number;
+  code_lookups_updated?: number;
+  code_lookups_deleted?: number;
+  code_row_annotations_imported?: number;
+  skipped_code_lookups?: string[];
+}
+
+/** One column of a single-table import diff. */
+export interface TableColumnChange {
+  column_name: string;
+  /** cleared = replace mode only: annotated here, absent from the file. */
+  status: 'new' | 'changed' | 'unchanged' | 'cleared';
+  /** For "changed": which fields the import alters. */
+  fields: string[];
+}
+
+/** How a file's columns line up with the target table (single-table import). */
+export interface TableColumnDiff {
+  matched: number;
+  /** In the file, not in the table — skipped. */
+  extra_in_file: string[];
+  /** In the table, not in the file — kept (merge) or cleared (replace). */
+  missing_from_file: string[];
+  /** "FILE_NAME -> LIVE_NAME", matched ignoring case. */
+  case_remapped: string[];
+  /** Match several live columns ignoring case — skipped. */
+  ambiguous: string[];
+  new: number;
+  changed: number;
+  unchanged: number;
+  cleared: number;
+  changes: TableColumnChange[];
+  /** Table-level fields the import alters ("created" for a new table row). */
+  table_fields_changed: string[];
+  truncated: boolean;
+}
+
+export interface TableAnnotationImportResult extends AnnotationImportResult {
+  table_name: string;
+  /** The table the FILE describes — differs when applied to a renamed table. */
+  source_table_name: string;
+  renamed: boolean;
+  /** True for the preview: computed by a rolled-back run of the real import. */
+  dry_run: boolean;
+  column_diff: TableColumnDiff;
+}
+
+/** Import from DDL column comments. */
+export type CommentImportMode = 'fill_empty' | 'overwrite';
+
+export interface ColumnCommentItem {
+  table_name: string;
+  column_name: string;
+  /** fill = no text yet · conflict = differs from text already written ·
+   *  same = identical · stale = column/table marked dropped (skipped). */
+  status: 'fill' | 'conflict' | 'same' | 'stale';
+  comment: string;
+  current: string | null;
+}
+
+export interface ColumnCommentPreview {
+  datasource_id: string;
+  schema_name: string;
+  comments_found: number;
+  fill: number;
+  conflict: number;
+  same: number;
+  stale: number;
+  /** Null when the live column list could not be read. */
+  live_columns: number | null;
+  columns_without_comment: number | null;
+  tables: { table_name: string; fill: number; conflict: number; same: number; stale: number }[];
+  /** Tables outside the NL-to-SQL index today that a fill would bring in. */
+  tables_newly_indexable: string[];
+  /** Conflicts first, then fills; capped — the counts above stay exact. */
+  items: ColumnCommentItem[];
+  items_truncated: boolean;
+}
+
+export interface ColumnCommentImportResult {
+  datasource_id: string;
+  schema_name: string;
+  /** "selected" when specific columns were ticked ("Choose columns"). */
+  mode: CommentImportMode | 'selected';
+  columns_created: number;
+  columns_updated: number;
+  conflicts_kept: number;
+  unchanged: number;
+  skipped_stale: number;
+  /** Ticked columns no longer writable when the server re-planned. */
+  skipped_selection?: string[];
+  tables_touched: string[];
+  tables_newly_indexable: string[];
 }
 
 export interface ReconcileResult {

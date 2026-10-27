@@ -21,6 +21,16 @@ Steps per source:
   4. Upsert changed domains; delete domains of this source that no longer
      exist in the target.
 
+0026 — STRUCTURE IS OPTIONAL. Per source, first every row annotation is
+re-checked against the live table (row_annotations.refresh_source_rows), then:
+  category  -> the steps above (one domain per discriminator value)
+  hierarchy -> group_hierarchy(): one domain per PARENT code with its direct
+               children (domain_kind='hierarchy', parent column stored in
+               discriminator_column, references are the bare child code)
+  flat      -> no domains at all; annotated rows are the whole contribution
+Row-annotation notes are folded into the matching domain values before the
+documents are built, so a domain is retrievable by the organisation's wording.
+
 Human review state (`proposed_label`, `label_status`, `domain_label`) is
 PRESERVED across re-indexing — a re-run must never discard a reviewer's work.
 
@@ -36,7 +46,7 @@ import json
 import logging
 import re
 import uuid
-from typing import Any
+from typing import Any, Optional
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -67,23 +77,78 @@ def quote_ident(name: str, engine: str) -> str:
 
 def build_lookup_sql(source: dict[str, Any], engine: str) -> str:
     """
-    The single read-only SELECT used to read a lookup table. Pure, so the
-    quoting/validation contract is unit-testable without a database.
+    The single read-only SELECT used to read a STRUCTURED lookup table. Pure,
+    so the quoting/validation contract is unit-testable without a database.
+
+    Always returns three columns — (group, code, label):
+      category  : (discriminator, code, label); rows without a discriminator
+                  are skipped, exactly as before 0026.
+      hierarchy : (parent, code, label-or-code); rows with a NULL parent are
+                  KEPT — they are roots, and a root's label names the group of
+                  its children.
+    Row filters (0026: a list, AND-ed; the legacy single pair still read) are
+    a quoted identifier plus a validated literal — never raw SQL.
     """
+    from app.modules.code_domains.data_browser import effective_row_filters
+
     tbl = quote_ident(source["table_name"], engine)
-    disc = quote_ident(source["discriminator_column"], engine)
     code = quote_ident(source["code_column"], engine)
-    label = quote_ident(source["label_column"], engine)
-    where = [f"{disc} IS NOT NULL", f"{code} IS NOT NULL"]
-    if source.get("filter_column"):
-        fval = str(source.get("filter_value") or "")
+    hierarchy = bool(source.get("parent_column")) and not source.get("discriminator_column")
+    group = quote_ident(source["parent_column"] if hierarchy else source["discriminator_column"], engine)
+    label = quote_ident(source["label_column"], engine) if source.get("label_column") else code
+    where = [f"{code} IS NOT NULL"] if hierarchy else [f"{group} IS NOT NULL", f"{code} IS NOT NULL"]
+    for f in effective_row_filters(source):
+        fval = str(f.get("value") or "")
         if not _SAFE_FILTER_VALUE.match(fval):
             raise ValueError(f"Unsafe filter value in code lookup source: {fval!r}")
-        where.append(f"{quote_ident(source['filter_column'], engine)} = '{fval}'")
+        where.append(f"{quote_ident(f['column'], engine)} = '{fval}'")
     return (
-        f"SELECT {disc}, {code}, {label} FROM {tbl} "
-        f"WHERE {' AND '.join(where)} ORDER BY {disc}, {code}"
+        f"SELECT {group}, {code}, {label} FROM {tbl} "
+        f"WHERE {' AND '.join(where)} ORDER BY {group}, {code}"
     )
+
+
+def group_hierarchy(
+    rows: list[list[Any]],
+    root_markers: list[Optional[str]] | None,
+) -> tuple[dict[str, list[dict[str, str]]], dict[str, str]]:
+    """
+    (parent, code, label) rows -> ({parent_code: [{code, label}, ...]},
+                                   {code: label} for every row).
+
+    One group per parent with at least one child — the unit a question is
+    usually about ("which leave types…" = the children of the LEAVE node).
+    A row whose parent is a ROOT MARKER (NULL, '***', '0', … as declared) is a
+    top-level row: it heads a group but belongs to none. A row that names
+    itself as parent is skipped (a one-row cycle would make it its own
+    child). A parent with no row of its own (an orphan reference) still forms
+    a group — the children are real — and is logged so a steward can look.
+    """
+    markers = {None if m is None else str(m).strip() for m in (root_markers or [None])}
+    groups: dict[str, list[dict[str, str]]] = {}
+    labels: dict[str, str] = {}
+    seen: dict[str, set[str]] = {}
+    for r in rows:
+        if len(r) < 3 or r[1] is None:
+            continue
+        code = str(r[1]).strip()
+        if not code:
+            continue
+        label = "" if r[2] is None else str(r[2]).strip()
+        labels.setdefault(code, label)
+        parent = None if r[0] is None else (str(r[0]).strip() or None)
+        if parent in markers or parent == code:
+            if parent == code:
+                logger.info("Hierarchy row %r names itself as parent — skipped.", code)
+            continue
+        if code in seen.setdefault(parent, set()):
+            continue
+        seen[parent].add(code)
+        groups.setdefault(parent, []).append({"code": code, "label": label})
+    orphans = [p for p in groups if p not in labels]
+    if orphans:
+        logger.info("Hierarchy has %d parent code(s) with no row of their own: %s", len(orphans), orphans[:10])
+    return groups, labels
 
 
 def group_rows(rows: list[list[Any]]) -> dict[str, list[dict[str, str]]]:
@@ -131,11 +196,12 @@ async def index_code_domains(
     sources = (
         await db.execute(
             text("""
-                SELECT id, table_name, discriminator_column, code_column, label_column,
+                SELECT id, schema_name, table_name, discriminator_column, code_column, label_column,
+                       key_columns, parent_column, root_markers, row_filters,
                        filter_column, filter_value, reference_format
                 FROM m3_code_lookup_sources
                 WHERE datasource_id = :ds AND tenant_id = :tid AND schema_name = :schema
-                ORDER BY table_name, discriminator_column
+                ORDER BY table_name
             """),
             {"ds": ds_uuid, "tid": tenant_id, "schema": schema_name},
         )
@@ -143,7 +209,8 @@ async def index_code_domains(
 
     summary: dict[str, Any] = {
         "sources": len(sources), "domains_total": 0, "embedded": 0,
-        "unchanged": 0, "deleted": 0, "truncated": [], "errors": [],
+        "unchanged": 0, "deleted": 0, "rows_checked": 0, "rows_stale": 0,
+        "rows_embedded": 0, "truncated": [], "errors": [],
     }
     if not sources:
         return summary
@@ -153,9 +220,39 @@ async def index_code_domains(
     engine = config.get("engine", "postgresql")
     embedder = None
 
+    from app.modules.code_domains.row_annotations import refresh_source_rows
+
     for src in sources:
         src = dict(src)
-        label = f"{src['table_name']}.{src['discriminator_column']}"
+        src["id"] = str(src["id"])
+        label = src["table_name"]
+
+        # ── Row annotations (every source, structured or flat) ───────────────
+        # First, so their notes can be folded into this run's domain values.
+        notes: dict[tuple, str] = {}
+        try:
+            rows_out = await refresh_source_rows(config=config, source=src, tenant_id=tenant_id, db=db)
+            summary["rows_checked"] += rows_out["checked"]
+            summary["rows_stale"] += rows_out["stale"]
+            summary["rows_embedded"] += rows_out["embedded"]
+            notes = rows_out["notes"]
+        except Exception as exc:  # noqa: BLE001 — report per source, keep going
+            logger.warning("Row-annotation refresh failed for %s: %s", label, exc)
+            summary["errors"].append(f"{label} (row annotations): {type(exc).__name__}: {str(exc)[:200]}")
+
+        # ── Structured groups ─────────────────────────────────────────────────
+        is_category = bool(src.get("discriminator_column"))
+        is_hierarchy = bool(src.get("parent_column")) and not is_category
+        if not (is_category or is_hierarchy):
+            # FLAT table: nothing to group. Its annotated rows (above) are its
+            # whole contribution — and any domains left from an earlier
+            # structure are removed so they cannot keep answering questions.
+            res = await db.execute(text("DELETE FROM m3_code_domains WHERE source_id = :sid"), {"sid": src["id"]})
+            summary["deleted"] += res.rowcount or 0
+            continue
+
+        kind = "category" if is_category else "hierarchy"
+        group_col = src["discriminator_column"] if is_category else src["parent_column"]
         try:
             sql = build_lookup_sql(src, engine)
             result = await execute_sql(config, sql, max_rows=MAX_LOOKUP_ROWS)
@@ -170,8 +267,35 @@ async def index_code_domains(
                            label, MAX_LOOKUP_ROWS)
             summary["truncated"].append(label)
 
-        grouped = group_rows(rows)
+        if is_category:
+            grouped = group_rows(rows)
+        else:
+            grouped, _ = group_hierarchy(rows, src.get("root_markers"))
+        # Fold row-annotation notes into their values. A value without a note
+        # keeps the pre-0026 shape exactly, so its document is unchanged.
+        if notes:
+            for gval, values in grouped.items():
+                for v in values:
+                    note = notes.get((gval, v["code"]))
+                    if note:
+                        v["note"] = note
         summary["domains_total"] += len(grouped)
+
+        # Domains this source built under a DIFFERENT structure (kind or
+        # grouping column changed) no longer describe anything declared.
+        res = await db.execute(
+            text("""
+                DELETE FROM m3_code_domains
+                WHERE source_id = :sid AND (domain_kind <> :kind OR discriminator_column <> :gcol)
+            """),
+            {"sid": src["id"], "kind": kind, "gcol": group_col},
+        )
+        summary["deleted"] += res.rowcount or 0
+
+        # Hierarchy references store the bare child code; category keeps its
+        # declared format. Label column falls back to the code column.
+        ref_format = src["reference_format"] if is_category else "code_only"
+        label_col = src.get("label_column") or src["code_column"]
 
         existing = {
             r["discriminator_value"]: r
@@ -192,11 +316,11 @@ async def index_code_domains(
             approved = prev["domain_label"] if prev is not None and prev["label_status"] == "approved" else None
             doc = build_domain_document(
                 table=src["table_name"],
-                discriminator_column=src["discriminator_column"],
+                discriminator_column=group_col,
                 discriminator_value=disc_value,
                 code_column=src["code_column"],
-                label_column=src["label_column"],
-                reference_format=src["reference_format"],
+                label_column=label_col,
+                reference_format=ref_format,
                 approved_label=approved,
                 values=values,
             )
@@ -209,8 +333,10 @@ async def index_code_domains(
             if embedder is None:
                 embedder = await get_embeddings(tenant_id=tenant_id, db=db)
             vectors = await embedder.aembed_documents([doc for _, _, doc in pending])
+            shaped = {**src, "discriminator_column": group_col, "label_column": src.get("label_column"),
+                      "reference_format": ref_format, "domain_kind": kind}
             for (disc_value, values, doc), vec in zip(pending, vectors):
-                await _upsert_domain(db, src, ds_uuid, tenant_id, schema_name,
+                await _upsert_domain(db, shaped, ds_uuid, tenant_id, schema_name,
                                      disc_value, values, doc, vec)
             summary["embedded"] += len(pending)
 
@@ -239,7 +365,7 @@ async def reembed_domain(domain_id: str, tenant_id: str, db: AsyncSession) -> bo
             text("""
                 SELECT d.id, d.table_name, d.discriminator_column, d.discriminator_value,
                        d.code_column, d.label_column, d.domain_label, d.label_status,
-                       d.values_json, d.embedded_text, s.reference_format
+                       d.values_json, d.embedded_text, d.domain_kind, s.reference_format
                 FROM m3_code_domains d JOIN m3_code_lookup_sources s ON s.id = d.source_id
                 WHERE d.id = :id AND d.tenant_id = :tid
             """),
@@ -253,8 +379,10 @@ async def reembed_domain(domain_id: str, tenant_id: str, db: AsyncSession) -> bo
         discriminator_column=row["discriminator_column"],
         discriminator_value=row["discriminator_value"],
         code_column=row["code_column"],
-        label_column=row["label_column"],
-        reference_format=row["reference_format"],
+        # Same argument shaping as index_code_domains, so a re-embed after a
+        # label change produces exactly the document a full index would.
+        label_column=row["label_column"] or row["code_column"],
+        reference_format=row["reference_format"] if row["domain_kind"] == "category" else "code_only",
         approved_label=row["domain_label"] if row["label_status"] == "approved" else None,
         values=list(row["values_json"] or []),
     )
@@ -293,16 +421,17 @@ async def _upsert_domain(
             INSERT INTO m3_code_domains (
                 source_id, datasource_id, tenant_id, schema_name, table_name,
                 discriminator_column, discriminator_value, code_column, label_column,
-                join_idiom, value_count, values_json, embedded_text, embedding
+                domain_kind, join_idiom, value_count, values_json, embedded_text, embedding
             ) VALUES (
                 :sid, :ds, :tid, :schema, :tbl,
                 :disc, :val, :code, :label,
-                :idiom, :n, CAST(:values AS jsonb), :doc, CAST(:vec AS vector)
+                :kind, :idiom, :n, CAST(:values AS jsonb), :doc, CAST(:vec AS vector)
             )
             ON CONFLICT (datasource_id, tenant_id, schema_name, table_name,
                          discriminator_column, discriminator_value)
             DO UPDATE SET
                 source_id     = EXCLUDED.source_id,
+                domain_kind   = EXCLUDED.domain_kind,
                 code_column   = EXCLUDED.code_column,
                 label_column  = EXCLUDED.label_column,
                 join_idiom    = EXCLUDED.join_idiom,
@@ -318,7 +447,8 @@ async def _upsert_domain(
         {
             "sid": str(src["id"]), "ds": ds_uuid, "tid": tenant_id, "schema": schema_name,
             "tbl": src["table_name"], "disc": src["discriminator_column"], "val": disc_value,
-            "code": src["code_column"], "label": src["label_column"], "idiom": idiom,
+            "code": src["code_column"], "label": src.get("label_column"), "idiom": idiom,
+            "kind": src.get("domain_kind") or "category",
             "n": len(values), "values": json.dumps(values), "doc": doc, "vec": _vec_literal(vec),
         },
     )

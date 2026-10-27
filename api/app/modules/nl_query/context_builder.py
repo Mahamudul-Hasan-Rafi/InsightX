@@ -87,7 +87,7 @@ import re
 import logging
 import uuid
 from functools import partial
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 from langchain_core.messages import BaseMessage, HumanMessage
 from sqlalchemy import text
@@ -178,7 +178,12 @@ _ANNOTATION_ROWS_SQL = """
                   AND c.tenant_id     = t.tenant_id
                   AND c.schema_name   = t.schema_name
                   AND c.table_name    = t.table_name
-                  AND COALESCE(TRIM(c.annotation), '') <> ''
+                  -- Legacy text OR a structured business description: a
+                  -- column documented only through structured metadata is
+                  -- documentation too (2026-10-27). column_has_description()
+                  -- is the Python twin — keep the two in step.
+                  AND (COALESCE(TRIM(c.annotation), '') <> ''
+                       OR COALESCE(TRIM(c.business_description), '') <> '')
                   AND (c.is_stale = false OR c.is_stale IS NULL)
            ) AS has_annotated_column
     FROM table_annotations t
@@ -204,6 +209,64 @@ def is_indexable_table(description: Optional[str], has_annotated_column: bool) -
     never re-introduce a row a full reindex just evicted.
     """
     return bool((description or "").strip() or has_annotated_column)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Structured-only documentation reaches the table document (2026-10-27)
+#
+# A table or column can be documented ONLY through structured metadata
+# (business_description / synonyms) — the Structured metadata editor, the
+# curation script and AI generation all write those fields. Before this, the
+# table document read the legacy `description` / `annotation` text alone, so
+# such a column rendered as a bare name and such a table never became
+# indexable at all.
+#
+# The rule is FALLBACK ONLY: whenever the legacy text exists it is used exactly
+# as before, so every existing document stays byte-identical and nothing is
+# re-embedded for nothing. Only items that had no legacy text change.
+# column_identity() (column_retrieval.py) applies the same precedence in the
+# other direction for its own card.
+# ─────────────────────────────────────────────────────────────────────────────
+
+def effective_table_description(row: Optional[Mapping]) -> str:
+    """A table's description for the document: legacy text, else the
+    structured business description. Accepts any mapping (SQL row or dict)
+    carrying `description`/`table_description` and `business_description`."""
+    if not row:
+        return ""
+    legacy = row.get("table_description") if "table_description" in row else row.get("description")
+    legacy = (legacy or "").strip()
+    if legacy:
+        return legacy
+    return (row.get("business_description") or "").strip()
+
+
+def column_document_text(col: Mapping) -> str:
+    """
+    One column's description for the table document and the knowledge-graph
+    embedder: the legacy annotation when it has text; otherwise the structured
+    business description, plus its synonyms ("Also called: …") so a column
+    documented only structurally is still findable by its business names.
+    Runtime-instruction markers are stripped either way.
+    """
+    legacy = strip_runtime_instructions(col.get("annotation") or "")
+    if legacy:
+        return legacy
+    business = strip_runtime_instructions(col.get("business_description") or "")
+    if not business:
+        return ""
+    synonyms = sorted(
+        {s.strip() for s in (col.get("synonyms") or []) if isinstance(s, str) and s.strip()},
+        key=lambda x: (x.casefold(), x),
+    )
+    return f"{business} Also called: {', '.join(synonyms)}." if synonyms else business
+
+
+def column_has_description(col: Mapping) -> bool:
+    """Python twin of _ANNOTATION_ROWS_SQL's column test: legacy annotation or
+    structured business description, either non-blank."""
+    return bool((col.get("annotation") or "").strip()
+                or (col.get("business_description") or "").strip())
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -510,7 +573,7 @@ async def index_schema(
 
     tables = [
         r for r in all_annotation_rows
-        if is_indexable_table(r["table_description"], r["has_annotated_column"])
+        if is_indexable_table(effective_table_description(r), r["has_annotated_column"])
     ]
     _kept = {r["table_name"] for r in tables}
     skipped_undocumented = [
@@ -592,6 +655,7 @@ async def index_schema(
     col_result = await db.execute(
         text("""
             SELECT table_name, column_name, annotation,
+                   business_description, synonyms,
                    data_type, is_nullable, is_primary_key, is_foreign_key
             FROM column_annotations
             WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
@@ -658,7 +722,7 @@ async def index_schema(
 
     for tbl in tables:
         tname = tbl["table_name"]
-        tdesc = tbl["table_description"] or ""
+        tdesc = effective_table_description(tbl)
         cols  = cols_by_table.get(tname, [])
         rels  = rels_by_table.get(tname, [])
 
@@ -958,7 +1022,7 @@ async def reconcile_index_membership(
     # in SQL, which is how the two would drift apart.
     indexable = {
         r["table_name"] for r in rows
-        if is_indexable_table(r["table_description"], r["has_annotated_column"])
+        if is_indexable_table(effective_table_description(r), r["has_annotated_column"])
     }
 
     embedded = {
@@ -1132,12 +1196,12 @@ async def index_single_table(
         params,
     )
     row = ta_result.mappings().first()
-    tdesc = (row["description"] or "") if row else ""
+    tdesc = effective_table_description(row)
 
     # Column annotations (ALL non-stale columns, not just annotated)
     col_result = await db.execute(
         text("""
-            SELECT column_name, annotation
+            SELECT column_name, annotation, business_description, synonyms
             FROM column_annotations
             WHERE datasource_id = :ds_id AND tenant_id = :tid
               AND schema_name = :schema AND table_name = :tname
@@ -1188,7 +1252,7 @@ async def index_single_table(
     #
     # Both paths must agree on what "indexable" means, or a single-table save
     # would silently re-introduce a row that a full reindex had just evicted.
-    has_annotated_column = any((c.get("annotation") or "").strip() for c in cols)
+    has_annotated_column = any(column_has_description(c) for c in cols)
     if not is_indexable_table(tdesc, has_annotated_column):
         # US 116892 — also reached when this table is now stale (the is_stale
         # filters above matched nothing) or its annotations were deleted.
@@ -1412,8 +1476,9 @@ def _build_table_document(
         for col in columns:
             name  = col.get("column_name", "")
             # Runtime instructions belong in the DDL, not in the vector —
-            # see strip_runtime_instructions().
-            annot = strip_runtime_instructions(col.get("annotation") or "")
+            # see strip_runtime_instructions(). Legacy text first, else the
+            # structured business description (column_document_text).
+            annot = column_document_text(col)
             if annot:
                 lines.append(f"  - {name}: {annot}")
             else:

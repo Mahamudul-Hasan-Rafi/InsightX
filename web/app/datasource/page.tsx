@@ -7,6 +7,7 @@ import {
   useCallback,
   Suspense,
   useRef,
+  Fragment,
 } from "react";
 import { useSearchParams, usePathname } from "next/navigation";
 import useSWR from "swr";
@@ -17,10 +18,12 @@ import DBLogo from "@/app/component/datasource/DBLogo";
 import SchemaDiscoveryTab from "@/app/component/datasource/SchemaDiscoveryTab";
 import SchemaDriftTab from "@/app/component/datasource/SchemaDriftTab";
 import CodeDomainsTab from "@/app/component/datasource/CodeDomainsTab";
+import LookupDataGrid from "@/app/component/datasource/LookupDataGrid";
+import { useCodeLookupSources } from "@/lib/hooks/useCodeLookups";
 import QueryRulesTab from "@/app/component/datasource/QueryRulesTab";
 import ConnectionModal from "@/app/component/datasource/ConnectionModal";
-import StructuredAnnotationEditor from "@/app/component/datasource/StructuredAnnotationEditor";
-import { annotationMetadataDraft, annotationMetadataPatch, type MetadataDraft } from "@/lib/utils/annotation-metadata.utils";
+import MetadataAccordion, { MetadataToggleChip } from "@/app/component/datasource/MetadataAccordion";
+import { annotationMetadataDraft, annotationMetadataPatch, mergeSuggestedMetadata, type MetadataDraft } from "@/lib/utils/annotation-metadata.utils";
 import { useAuth } from "@/app/component/auth/AuthProvider";
 import {
   getAllowedTableNames,
@@ -47,6 +50,7 @@ import {
   getDriftSummary,
   getAnnotationExport,
   postAnnotationImport,
+  getTableAnnotationExport,
   deleteTableAnnotation,
   deleteColumnAnnotation,
   getDatasourceAnnotationSummary,
@@ -82,6 +86,8 @@ import type {
 } from "@/lib/types/interface/features/datasource.interface";
 import { ENGINE_DISPLAY } from "@/config/engines";
 import ConfirmModal from "@/app/component/modal/ConfirmModal";
+import ColumnCommentImportModal from "@/app/component/datasource/ColumnCommentImportModal";
+import TableAnnotationImportModal from "@/app/component/datasource/TableAnnotationImportModal";
 
 /* ─── Table Card ─── */
 
@@ -97,8 +103,12 @@ function TableCard({
   onClick,
   locked,
   drift,
+  isLookup,
 }: {
   obj: SchemaObject;
+  /** Declared as a lookup table in the Code Annotations tab (0026) — its rows
+   *  can be browsed and annotated from the table's "Data" sub-tab. */
+  isLookup?: boolean;
   onClick?: () => void;
   /** No table:{name}:read role — shown but not enterable. Backend enforces
    *  this independently (datasources/router.py, annotations/router.py); this
@@ -276,6 +286,16 @@ function TableCard({
         </span>
       )}
 
+      {isLookup && !locked && !isStale && (
+        <span
+          className="pill pill-blue"
+          style={{ fontSize: 10.5, flexShrink: 0 }}
+          title="Declared lookup table — open it and use the Data tab to browse and annotate its rows."
+        >
+          Lookup
+        </span>
+      )}
+
       {/* Type badge */}
       {isView && !locked && !isStale && !needsReview && !isUndocumented && (
         <span
@@ -300,11 +320,21 @@ function TableCard({
 /**
  * The peer tabs of the table browser. Stored in the `tab` query param (see the
  * page's setNav) so refresh/Back land on the same sub-view. "codes" is the
- * value-grounding Code Domains tab (ORBHRM accuracy plan, Phase B1); "rules"
+ * value-grounding Code Annotations tab (ORBHRM accuracy plan, Phase B1); "rules"
  * is the datasource Query Rules tab (curated conventions rendered into the
  * SQL prompt — see QueryRulesTab.tsx).
  */
 type BrowserTab = "tables" | "discovery" | "drift" | "codes" | "rules";
+
+/**
+ * Sub-tabs of one table's annotation view, stored in `?sub=`. "data" (0026)
+ * exists only for a DECLARED lookup table: a TOAD-like grid of its rows with
+ * per-row annotation (LookupDataGrid).
+ */
+type TableSubTab = "columns" | "relationships" | "data";
+
+/** openMeta key for the table's own structured-metadata card (column names are the other keys). */
+const TABLE_META = "\u0000table";
 
 /**
  * Per-column governance draft in the annotation editor: PII + sensitivity,
@@ -332,6 +362,34 @@ const DATA_QUALITY_OPTIONS: { value: DataQualityFlag; label: string }[] = [
   { value: "deprecated", label: "Deprecated" },
 ];
 
+/**
+ * `{ds}_{schema}[_{table}]_annotations_{date}.json` — mirrors the backend's
+ * transfer_service.build_export_filename. Built here because the browser
+ * cannot read the server's Content-Disposition (CORS exposes no headers).
+ */
+function buildAnnotationExportFilename(dsName: string, schema: string, table?: string): string {
+  const stem = (value: string, fallback: string) =>
+    (value || fallback)
+      .replace(/[^A-Za-z0-9 _-]/g, "_")
+      .trim()
+      .replace(/\s+/g, "_")
+      .replace(/^[_-]+|[_-]+$/g, "")
+      .slice(0, 60) || fallback;
+  const stamp = new Date().toISOString().slice(0, 10);
+  const tablePart = table ? `_${stem(table, "table")}` : "";
+  return `${stem(dsName, "datasource")}_${stem(schema, "schema")}${tablePart}_annotations_${stamp}.json`;
+}
+
+/** Save a downloaded Blob under `filename` via a temporary object URL. */
+function saveBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 function TableBrowserView({
   source,
   onBack,
@@ -341,6 +399,8 @@ function TableBrowserView({
   onTabChange,
   page,
   onPageChange,
+  lookup,
+  onLookupChange,
 }: {
   source: DatasourceRecord;
   onBack: () => void;
@@ -358,6 +418,9 @@ function TableBrowserView({
    *  you back to page 1. */
   page: number;
   onPageChange: (next: number) => void;
+  /** The lookup table open in the Code Annotations tab (`?lookup=`), or null. */
+  lookup: string | null;
+  onLookupChange: (next: string | null) => void;
 }) {
   const meta = ENGINE_DISPLAY[source.engine] ?? {
     slug: "oracle",
@@ -382,6 +445,9 @@ function TableBrowserView({
   // you want handing a curated file to an admin. `canEdit` lives in
   // TableAnnotationView too, but not in this component.
   const canEdit = hasRole(user.roles, "feat:annotation:edit");
+  // Declared lookup tables (0026) — drives the "Lookup" badge on table cards.
+  // Shared hook, so this and the Code Annotations tab read one cache entry.
+  const { findByTable: findLookup } = useCodeLookupSources(source.id, schema);
 
   const [allObjects, setAllObjects] = useState<SchemaObject[]>([]);
   const [loading, setLoading] = useState(true);
@@ -398,6 +464,8 @@ function TableBrowserView({
   // schema" must not disappear on a timer.
   const [importResult, setImportResult] = useState<AnnotationImportResult | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  // "Import from comments" modal (schema-wide).
+  const [showCommentImport, setShowCommentImport] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<SchemaObject[] | null>(
     null,
@@ -644,15 +712,7 @@ function TableBrowserView({
    * directly. Do not "simplify" this into reading the header back.
    */
   function annotationExportFilename(): string {
-    const stem = (value: string, fallback: string) =>
-      (value || fallback)
-        .replace(/[^A-Za-z0-9 _-]/g, "_")
-        .trim()
-        .replace(/\s+/g, "_")
-        .replace(/^[_-]+|[_-]+$/g, "")
-        .slice(0, 60) || fallback;
-    const stamp = new Date().toISOString().slice(0, 10);
-    return `${stem(source.name, "datasource")}_${stem(schema, "schema")}_annotations_${stamp}.json`;
+    return buildAnnotationExportFilename(source.name, schema);
   }
 
   async function handleExportAnnotations() {
@@ -823,47 +883,66 @@ function TableBrowserView({
           </div>
         </div>
 
-        <div className="row" style={{ alignItems: "center", gap: 8 }}>
-          <span className={`pill ${statusClass}`}>{statusLabel}</span>
-          <button
-            className="btn btn-ghost btn-sm"
-            onClick={handleRetest}
-            disabled={retesting}
-          >
-            <Icon name="refresh" size={14} />
-            {retesting ? "Testing…" : "Reconnect"}
-          </button>
-          <button
-            className="btn btn-ghost btn-sm"
-            onClick={handleSync}
-            disabled={syncing || loading}
-          >
-            <Icon name="refresh" size={14} />
-            {syncing ? "Syncing…" : "Sync"}
-          </button>
-
-          {/* Annotation portability. Export needs only read access — see
-              canEdit's comment above; import writes, so it is gated. */}
-          <button
-            className="btn btn-ghost btn-sm"
-            onClick={handleExportAnnotations}
-            disabled={exporting || !schema}
-            title="Download this schema's table and column annotations as a JSON file"
-          >
-            <Icon name="download" size={14} />
-            {exporting ? "Exporting…" : "Export annotations"}
-          </button>
-          {canEdit && (
+        {/* Two clusters — connection, then annotation portability — that wrap
+            as units and stay right-aligned (.header-actions has
+            margin-left:auto), so six buttons never drift to the left edge or
+            break mid-group. */}
+        <div className="header-actions">
+          <div className="btn-cluster">
+            <span className={`pill ${statusClass}`}>{statusLabel}</span>
             <button
               className="btn btn-ghost btn-sm"
-              onClick={() => importInputRef.current?.click()}
-              disabled={importing || !schema}
-              title="Load annotations from a file exported by InsightX"
+              onClick={handleRetest}
+              disabled={retesting}
             >
-              <Icon name="arrowUp" size={14} />
-              {importing ? "Importing…" : "Import annotations"}
+              <Icon name="refresh" size={14} />
+              {retesting ? "Testing…" : "Reconnect"}
             </button>
-          )}
+            <button
+              className="btn btn-ghost btn-sm"
+              onClick={handleSync}
+              disabled={syncing || loading}
+            >
+              <Icon name="refresh" size={14} />
+              {syncing ? "Syncing…" : "Sync"}
+            </button>
+          </div>
+
+          {/* Annotation portability. Export needs only read access — see
+              canEdit's comment above; both imports write, so they are gated. */}
+          <div className="btn-cluster">
+            <button
+              className="btn btn-ghost btn-sm"
+              onClick={handleExportAnnotations}
+              disabled={exporting || !schema}
+              title="Download this schema's table and column annotations as a JSON file"
+            >
+              <Icon name="download" size={14} />
+              {exporting ? "Exporting…" : "Export annotations"}
+            </button>
+            {canEdit && (
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={() => importInputRef.current?.click()}
+                disabled={importing || !schema}
+                title="Load annotations from a file exported by InsightX"
+              >
+                <Icon name="arrowUp" size={14} />
+                {importing ? "Importing…" : "Import annotations"}
+              </button>
+            )}
+            {canEdit && (
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={() => setShowCommentImport(true)}
+                disabled={!schema}
+                title="Copy the database's own DDL column comments into the column annotations"
+              >
+                <Icon name="doc" size={14} />
+                Import from comments
+              </button>
+            )}
+          </div>
           <input
             ref={importInputRef}
             type="file"
@@ -873,6 +952,20 @@ function TableBrowserView({
           />
         </div>
       </div>
+
+      {showCommentImport && schema && (
+        <ColumnCommentImportModal
+          datasourceId={source.id}
+          schema={schema}
+          onClose={() => setShowCommentImport(false)}
+          onDone={() => {
+            // New annotation text changes which tables count as documented and
+            // their drift/needs-review badges; reload both.
+            void loadAllTables();
+            mutateDrift();
+          }}
+        />
+      )}
 
       {pendingImport && (
         <ConfirmModal
@@ -1145,7 +1238,7 @@ function TableBrowserView({
           className={`tab${tab === "codes" ? " active" : ""}`}
           onClick={() => setTab("codes")}
         >
-          Code Domains
+          Code Annotations
         </button>
         {/* Datasource query rules: short conventions the data team writes
             once and every SQL prompt for this schema then reads. */}
@@ -1199,7 +1292,13 @@ function TableBrowserView({
       {tab === "discovery" ? (
         <SchemaDiscoveryTab source={source} schema={schema} />
       ) : tab === "codes" ? (
-        <CodeDomainsTab source={source} schema={schema} />
+        <CodeDomainsTab
+          source={source}
+          schema={schema}
+          lookup={lookup}
+          onLookupChange={onLookupChange}
+          canEdit={canEdit}
+        />
       ) : tab === "rules" ? (
         <QueryRulesTab source={source} schema={schema} canEdit={canEdit} />
       ) : tab === "drift" ? (
@@ -1352,6 +1451,7 @@ function TableBrowserView({
                     onClick={() => onTableSelected(obj)}
                     locked={!isNameAllowed(allowedTables, obj.name)}
                     drift={driftByTable[obj.name]}
+                    isLookup={!!findLookup(obj.name)}
                   />
                 ))}
               </div>
@@ -1468,10 +1568,15 @@ function TableAnnotationView({
   onBack: () => void;
   /** Controlled by the page via the `sub` query param, so a refresh while
    *  reviewing relationships doesn't silently drop you back to Columns. */
-  activeTab: "columns" | "relationships";
-  onTabChange: (next: "columns" | "relationships") => void;
+  activeTab: TableSubTab;
+  onTabChange: (next: TableSubTab) => void;
 }) {
   const { user } = useAuth();
+  // Declared lookup table? (0026) Only those get the "Data" sub-tab: this is a
+  // lookup-row annotator, not a general data viewer, and the backend refuses
+  // to read rows of an undeclared table anyway.
+  const { findByTable: findLookup } = useCodeLookupSources(source.id, schema);
+  const lookupSource = findLookup(table.name);
   // Whole-datasource/table read access already got the user here (locked
   // table cards block entry otherwise) — this is the SEPARATE permission for
   // triggering AI generation specifically, checked again by the backend
@@ -1500,6 +1605,18 @@ function TableAnnotationView({
   const [tableDesc, setTableDesc] = useState("");
   const [tableMetadataDraft, setTableMetadataDraft] = useState<MetadataDraft>(() => annotationMetadataDraft());
   const [columnMetadataDrafts, setColumnMetadataDrafts] = useState<Record<string, MetadataDraft>>({});
+  // Which structured-metadata cards are open: column names, plus TABLE_META
+  // for the table's own card. Several stay open at once on purpose —
+  // annotators compare columns side by side. Not persisted: a fresh table
+  // starts collapsed.
+  const [openMeta, setOpenMeta] = useState<Set<string>>(() => new Set());
+  const toggleMeta = (key: string) =>
+    setOpenMeta((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
   // Table-level data-quality flag + note (Phase C1) — e.g. a table that stopped
   // receiving data. Saved with the description.
   const [tableDqFlag, setTableDqFlag] = useState<DataQualityFlag | null>(null);
@@ -1509,10 +1626,19 @@ function TableAnnotationView({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
-  const [generateSummary, setGenerateSummary] = useState<{
-    generated: number;
+  // "Generate with AI" (2026-10-27): suggestions land as UNSAVED drafts.
+  // generateInfo feeds the review banner; aiTouched marks the columns (and
+  // TABLE_META) that received suggestions, cleared on the next Save.
+  const [generateInfo, setGenerateInfo] = useState<{
+    fields: number;
     skipped: number;
+    sampledRows: number;
+    method: string;
+    governed: string[];
+    warnings: string[];
+    done: boolean;
   } | null>(null);
+  const [aiTouched, setAiTouched] = useState<Set<string>>(() => new Set());
   const [generatingColumn, setGeneratingColumn] = useState<string | null>(null);
   const [overwriteExisting, setOverwriteExisting] = useState(false);
   const [savedOk, setSavedOk] = useState(false);
@@ -1532,6 +1658,13 @@ function TableAnnotationView({
   // confirmation — same permanent-purge action, scoped to the table.
   const [confirmDeleteTable, setConfirmDeleteTable] = useState(false);
   const [deletingTable, setDeletingTable] = useState(false);
+  // Single-table export / import and DDL-comment import (2026-10-27).
+  const [exportingTable, setExportingTable] = useState(false);
+  const [pendingTableImport, setPendingTableImport] = useState<File | null>(null);
+  const [showCommentImport, setShowCommentImport] = useState(false);
+  // Which import the unsaved-edits warning is holding back, if any.
+  const [confirmDiscard, setConfirmDiscard] = useState<"file" | "comments" | null>(null);
+  const tableImportInputRef = useRef<HTMLInputElement | null>(null);
   const [newRel, setNewRel] = useState<RelationshipCreatePayload>({
     from_table: table.name,
     from_column: "",
@@ -1708,38 +1841,104 @@ function TableAnnotationView({
     }
   }
 
+  /**
+   * Only what the drafts change relative to the stored annotations. Shared by
+   * Save and by the unsaved-edits guard below, so "is anything unsaved?" is
+   * answered by exactly the comparison Save would send. Throws on invalid
+   * structured metadata (e.g. malformed value-semantics JSON).
+   */
+  function buildSavePayload(): TableAnnotationPutPayload {
+    return {
+      ...annotationMetadataPatch(tableMetadataDraft, annotData, "table"),
+      ...(tableDesc !== (annotData?.description ?? "") ? { description: tableDesc.trim() || null } : {}),
+      ...(tableDqFlag !== (annotData?.data_quality_flag ?? null) ? { data_quality_flag: tableDqFlag } : {}),
+      ...(tableDqNote !== (annotData?.coverage_note ?? "") ? { coverage_note: tableDqNote.trim() || null } : {}),
+      annotations: columnMeta.flatMap((col) => {
+        const stored = annotationByColumn[col.name];
+        const governance = governanceDrafts[col.name] ?? EMPTY_GOVERNANCE;
+        let structured;
+        try {
+          structured = annotationMetadataPatch(columnMetadataDrafts[col.name] ?? annotationMetadataDraft(), stored, "column");
+        } catch (error) {
+          throw new Error(`${col.name}: ${error instanceof Error ? error.message : "Invalid metadata"}`);
+        }
+        const annotation = annotationDrafts[col.name] ?? "";
+        const patch = {
+          ...structured,
+          ...(annotation !== (stored?.annotation ?? "") ? { annotation: annotation.trim() || null } : {}),
+          ...(governance.pii_flag !== (stored?.pii_flag ?? false) ? { pii_flag: governance.pii_flag } : {}),
+          ...(governance.sensitivity_tag !== (stored?.sensitivity_tag ?? null) ? { sensitivity_tag: governance.sensitivity_tag } : {}),
+          ...(governance.data_quality_flag !== (stored?.data_quality_flag ?? null) ? { data_quality_flag: governance.data_quality_flag } : {}),
+          ...(governance.coverage_note !== (stored?.coverage_note ?? "") ? { coverage_note: governance.coverage_note.trim() || null } : {}),
+        };
+        return Object.keys(patch).length ? [{ column_name: col.name, ...patch }] : [];
+      }),
+    };
+  }
+
+  /** True when Save would send something — the import paths warn first,
+   *  because reloading after an import reseeds every draft. A draft that
+   *  cannot even be serialised (invalid JSON) counts as unsaved work. */
+  function hasUnsavedChanges(): boolean {
+    if (!annotData) return false;
+    try {
+      const { annotations, ...tableFields } = buildSavePayload();
+      return annotations.length > 0 || Object.keys(tableFields).length > 0;
+    } catch {
+      return true;
+    }
+  }
+
+  /** Download this table's annotations. Exports the SAVED state. */
+  async function handleExportTable() {
+    setExportingTable(true);
+    try {
+      const blob = await get<Blob>(getTableAnnotationExport(source.id, schema, table.name), {
+        responseFormat: "blob",
+      });
+      saveBlob(blob, buildAnnotationExportFilename(source.name, schema, table.name));
+      if (hasUnsavedChanges()) {
+        toast.info("Exported the saved annotations — your unsaved edits are not in the file.");
+      } else {
+        toast.success("Table annotations exported.");
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Export failed");
+    } finally {
+      setExportingTable(false);
+    }
+  }
+
+  /** Both imports reload the table afterwards, which reseeds every draft —
+   *  so with unsaved edits, ask first. */
+  function startTableImport(kind: "file" | "comments") {
+    if (hasUnsavedChanges()) setConfirmDiscard(kind);
+    else openTableImport(kind);
+  }
+
+  function openTableImport(kind: "file" | "comments") {
+    // A programmatic click is allowed here: we are still inside the user's
+    // click (the button, or the ConfirmModal's Continue).
+    if (kind === "file") tableImportInputRef.current?.click();
+    else setShowCommentImport(true);
+  }
+
+  function handleTableFilePicked(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    // Reset so picking the same file again still fires onChange.
+    e.target.value = "";
+    if (file) setPendingTableImport(file);
+  }
+
   async function handleSave() {
     setSaveError(null);
     setSavedOk(false);
     try {
-      const payload: TableAnnotationPutPayload = {
-        ...annotationMetadataPatch(tableMetadataDraft, annotData, "table"),
-        ...(tableDesc !== (annotData?.description ?? "") ? { description: tableDesc.trim() || null } : {}),
-        ...(tableDqFlag !== (annotData?.data_quality_flag ?? null) ? { data_quality_flag: tableDqFlag } : {}),
-        ...(tableDqNote !== (annotData?.coverage_note ?? "") ? { coverage_note: tableDqNote.trim() || null } : {}),
-        annotations: columnMeta.flatMap((col) => {
-          const stored = annotationByColumn[col.name];
-          const governance = governanceDrafts[col.name] ?? EMPTY_GOVERNANCE;
-          let structured;
-          try {
-            structured = annotationMetadataPatch(columnMetadataDrafts[col.name] ?? annotationMetadataDraft(), stored, "column");
-          } catch (error) {
-            throw new Error(`${col.name}: ${error instanceof Error ? error.message : "Invalid metadata"}`);
-          }
-          const annotation = annotationDrafts[col.name] ?? "";
-          const patch = {
-            ...structured,
-            ...(annotation !== (stored?.annotation ?? "") ? { annotation: annotation.trim() || null } : {}),
-            ...(governance.pii_flag !== (stored?.pii_flag ?? false) ? { pii_flag: governance.pii_flag } : {}),
-            ...(governance.sensitivity_tag !== (stored?.sensitivity_tag ?? null) ? { sensitivity_tag: governance.sensitivity_tag } : {}),
-            ...(governance.data_quality_flag !== (stored?.data_quality_flag ?? null) ? { data_quality_flag: governance.data_quality_flag } : {}),
-            ...(governance.coverage_note !== (stored?.coverage_note ?? "") ? { coverage_note: governance.coverage_note.trim() || null } : {}),
-          };
-          return Object.keys(patch).length ? [{ column_name: col.name, ...patch }] : [];
-        }),
-      };
+      const payload = buildSavePayload();
       const saved = await triggerSaveAnnotations(payload);
       if (saved) mutateAnnotations(saved, { revalidate: false });
+      setAiTouched(new Set());
+      setGenerateInfo(null);
       setSavedOk(true);
       setTimeout(() => setSavedOk(false), 2500);
     } catch (err) {
@@ -1749,10 +1948,91 @@ function TableAnnotationView({
     }
   }
 
+  /**
+   * Apply one "Generate with AI" event to the drafts. Nothing is saved here —
+   * the server no longer writes either; Save does, after review.
+   *
+   * `overwriteText` decides whether a description the user already has in the
+   * draft is replaced; `overwriteMeta` does the same for structured fields.
+   * The server only asked the model for fields that were EMPTY when it read
+   * them, but the user may have typed since, so the draft is re-checked here.
+   */
+  function applyGeneratedEvent(
+    event: string,
+    data: {
+      description?: string | null;
+      column_name?: string;
+      annotation?: string | null;
+      metadata?: Record<string, unknown>;
+      sampled_rows?: number;
+      method?: string;
+      governed?: string[];
+      warnings?: string[];
+      skipped_count?: number;
+      message?: string;
+    },
+    overwriteText: boolean,
+    overwriteMeta: boolean,
+  ) {
+    if (event === "profile") {
+      setGenerateInfo((prev) => ({
+        fields: prev?.fields ?? 0,
+        skipped: prev?.skipped ?? 0,
+        sampledRows: data.sampled_rows ?? 0,
+        method: data.method ?? "none",
+        governed: data.governed ?? [],
+        warnings: data.warnings ?? [],
+        done: false,
+      }));
+    } else if (event === "table") {
+      const description = (data.description ?? "").trim();
+      if (description) {
+        setTableDesc((prev) => (overwriteText || !prev.trim() ? description : prev));
+      }
+      if (data.metadata && Object.keys(data.metadata).length) {
+        setTableMetadataDraft((prev) => mergeSuggestedMetadata(prev, data.metadata, overwriteMeta).draft);
+        setOpenMeta((prev) => new Set(prev).add(TABLE_META));
+      }
+      const count = (description ? 1 : 0) + Object.keys(data.metadata ?? {}).length;
+      setGenerateInfo((prev) => (prev ? { ...prev, fields: prev.fields + count } : prev));
+      setAiTouched((prev) => new Set(prev).add(TABLE_META));
+    } else if (event === "column" && data.column_name) {
+      const name = data.column_name;
+      const text = (data.annotation ?? "").trim();
+      if (text) {
+        setAnnotationDrafts((p) => (overwriteText || !(p[name] ?? "").trim() ? { ...p, [name]: text } : p));
+      }
+      if (data.metadata && Object.keys(data.metadata).length) {
+        setColumnMetadataDrafts((p) => ({
+          ...p,
+          [name]: mergeSuggestedMetadata(p[name] ?? annotationMetadataDraft(), data.metadata, overwriteMeta).draft,
+        }));
+        // Open the card so the suggestion is reviewed, not just accepted.
+        setOpenMeta((prev) => new Set(prev).add(name));
+      }
+      const count = (text ? 1 : 0) + Object.keys(data.metadata ?? {}).length;
+      setGenerateInfo((prev) => (prev ? { ...prev, fields: prev.fields + count } : prev));
+      setAiTouched((prev) => new Set(prev).add(name));
+    } else if (event === "done") {
+      setGenerateInfo((prev) => ({
+        fields: prev?.fields ?? 0,
+        sampledRows: prev?.sampledRows ?? 0,
+        method: prev?.method ?? "none",
+        governed: prev?.governed ?? [],
+        warnings: prev?.warnings ?? [],
+        skipped: data.skipped_count ?? 0,
+        done: true,
+      }));
+    } else if (event === "error") {
+      setGenerateError(data.message ?? "Generation failed");
+    }
+  }
+
+  /** Whole table: every empty field (or every field with "Overwrite existing"). */
   async function handleGenerateWithAI() {
     setGenerating(true);
     setGenerateError(null);
-    setGenerateSummary(null);
+    setGenerateInfo(null);
     try {
       await postEventStream(
         postGenerateAnnotations,
@@ -1762,23 +2042,7 @@ function TableAnnotationView({
           table_name: table.name,
           overwrite: overwriteExisting,
         },
-        (event, data) => {
-          if (event === "table_description") {
-            setTableDesc(data.description ?? "");
-          } else if (event === "column") {
-            setAnnotationDrafts((p) => ({
-              ...p,
-              [data.column_name]: data.annotation ?? "",
-            }));
-          } else if (event === "done") {
-            setGenerateSummary({
-              generated: data.generated_count ?? 0,
-              skipped: data.skipped_count ?? 0,
-            });
-          } else if (event === "error") {
-            setGenerateError(data.message ?? "Generation failed");
-          }
-        },
+        (event, data) => applyGeneratedEvent(event, data, overwriteExisting, overwriteExisting),
       );
     } catch (err) {
       setGenerateError(
@@ -1789,7 +2053,9 @@ function TableAnnotationView({
     }
   }
 
-  /** Per-row "regenerate with AI" icon — same pipeline as handleGenerateWithAI, scoped to one column. */
+  /** Per-row "regenerate with AI" icon — one column. Its description is always
+   *  replaced (clicking the icon is the request); its structured fields only
+   *  where empty, unless "Overwrite existing" is ticked. */
   async function handleGenerateColumn(columnName: string) {
     setGeneratingColumn(columnName);
     setGenerateError(null);
@@ -1800,19 +2066,10 @@ function TableAnnotationView({
           datasource_id: source.id,
           schema_name: schema,
           table_name: table.name,
-          overwrite: true,
+          overwrite: overwriteExisting,
           column_name: columnName,
         },
-        (event, data) => {
-          if (event === "column") {
-            setAnnotationDrafts((p) => ({
-              ...p,
-              [data.column_name]: data.annotation ?? "",
-            }));
-          } else if (event === "error") {
-            setGenerateError(data.message ?? "Generation failed");
-          }
-        },
+        (event, data) => applyGeneratedEvent(event, data, true, overwriteExisting),
       );
     } catch (err) {
       setGenerateError(
@@ -1955,10 +2212,7 @@ function TableAnnotationView({
             </span>
           </div>
         </div>
-        <div
-          className="row"
-          style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}
-        >
+        <div className="header-actions">
           {/* Schema drift banner (US 116892) — derived from annotData, no
               extra network call. is_stale takes priority over needs_review:
               a dropped table has nothing left to "review", it's just gone.
@@ -1998,13 +2252,6 @@ function TableAnnotationView({
               ⚠ {saveError}
             </span>
           )}
-          {generateSummary && (
-            <span className="pill pill-green" style={{ padding: "6px 12px" }}>
-              <Icon name="check" size={13} />
-              Generated {generateSummary.generated}, skipped{" "}
-              {generateSummary.skipped}
-            </span>
-          )}
           {generateError && (
             <span
               className="pill pill-red"
@@ -2013,6 +2260,54 @@ function TableAnnotationView({
               ⚠ {generateError}
             </span>
           )}
+
+          {/* Single-table portability (2026-10-27): the schema export/import
+              narrowed to this table, plus the DDL-comment import. Export is
+              read-only; the two imports write, so they need the edit role.
+              A dropped table cannot take new annotations. */}
+          <div className="btn-cluster">
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={handleExportTable}
+              disabled={exportingTable}
+              title="Download this table's annotations as a JSON file"
+            >
+              <Icon name="download" size={14} />
+              {exportingTable ? "Exporting…" : "Export"}
+            </button>
+            {canEdit && !tableIsStale && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => startTableImport("file")}
+                title="Load this table's annotations from an exported file — with a preview of what changes"
+              >
+                <Icon name="arrowUp" size={14} />
+                Import
+              </button>
+            )}
+            {canEdit && !tableIsStale && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => startTableImport("comments")}
+                title="Copy this table's DDL column comments into the column annotations"
+              >
+                <Icon name="doc" size={14} />
+                From comments
+              </button>
+            )}
+            <input
+              ref={tableImportInputRef}
+              type="file"
+              accept="application/json,.json"
+              onChange={handleTableFilePicked}
+              hidden
+            />
+          </div>
+
+          <div className="btn-cluster">
           {canGenerate && (
             <>
               <label
@@ -2053,8 +2348,94 @@ function TableAnnotationView({
             <Icon name="check" size={14} />
             {saving ? "Saving…" : "Save annotations"}
           </button>
+          </div>
         </div>
       </div>
+
+      {/* AI suggestions are drafts until Save — say so, and say what the
+          model was (and was not) shown. */}
+      {generateInfo?.done && (
+        <div className="inline-banner info" style={{ marginBottom: 16 }}>
+          <Icon name="sparkle" size={15} />
+          <div style={{ flex: 1 }}>
+            <div>
+              {generateInfo.fields > 0 ? (
+                <>
+                  AI filled <b>{generateInfo.fields}</b> field{generateInfo.fields === 1 ? "" : "s"}
+                  {generateInfo.sampledRows > 0
+                    ? ` using a sample of ${generateInfo.sampledRows.toLocaleString()} rows${
+                        generateInfo.method === "first_rows" ? " (first rows, not random)" : ""
+                      }`
+                    : " from column names and types only"}
+                  . Nothing is saved yet — review the highlighted columns, then press Save annotations.
+                </>
+              ) : (
+                <>AI had nothing to add{generateInfo.skipped ? ` — ${generateInfo.skipped} columns were already complete` : ""}.</>
+              )}
+            </div>
+            {generateInfo.governed.length > 0 && (
+              <div className="field-hint" style={{ marginTop: 4 }}>
+                Values withheld for {generateInfo.governed.length} governed column
+                {generateInfo.governed.length === 1 ? "" : "s"} (PII / confidential — statistics only):{" "}
+                <span className="mono">{generateInfo.governed.slice(0, 8).join(", ")}</span>
+                {generateInfo.governed.length > 8 ? " …" : ""}
+              </div>
+            )}
+            {generateInfo.warnings.map((w) => (
+              <div key={w} className="field-hint" style={{ marginTop: 4 }}>{w}</div>
+            ))}
+          </div>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setGenerateInfo(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Unsaved edits would be overwritten when the import reloads the table. */}
+      {confirmDiscard && (
+        <ConfirmModal
+          title="Unsaved changes"
+          message={
+            <>
+              This table has edits that are not saved yet. Importing reloads the table&apos;s annotations
+              afterwards, and those edits will be lost. Save first, or continue without them.
+            </>
+          }
+          confirmLabel="Continue without saving"
+          cancelLabel="Keep editing"
+          onConfirm={() => {
+            const kind = confirmDiscard;
+            setConfirmDiscard(null);
+            openTableImport(kind);
+          }}
+          onCancel={() => setConfirmDiscard(null)}
+        />
+      )}
+
+      {pendingTableImport && (
+        <TableAnnotationImportModal
+          datasourceId={source.id}
+          schema={schema}
+          tableName={table.name}
+          file={pendingTableImport}
+          onClose={() => setPendingTableImport(null)}
+          onDone={() => {
+            // Reseeds every draft from the imported state (the annData effect).
+            void mutateAnnotations();
+            void mutateRelationships();
+          }}
+        />
+      )}
+
+      {showCommentImport && (
+        <ColumnCommentImportModal
+          datasourceId={source.id}
+          schema={schema}
+          tableName={table.name}
+          onClose={() => setShowCommentImport(false)}
+          onDone={() => void mutateAnnotations()}
+        />
+      )}
 
       {/* Table description */}
       <div className={generating ? "ai-border-wrapper" : ""}>
@@ -2108,12 +2489,19 @@ function TableAnnotationView({
               />
             )}
           </div>
-          {!metaLoading && !metaError && <details style={{ marginTop: 16 }}>
-            <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 13 }}>Structured table metadata</summary>
-            <StructuredAnnotationEditor kind="table" draft={tableMetadataDraft}
-              disabled={!canEdit || tableIsStale || saving}
-              onChange={patch => setTableMetadataDraft(prev => ({ ...prev, ...patch }))} />
-          </details>}
+          {!metaLoading && !metaError && (
+            <div style={{ marginTop: 16 }}>
+              <MetadataAccordion
+                kind="table"
+                title="Structured table metadata"
+                draft={tableMetadataDraft}
+                open={openMeta.has(TABLE_META)}
+                onToggle={() => toggleMeta(TABLE_META)}
+                disabled={!canEdit || tableIsStale || saving}
+                onChange={patch => setTableMetadataDraft(prev => ({ ...prev, ...patch }))}
+              />
+            </div>
+          )}
         </div>
       </div>
 
@@ -2131,7 +2519,26 @@ function TableAnnotationView({
         >
           Relationships ({tableRelationships.length})
         </button>
+        {lookupSource && (
+          <button
+            className={`tab${activeTab === "data" ? " active" : ""}`}
+            onClick={() => setActiveTab("data")}
+            title="Browse this lookup table's rows and annotate them"
+          >
+            Data
+          </button>
+        )}
       </div>
+
+      {activeTab === "data" && lookupSource && (
+        <LookupDataGrid datasourceId={source.id} schema={schema} source={lookupSource} canEdit={canEdit} />
+      )}
+      {activeTab === "data" && !lookupSource && (
+        <div className="card card-pad muted" style={{ fontSize: 13 }}>
+          {table.name} is not a declared lookup table. Declare it on the Code Annotations tab to browse and
+          annotate its rows.
+        </div>
+      )}
 
       {/* ── Columns tab ── */}
       {activeTab === "columns" && (
@@ -2176,6 +2583,30 @@ function TableAnnotationView({
             !metaError &&
             (columnMeta.length > 0 || staleOnlyColumns.length > 0) && (
               <div className={generating ? "ai-border-wrapper" : ""}>
+                {/* Open or close every column's structured-metadata card at
+                    once — handy when reviewing a whole table. */}
+                {columnMeta.length > 0 && (
+                  <div className="row" style={{ justifyContent: "flex-end", gap: 6, marginBottom: 8 }}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() =>
+                        setOpenMeta((prev) => new Set([...prev, ...columnMeta.map((c) => c.name)]))
+                      }
+                    >
+                      <Icon name="chevronD" size={13} /> Expand all metadata
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() =>
+                        setOpenMeta((prev) => new Set([...prev].filter((k) => k === TABLE_META)))
+                      }
+                    >
+                      <Icon name="chevronR" size={13} /> Collapse all
+                    </button>
+                  </div>
+                )}
                 {/* .table-scroll, not overflow:hidden. Six columns (three of
                   them fixed-width) have a real minimum readable width, so
                   below ~900px the table must SCROLL inside the card. With
@@ -2217,9 +2648,14 @@ function TableAnnotationView({
                         // from the fetched annotation row, not the editable drafts.
                         const rowNeedsReview =
                           annotationByColumn[col.name]?.needs_review;
+                        const metaDraft = columnMetadataDrafts[col.name] ?? annotationMetadataDraft();
+                        const metaOpen = openMeta.has(col.name);
                         return (
+                          // A Fragment so an open metadata card can render as
+                          // a FULL-WIDTH row under its column, instead of
+                          // being squeezed into the Annotation cell.
+                          <Fragment key={col.name}>
                           <tr
-                            key={col.name}
                             className={
                               generatingColumn === col.name
                                 ? "annot-row-generating"
@@ -2341,16 +2777,20 @@ function TableAnnotationView({
                                   </button>
                                 )}
                               </div>
-                              <details style={{ marginTop: 8, minWidth: 260 }}>
-                                <summary style={{ cursor: "pointer", fontSize: 12, color: "var(--text-secondary)" }}>
-                                  Structured metadata
-                                </summary>
-                                <StructuredAnnotationEditor kind="column" draft={columnMetadataDrafts[col.name] ?? annotationMetadataDraft()}
-                                  disabled={!canEdit || saving}
-                                  onChange={patch => setColumnMetadataDrafts(prev => ({ ...prev,
-                                    [col.name]: { ...(prev[col.name] ?? annotationMetadataDraft()), ...patch },
-                                  }))} />
-                              </details>
+                              <MetadataToggleChip
+                                draft={metaDraft}
+                                open={metaOpen}
+                                onToggle={() => toggleMeta(col.name)}
+                              />
+                              {aiTouched.has(col.name) && (
+                                <span
+                                  className="pill pill-blue"
+                                  style={{ marginLeft: 6, fontSize: 10.5 }}
+                                  title="Filled by Generate with AI — not saved yet"
+                                >
+                                  AI · unsaved
+                                </span>
+                              )}
                             </td>
                             <td style={{ textAlign: "center" }}>
                               {/* PII flag toggle — persisted via the same "Save annotations"
@@ -2443,6 +2883,24 @@ function TableAnnotationView({
                               )}
                             </td>
                           </tr>
+                          {metaOpen && (
+                            <tr className="meta-row">
+                              <td colSpan={7}>
+                                <MetadataAccordion
+                                  kind="column"
+                                  title={<>Structured metadata — <span className="mono">{col.name}</span></>}
+                                  draft={metaDraft}
+                                  open
+                                  onToggle={() => toggleMeta(col.name)}
+                                  disabled={!canEdit || saving}
+                                  onChange={patch => setColumnMetadataDrafts(prev => ({ ...prev,
+                                    [col.name]: { ...(prev[col.name] ?? annotationMetadataDraft()), ...patch },
+                                  }))}
+                                />
+                              </td>
+                            </tr>
+                          )}
+                          </Fragment>
                         );
                       })}
                       {/* Stale columns (US 116892) — dropped from the live
@@ -3008,8 +3466,11 @@ function DataSourcePageInner() {
   // Columns/Relationships inside the annotation view. Its own param so it
   // can't collide with the browser's `tab`.
   const subParam = searchParams.get("sub");
-  const activeSubTab: "columns" | "relationships" =
-    subParam === "relationships" ? subParam : "columns";
+  const activeSubTab: TableSubTab =
+    subParam === "relationships" || subParam === "data" ? subParam : "columns";
+  // The lookup table open in the Code Annotations tab (0026) — its own param, so
+  // it cannot collide with `table` (the schema browser's annotation view).
+  const lookupParam = searchParams.get("lookup");
   // Parsed defensively — a hand-edited or stale URL ("?page=abc" or "?page=0")
   // must fall back to page 1 rather than rendering an empty/NaN slice.
   const pageParam = searchParams.get("page");
@@ -3059,6 +3520,7 @@ function DataSourcePageInner() {
         tab?: string | null;
         sub?: string | null;
         page?: string | null;
+        lookup?: string | null;
       },
       opts?: { replace?: boolean },
     ) => {
@@ -3283,7 +3745,7 @@ function DataSourcePageInner() {
       // longer exists and renders the "no longer available" notice.
       if (selectedSource?.id === source.id) {
         setNav(
-          { ds: null, table: null, tab: null, sub: null },
+          { ds: null, table: null, tab: null, sub: null, lookup: null },
           { replace: true },
         );
       }
@@ -3318,7 +3780,7 @@ function DataSourcePageInner() {
       <TableBrowserView
         source={selectedSource}
         onBack={() =>
-          setNav({ ds: null, table: null, tab: null, sub: null, page: null })
+          setNav({ ds: null, table: null, tab: null, sub: null, page: null, lookup: null })
         }
         onRetested={handleRetested}
         onTableSelected={(obj) => {
@@ -3333,7 +3795,14 @@ function DataSourcePageInner() {
         tab={activeTab}
         onTabChange={(next) =>
           // replace, not push — see setNav's note on Back-button behaviour.
-          setNav({ tab: next === "tables" ? null : next }, { replace: true })
+          // An open lookup grid belongs to the Code Annotations tab only.
+          setNav({ tab: next === "tables" ? null : next, lookup: null }, { replace: true })
+        }
+        lookup={activeTab === "codes" ? lookupParam : null}
+        onLookupChange={(next) =>
+          // push when OPENING a lookup (a real drill-down step Back should
+          // undo), replace when closing it.
+          setNav({ lookup: next }, { replace: next === null })
         }
         page={activeTablesPage}
         onPageChange={(next) =>

@@ -91,7 +91,9 @@ def select_values_for_prompt(
     tokens = question_tokens(question)
     matched: list[dict[str, str]] = []
     for v in values:
-        label = (v.get("label") or "").lower()
+        # A row annotation's note (0026) is matched too — it holds the words
+        # the organisation actually uses for the code.
+        label = ((v.get("label") or "") + " " + (v.get("note") or "")).lower()
         if v.get("code") in pinned or any(t in label for t in tokens):
             matched.append(v)
     # Pinned codes first so the cap can never drop them.
@@ -154,7 +156,13 @@ def build_domain_document(
     values: list[dict[str, str]],
 ) -> str:
     """The exact text embedded for one domain (plan §B1 format)."""
-    labels = [v.get("label") or "" for v in values]
+    # Notes (0026 row annotations) join their label so a domain is retrievable
+    # by the organisation's own wording. No note -> the label alone, which
+    # keeps every pre-0026 document byte-identical (no needless re-embed).
+    labels = [
+        (v.get("label") or "") + (f" ({v['note']})" if v.get("note") else "")
+        for v in values
+    ]
     shown = labels[:DOC_MAX_LABELS]
     more = "" if len(labels) <= DOC_MAX_LABELS else f", ... ({len(labels) - DOC_MAX_LABELS} more)"
     return "\n".join([
@@ -207,8 +215,12 @@ def render_code_domain_block(
                 f"UPPER({d['table']}.{d['label_column']}) LIKE '%...%' rather than guessing codes)"
             )
         if shown:
+            # A value's `note` is the annotation of its source row (0026) —
+            # rendered inline so the model reads the steward's meaning right
+            # next to the code it explains.
             lines.append("VALUES (code = label): " + "; ".join(
-                f"{v['code']} = {v.get('label') or ''}" for v in shown
+                f"{v['code']} = {v.get('label') or ''}" + (f" [{v['note']}]" if v.get("note") else "")
+                for v in shown
             ))
         else:
             lines.append("VALUES: (no label matched the question)")
@@ -248,3 +260,141 @@ def render_resolved_terms_block(terms: list[dict[str, Any]], schema_name: str) -
 def _sql_literal(value: Any) -> str:
     """Single-quoted SQL literal with embedded quotes doubled (display only)."""
     return "'" + str(value).replace("'", "''") + "'"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Annotated lookup ROWS (0026) — the structure-free grounding unit
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Non-key snapshot columns shown per row, and the per-value cap. A row's job in
+# the document is to be FOUND by its meaning; the annotation carries that, the
+# other columns only add the identifying words a user might type.
+ROW_DOC_MAX_EXTRA_COLUMNS = 8
+ROW_DOC_VALUE_MAX = 60
+# A fingerprint key is the whole row; only this many of its columns are shown
+# as "the key" in the prompt (the rest add nothing the model can join on).
+ROW_KEY_DISPLAY_MAX = 3
+
+
+def _short(v: Any, limit: int = ROW_DOC_VALUE_MAX) -> str:
+    s = "" if v is None else str(v)
+    return s if len(s) <= limit else s[: limit - 1] + "…"
+
+
+def display_key(row_key: dict[str, Any], key_kind: str, code_column: str | None) -> list[tuple[str, Any]]:
+    """
+    The (column, value) pairs that IDENTIFY a row in prompt text. A real key
+    (declared or primary) is shown whole. A fingerprint is the entire row, so
+    the declared code column is preferred, else its first few columns.
+    """
+    items = list((row_key or {}).items())
+    if key_kind != "fingerprint":
+        return items
+    if code_column:
+        hit = [(k, v) for k, v in items if k.upper() == code_column.upper()]
+        if hit:
+            return hit
+    return items[:ROW_KEY_DISPLAY_MAX]
+
+
+def build_row_document(
+    *,
+    table: str,
+    row_key: dict[str, Any],
+    key_kind: str,
+    code_column: str | None,
+    label_column: str | None,
+    snapshot: dict[str, Any],
+    annotation: str,
+    synonyms: list[str] | None,
+) -> str:
+    """
+    The exact text embedded (and lexically indexed) for one annotated row.
+
+    The annotation and synonyms lead, deliberately: they are the human signal
+    and the reason the row is indexed at all. Snapshot values follow so a
+    question naming the row's own label or code still finds it.
+    """
+    key = display_key(row_key, key_kind, code_column)
+    key_cols = {k.upper() for k, _ in key}
+    lines = [
+        f"LOOKUP ROW: {table}",
+        f"MEANING: {annotation.strip()}",
+    ]
+    if synonyms:
+        lines.append("ALSO CALLED: " + ", ".join(synonyms))
+    lines.append("KEY: " + ", ".join(f"{k} = {_short(v)}" for k, v in key))
+    label = None
+    if label_column:
+        label = next((v for k, v in (snapshot or {}).items() if k.upper() == label_column.upper()), None)
+        if label:
+            lines.append(f"LABEL: {_short(label)}")
+    extra = [
+        (k, v) for k, v in (snapshot or {}).items()
+        if v not in (None, "") and k.upper() not in key_cols
+        and not (label_column and k.upper() == label_column.upper())
+    ][:ROW_DOC_MAX_EXTRA_COLUMNS]
+    if extra:
+        lines.append("OTHER VALUES: " + "; ".join(f"{k} = {_short(v)}" for k, v in extra))
+    return "\n".join(lines)
+
+
+def row_join_hint(table: str, source: dict[str, Any], key: list[tuple[str, Any]]) -> str:
+    """
+    How a referencing table matches this row, as far as the declaration says.
+
+      category + concatenated : <table>.<disc> || <table>.<code> = <referencing column>
+      parts (composite key)   : one equality per key column
+      otherwise               : the key column(s) equal the referencing column(s)
+    """
+    disc = source.get("discriminator_column")
+    code = source.get("code_column")
+    fmt = source.get("reference_format") or "code_only"
+    if disc and code and fmt == "concatenated":
+        return f"{table}.{disc} || {table}.{code} = <referencing column>"
+    cols = [k for k, _ in key]
+    if fmt == "parts" or len(cols) > 1:
+        return " AND ".join(f"{table}.{c} = <referencing {c}>" for c in cols)
+    if code:
+        return f"{table}.{code} = <referencing column>"
+    return f"{table}.{cols[0]} = <referencing column>" if cols else ""
+
+
+def render_code_row_block(rows: list[dict[str, Any]], schema_name: str) -> str:
+    """
+    The "### CODE VALUES" prompt block for retrieved annotated rows, grouped
+    per table. Each entry: table, source (declaration view), row_key,
+    key_kind, snapshot, annotation, synonyms. Returns "" for no rows, so the
+    prompt is byte-identical when nothing matched.
+    """
+    if not rows:
+        return ""
+    lines = [
+        "### CODE VALUES — annotated lookup rows relevant to this question",
+        "-- A data steward wrote each meaning. Use these exact key values; never invent a code.",
+    ]
+    by_table: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        by_table.setdefault(r["table"], []).append(r)
+    for table, items in by_table.items():
+        source = items[0].get("source") or {}
+        label_col = source.get("label_column")
+        first_key = display_key(items[0]["row_key"], items[0]["key_kind"], source.get("code_column"))
+        lines.append("")
+        lines.append(f"TABLE {schema_name}.{table}")
+        hint = row_join_hint(table, source, first_key)
+        if hint:
+            lines.append(f"JOIN: {hint}")
+        for r in items:
+            key = display_key(r["row_key"], r["key_kind"], source.get("code_column"))
+            key_txt = ", ".join(f"{k} = {_sql_literal(v) if v is not None else 'NULL'}" for k, v in key)
+            label = None
+            if label_col:
+                label = next((v for k, v in (r.get("snapshot") or {}).items() if k.upper() == label_col.upper()), None)
+            entry = f"{key_txt}" + (f"  ({_short(label)})" if label else "")
+            lines.append(entry)
+            meaning = r["annotation"].strip().replace("\n", " ")
+            if r.get("synonyms"):
+                meaning += "  [also called: " + ", ".join(r["synonyms"]) + "]"
+            lines.append(f"   -- meaning: {meaning}")
+    return "\n".join(lines) + "\n"

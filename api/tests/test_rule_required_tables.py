@@ -206,7 +206,7 @@ def test_export_round_trips_required_tables():
                                                  datasource_name="X", engine="oracle", schema_name="S",
                                                  query_rules=[row])
     doc = AnnotationExport.model_validate(env)
-    assert doc.format_version == 6 and doc.query_rules[0].required_tables == ["HOL"]
+    assert doc.format_version == 7 and doc.query_rules[0].required_tables == ["HOL"]
 
 
 def test_import_removes_unknown_required_tables_but_keeps_the_rule():

@@ -110,8 +110,12 @@ def test_runtime_instructions_are_stripped_before_embedding(annotation, expected
 def test_the_document_excludes_runtime_instructions():
     """They are for the SQL model reading the DDL; in a vector they are noise —
     identical across tables, pulling every vector toward one centroid."""
-    src = inspect.getsource(cb._build_table_document)
-    assert "strip_runtime_instructions(col" in src
+    # The column text is built by column_document_text (2026-10-27: legacy
+    # annotation, else the structured business description), which strips the
+    # markers from both sources.
+    assert "column_document_text(col" in inspect.getsource(cb._build_table_document)
+    helper = inspect.getsource(cb.column_document_text)
+    assert helper.count("strip_runtime_instructions(") >= 2
 
 
 def test_the_ddl_still_shows_them():

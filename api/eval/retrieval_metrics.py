@@ -34,7 +34,7 @@ RECALL_KS = (5, 8, 12)
 # required_tables. They carry their real position as `final_rank` (13+), so
 # rank-based Recall@K counts them where they sit and `selected_recall` counts
 # them as having reached the prompt.
-APPEND_REASONS = ("code_domain_append", "rule_required_append")
+APPEND_REASONS = ("code_domain_append", "code_row_append", "rule_required_append")
 
 
 def _ranks(retrieval_trace: list[dict[str, Any]],
@@ -173,6 +173,8 @@ def compute_all(fp: Footprint, state: dict[str, Any]) -> dict[str, Any]:
         "gold_table_ranks": {t: _best_rank(t, fp, ranks) for t in sorted(fp.tables)},
         "missing_tables": missing,
         "code_domain_hits": [h.get("discriminator_value") for h in state.get("code_domain_hits") or []],
+        # Annotated lookup rows (0026): table + evidence channel per hit.
+        "code_row_hits": [f"{h.get('table')}:{h.get('reason')}" for h in state.get("code_row_hits") or []],
         "resolved_terms": [t.get("keyword") for t in state.get("resolved_terms") or []],
         "appended_tables": [r["table"] for r in trace if r.get("reason") in APPEND_REASONS],
         **column_search_metrics(fp, state.get("column_retrieval")),

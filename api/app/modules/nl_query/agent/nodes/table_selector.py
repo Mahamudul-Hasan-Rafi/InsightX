@@ -446,7 +446,8 @@ def _without_grounding(result: dict[str, Any]) -> dict[str, Any]:
     """
     out = dict(result)
     out.update(code_domain_context="", code_domain_hits=[],
-               resolved_terms_context="", resolved_terms=[])
+               resolved_terms_context="", resolved_terms=[],
+               code_row_context="", code_row_hits=[])
     return out
 
 
@@ -492,19 +493,32 @@ async def _with_value_grounding(
 
     selected = list(result.get("selected_tables") or [])
     trace = list(result.get("retrieval_trace") or [])
+    # Tables pulled in ONLY by an annotated lookup row (0026) are traced
+    # separately from domain/term appends, so retrieval-only runs can measure
+    # the row channel on its own.
+    domain_tables = {h["table"].upper() for h in grounding.code_domain_hits} | \
+                    {t["table"].upper() for t in grounding.resolved_terms}
     for t in grounding.appended_tables:
         if t not in selected:
             # Appended AFTER the semantic top-k — a ranked table is never evicted.
             selected.append(t)
+            reason = "code_domain_append" if t.upper() in domain_tables else "code_row_append"
             trace.append({"table": t, "dense_rank": None, "final_rank":len(selected), "similarity": None,
-                          "included": True, "reason": "code_domain_append"})
+                          "included": True, "reason": reason})
 
     out = dict(result)
     out.update({
         "selected_tables":        selected,
         "retrieval_trace":        trace,
-        "code_domain_context":    grounding.code_domain_context,
+        # The annotated-row block (0026) is rendered DIRECTLY AFTER the domain
+        # block inside code_domain_context, so every consumer of that field —
+        # build_sql_prompt, the SQL preview, eval harnesses — carries it with
+        # no new parameter. Both are "" when nothing matched, so a datasource
+        # without lookup metadata keeps a byte-identical prompt.
+        "code_domain_context":    grounding.code_domain_context + grounding.code_row_context,
         "code_domain_hits":       grounding.code_domain_hits,
+        "code_row_context":       grounding.code_row_context,
+        "code_row_hits":          grounding.code_row_hits,
         "resolved_terms_context": grounding.resolved_terms_context,
         "resolved_terms":         grounding.resolved_terms,
     })

@@ -247,13 +247,18 @@ ANNOTATION_EXPORT_FORMAT = "insightx.annotations"
 # silently drop every rule's required tables — the version check makes it
 # refuse instead. v1-v5 stay importable; a v5 file's rules simply carry no
 # required_tables key (merge keeps the stored list, create stores none).
-ANNOTATION_EXPORT_VERSION = 6
+# v7 (2026-10-26) ADDS the top-level `code_lookups` array: declared lookup
+# tables (structure hints) with their ROW annotations, keyed by row_key — never
+# ids, snapshots or vectors, which are rebuilt from the TARGET on its next
+# "Index code domains". Same contract as v5/v6: an older server refuses the
+# file rather than silently dropping the lookups. v1-v6 stay importable.
+ANNOTATION_EXPORT_VERSION = 7
 
 # Versions this server can READ. A file from the future is refused outright
 # rather than best-effort parsed — a hypothetical v3 that renamed `annotation`
 # to `text` would otherwise import several hundred blank columns and report
 # success, which is the one failure mode this feature must not have.
-SUPPORTED_IMPORT_VERSIONS = frozenset({1, 2, 3, 4, 5, 6})
+SUPPORTED_IMPORT_VERSIONS = frozenset({1, 2, 3, 4, 5, 6, 7})
 
 # Structural caps — see AnnotationExport._within_structural_limits.
 MAX_EXPORT_TABLES = 5_000
@@ -326,6 +331,9 @@ class ExportSource(BaseModel):
     datasource_name: Optional[str] = None
     engine:          Optional[str] = None
     schema_name:     Optional[str] = None
+    # Set on a single-table export (2026-10-27). Provenance only, like the rest
+    # of this block: a table import targets the URL's table, never this name.
+    table_name:      Optional[str] = None
 
 
 class ExportedQueryRule(BaseModel):
@@ -349,11 +357,40 @@ class ExportedQueryRule(BaseModel):
     priority:       int = 100
 
 
+class ExportedRowAnnotation(BaseModel):
+    """One annotated lookup row (format v7) — identity + human content only."""
+    row_key:    dict[str, Optional[str]]
+    key_kind:   Literal["pk", "declared", "fingerprint"] = "pk"
+    annotation: str = Field(min_length=1, max_length=2000)
+    synonyms:   Optional[list[str]] = None
+
+
+class ExportedCodeLookup(BaseModel):
+    """
+    One declared lookup table (format v7). Every structure field is optional,
+    exactly as in the Code Domains tab; full validation (identifiers, hint
+    consistency, columns existing in the TARGET) runs at import time with the
+    API's own schema, so one bad declaration is skipped and reported.
+    """
+    table_name:           str = Field(min_length=1, max_length=255)
+    key_columns:          Optional[list[str]] = None
+    code_column:          Optional[str] = None
+    label_column:         Optional[str] = None
+    discriminator_column: Optional[str] = None
+    parent_column:        Optional[str] = None
+    root_markers:         Optional[list[Optional[str]]] = None
+    row_filters:          Optional[list[dict[str, str]]] = None
+    reference_format:     str = "code_only"
+    row_annotations:      list[ExportedRowAnnotation] = Field(default_factory=list)
+
+
 class ExportCounts(BaseModel):
     tables:        int = 0
     columns:       int = 0
     relationships: int = 0
     query_rules:   int = 0
+    code_lookups:  int = 0
+    code_row_annotations: int = 0
 
 
 class AnnotationExport(BaseModel):
@@ -379,6 +416,10 @@ class AnnotationExport(BaseModel):
     # leaves the target's rules alone; [] means "the source had none", so
     # `replace` clears the target's rules for the schema.
     query_rules:    Optional[list[ExportedQueryRule]] = None
+    # Format v7. Same None-vs-[] contract as query_rules: absent (v1-v6) means
+    # "this file says nothing about lookup tables", so `replace` leaves the
+    # target's declarations alone; [] means "the source declared none".
+    code_lookups:   Optional[list[ExportedCodeLookup]] = None
 
     @model_validator(mode="before")
     @classmethod
@@ -502,6 +543,13 @@ class ImportAnnotationsResponse(BaseModel):
     # "Title: T1, T2" for rule-required tables this database does not have —
     # removed from that rule's list; the rule itself is kept (format v6).
     skipped_rule_required_tables: list[str] = Field(default_factory=list)
+    # Declared lookup tables + their row annotations (format v7).
+    code_lookups_created:          int = 0
+    code_lookups_updated:          int = 0
+    code_lookups_deleted:          int = 0
+    code_row_annotations_imported: int = 0
+    # "TABLE (reason)" for every lookup declaration NOT imported.
+    skipped_code_lookups:          list[str] = Field(default_factory=list)
     # True when a name list above was capped. The COUNTS stay exact — a
     # 2,000-column mismatch must not produce a megabyte of JSON.
     skipped_truncated: bool = False
@@ -512,6 +560,136 @@ class ImportAnnotationsResponse(BaseModel):
     # and `warnings` says so.
     validated_against_live_schema: bool = False
     warnings: list[str] = Field(default_factory=list)
+
+
+class TableColumnChange(BaseModel):
+    """One column of a single-table import diff."""
+    column_name: str
+    # new       — no stored annotation row; the file's content creates one
+    # changed   — `fields` lists what the import alters
+    # unchanged — the file adds nothing the column does not already have
+    # cleared   — replace mode only: annotated here, absent from the file
+    status: Literal["new", "changed", "unchanged", "cleared"]
+    fields: list[str] = Field(default_factory=list)
+
+
+class TableColumnDiff(BaseModel):
+    """
+    Single-table import: how the file's columns line up with the target table.
+    Extra and missing columns are the normal case when moving annotations
+    between two versions of a table, so they are reported, never fatal.
+    """
+    matched:           int = 0
+    # File columns the target table does not have — skipped, never written.
+    extra_in_file:     list[str] = Field(default_factory=list)
+    # Target columns the file says nothing about — left alone in merge,
+    # cleared in replace (those appear in `changes` with status "cleared").
+    missing_from_file: list[str] = Field(default_factory=list)
+    # "FILE_NAME -> LIVE_NAME": matched case-insensitively (e.g. an Oracle
+    # export imported into PostgreSQL) and written under the live casing.
+    case_remapped:     list[str] = Field(default_factory=list)
+    # File columns matching several live columns case-insensitively — skipped
+    # rather than guessed at.
+    ambiguous:         list[str] = Field(default_factory=list)
+    new:       int = 0
+    changed:   int = 0
+    unchanged: int = 0
+    cleared:   int = 0
+    changes:   list[TableColumnChange] = Field(default_factory=list)
+    # The table's own description / data-quality / structured metadata.
+    table_fields_changed: list[str] = Field(default_factory=list)
+    truncated: bool = False
+
+
+class ImportTableAnnotationsResponse(ImportAnnotationsResponse):
+    """
+    A single-table import. Same counts as a schema import (relationships and the
+    table's lookup declaration travel too) plus the column diff.
+    """
+    table_name:        str
+    # The table the FILE describes. Differs from table_name when a one-table
+    # file is applied to a renamed table (PYEMPMAS_TEST -> PYEMPMAS).
+    source_table_name: str
+    renamed:           bool = False
+    # True for the preview: everything below was computed by running the real
+    # import inside a savepoint that was then rolled back.
+    dry_run:           bool = False
+    column_diff:       TableColumnDiff = Field(default_factory=TableColumnDiff)
+
+
+# ── Import from column comments (2026-10-27) ─────────────────────────────────
+
+CommentImportMode = Literal["fill_empty", "overwrite"]
+
+
+class ColumnCommentPreviewRequest(BaseModel):
+    # None = the whole schema. A list scopes the run (the table view sends one
+    # name); names are matched case-insensitively against the dictionary.
+    table_names: Optional[list[str]] = Field(default=None, max_length=5000)
+
+
+class ColumnCommentKey(BaseModel):
+    table_name:  str = Field(min_length=1, max_length=255)
+    column_name: str = Field(min_length=1, max_length=255)
+
+
+class ColumnCommentImportRequest(ColumnCommentPreviewRequest):
+    mode: CommentImportMode = "fill_empty"
+    # "Choose columns" (2026-10-27): when present, exactly these columns are
+    # written (a listed conflict is overwritten) and `mode` is ignored.
+    columns: Optional[list[ColumnCommentKey]] = Field(default=None, max_length=5000)
+
+
+class ColumnCommentItem(BaseModel):
+    table_name:  str
+    column_name: str
+    status:      Literal["fill", "conflict", "same", "stale"]
+    comment:     str
+    current:     Optional[str] = None
+
+
+class ColumnCommentTableCount(BaseModel):
+    table_name: str
+    fill:     int = 0
+    conflict: int = 0
+    same:     int = 0
+    stale:    int = 0
+
+
+class ColumnCommentPreviewResponse(BaseModel):
+    datasource_id: str
+    schema_name:   str
+    comments_found: int = 0
+    fill:     int = 0
+    conflict: int = 0
+    same:     int = 0
+    stale:    int = 0
+    # None when the live column list could not be read alongside the comments.
+    live_columns:            Optional[int] = None
+    columns_without_comment: Optional[int] = None
+    tables: list[ColumnCommentTableCount] = Field(default_factory=list)
+    # Tables outside the NL-to-SQL index today that a fill would bring in.
+    tables_newly_indexable: list[str] = Field(default_factory=list)
+    # Conflicts first, then fills, capped (counts above stay exact).
+    items: list[ColumnCommentItem] = Field(default_factory=list)
+    items_truncated: bool = False
+
+
+class ColumnCommentImportResponse(BaseModel):
+    datasource_id: str
+    schema_name:   str
+    # "selected" when the request listed columns.
+    mode:          Literal["fill_empty", "overwrite", "selected"]
+    columns_created: int = 0
+    columns_updated: int = 0
+    # fill_empty: conflicts where the human-written text was kept.
+    conflicts_kept:  int = 0
+    unchanged:       int = 0
+    skipped_stale:   int = 0
+    # Ticked columns that were no longer writable when the plan was recomputed.
+    skipped_selection: list[str] = Field(default_factory=list)
+    tables_touched:  list[str] = Field(default_factory=list)
+    tables_newly_indexable: list[str] = Field(default_factory=list)
 
 
 class RelationshipResponse(BaseModel):

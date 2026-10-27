@@ -18,6 +18,24 @@ from eval.footprint import Footprint, extract_footprint
 from eval.retrieval_metrics import column_search_metrics
 
 
+def test_structured_only_columns_and_tables_reach_the_document():
+    """2026-10-27: a column/table documented ONLY through structured metadata
+    is no longer a bare name in the document — fallback, never override."""
+    from app.modules.nl_query.context_builder import (
+        column_document_text, column_has_description, effective_table_description,
+    )
+    col = {"column_name": "C", "annotation": None,
+           "business_description": "Working days in the period.", "synonyms": ["paid days", "Days"]}
+    doc = _build_table_document("S", "T", "", [col], [])
+    assert "  - C: Working days in the period. Also called: Days, paid days." in doc
+    assert column_has_description(col)
+    # Legacy text always wins, unchanged.
+    assert column_document_text({**col, "annotation": "Legacy."}) == "Legacy."
+    assert effective_table_description({"description": None, "business_description": "Biz."}) == "Biz."
+    assert effective_table_description({"table_description": "Legacy.", "business_description": "Biz."}) == "Legacy."
+    assert not column_has_description({"annotation": " ", "business_description": None})
+
+
 def test_legacy_heading_and_document_are_unchanged_by_deep_metadata():
     legacy = table_heading("S","T","Employee master.")
     assert table_heading("S","T","Employee master.", {"extended_annotation":"Join SQL", "coverage_note":"warning"}) == legacy

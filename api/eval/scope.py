@@ -21,7 +21,8 @@ def validate_table_index(sources, columns, relationships, index, schema, model,
                          *, normalized: bool, hide_restricted: bool) -> dict:
     """Validate exact current membership, both vector channels and source text."""
     from app.modules.nl_query.context_builder import (
-        _build_table_document, is_indexable_table, table_heading,
+        _build_table_document, column_has_description, effective_table_description,
+        is_indexable_table, table_heading,
     )
     by_table, rels = defaultdict(list), defaultdict(list)
     for col in columns:
@@ -36,8 +37,8 @@ def validate_table_index(sources, columns, relationships, index, schema, model,
     for ft, fc, tt, tc in edges:
         rels[ft].append(dict(from_column=fc, to_table=tt, to_column=tc))
     expected = {r["table_name"]: r for r in sources if not r.get("is_stale") and
-                is_indexable_table(r.get("description"), any(
-                    (c.get("annotation") or "").strip() and not c.get("is_stale")
+                is_indexable_table(effective_table_description(r), any(
+                    column_has_description(c) and not c.get("is_stale")
                     for c in columns if c["table_name"] == r["table_name"]))}
     stored = {r["table_name"]: r for r in index}
     if not expected:
@@ -50,8 +51,10 @@ def validate_table_index(sources, columns, relationships, index, schema, model,
         if row.get("embed_model") != model or not row.get("document_vector") or not row.get("identity_vector"):
             raise ValueError("Evaluation table vectors are missing or have stale model provenance")
         metadata = dict(source) if normalized else None
-        heading = table_heading(schema, name, source.get("description") or "", metadata)
-        document = _build_table_document(schema, name, source.get("description") or "",
+        # Same effective description the indexer uses (legacy text, else the
+        # structured business description).
+        heading = table_heading(schema, name, effective_table_description(source), metadata)
+        document = _build_table_document(schema, name, effective_table_description(source),
                                          by_table[name], rels[name])
         channels = []
         if row.get("heading_text") != heading:

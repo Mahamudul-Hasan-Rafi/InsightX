@@ -147,6 +147,8 @@ def _initial_state(
         "code_domain_hits":       [],
         "resolved_terms_context": "",
         "resolved_terms":         [],
+        "code_row_context":       "",
+        "code_row_hits":          [],
         # Datasource query rules — filled by table_selector_node; "" renders
         # nothing, so a datasource without rules gets the same prompt.
         "query_rules_context":    "",

@@ -210,7 +210,9 @@ def test_export_counts_describe_what_was_actually_written():
         datasource_name="d", engine="e", schema_name="s",
     )
     # query_rules (format v5) is 0: no rules were passed to the envelope.
-    assert envelope["counts"] == {"tables": 1, "columns": 1, "relationships": 1, "query_rules": 0}
+    # code_lookups / code_row_annotations (format v7) are 0 for the same reason.
+    assert envelope["counts"] == {"tables": 1, "columns": 1, "relationships": 1, "query_rules": 0,
+                                  "code_lookups": 0, "code_row_annotations": 0}
 
 
 def test_only_portable_provenances_are_exported():
@@ -470,7 +472,7 @@ def test_round_trip_preserves_format_v2_fields():
     assert doc.relationships[0].join_condition == "cm.PYHDRCDE || cm.PYSOFCDE = e.PYCATCDE"
     # v4 (companion_tables, withdrawn 2026-10-17) is no longer written; v5 added
     # query_rules. The v2 fields above must still round-trip under it.
-    assert doc.format_version == ANNOTATION_EXPORT_VERSION == 6
+    assert doc.format_version == ANNOTATION_EXPORT_VERSION == 7
 
 
 def test_a_v4_file_with_withdrawn_companion_tables_still_imports(caplog):
@@ -516,8 +518,11 @@ def test_a_file_from_the_future_is_refused_not_half_parsed():
     # the check is ">=", not "==".)
     assert max(SUPPORTED_IMPORT_VERSIONS) >= ANNOTATION_EXPORT_VERSION
     assert ANNOTATION_EXPORT_VERSION in SUPPORTED_IMPORT_VERSIONS
-    src = _strip_comments(inspect.getsource(router_mod.import_annotations))
+    # Both import routes (schema and single-table) parse through one helper.
+    src = _strip_comments(inspect.getsource(router_mod._read_annotation_upload))
     assert "SUPPORTED_IMPORT_VERSIONS" in src and "ANNOTATION_EXPORT_FORMAT" in src
+    for fn in (router_mod.import_annotations, router_mod.import_table_annotations):
+        assert "_read_annotation_upload(" in _code_only(inspect.getsource(fn))
 
 
 def test_unknown_extra_keys_are_tolerated():
@@ -617,7 +622,7 @@ def test_import_requires_the_edit_role_and_scopes_per_table():
 
 
 def test_import_enforces_the_upload_size_cap_and_never_touches_disk():
-    src = _strip_comments(inspect.getsource(router_mod.import_annotations))
+    src = _strip_comments(inspect.getsource(router_mod._read_annotation_upload))
     assert "max_upload_size_mb" in src
     for forbidden in ("open(", "write_bytes", "shutil", "secure_files_dir"):
         assert forbidden not in src, "the uploaded dictionary must not be persisted"
@@ -677,7 +682,7 @@ def test_validation_errors_do_not_echo_the_uploaded_bytes():
     plain "that is not JSON". Suppressing the input also keeps the file's
     contents — which describe PII columns — out of an error payload.
     """
-    src = _strip_comments(inspect.getsource(router_mod.import_annotations))
+    src = _strip_comments(inspect.getsource(router_mod._read_annotation_upload))
     assert "include_input=False" in src
 
 

@@ -83,10 +83,14 @@ async def embed_and_load_columns(
     """
     result = await db.execute(
         text("""
-            SELECT table_name, column_name, annotation
+            SELECT table_name, column_name, annotation, business_description, synonyms
             FROM column_annotations
             WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
-              AND annotation IS NOT NULL AND annotation <> ''
+              -- Legacy annotation OR a structured business description
+              -- (2026-10-27): a column documented only through structured
+              -- metadata must reach discovery too.
+              AND ((annotation IS NOT NULL AND annotation <> '')
+                   OR COALESCE(TRIM(business_description), '') <> '')
             ORDER BY table_name, column_name
         """),
         {"ds_id": datasource_id, "tid": tenant_id, "schema": schema_name},
@@ -114,7 +118,16 @@ async def embed_and_load_columns(
             )
         return 0
 
-    docs = [f"{r['table_name']}.{r['column_name']}: {r['annotation']}" for r in rows]
+    # The text each column is embedded under. The legacy annotation is used
+    # VERBATIM when present (unchanged from before, so existing vectors stay
+    # comparable); otherwise the structured business description plus its
+    # synonyms, built by the same helper the M3 table document uses.
+    from app.modules.nl_query.context_builder import column_document_text
+    texts = [
+        r["annotation"] if (r["annotation"] or "").strip() else column_document_text(r)
+        for r in rows
+    ]
+    docs = [f"{r['table_name']}.{r['column_name']}: {t}" for r, t in zip(rows, texts)]
 
     # M9 seam — factory reads the tenant's chosen embed provider/model from
     # tenant_model_config and returns a correctly-configured client.
@@ -127,7 +140,7 @@ async def embed_and_load_columns(
 
     loaded = 0
     embedded_keys: list[tuple[str, str]] = []
-    for row, doc, vector in zip(rows, docs, vectors):
+    for row, doc, text_, vector in zip(rows, docs, texts, vectors):
         # SAVEPOINT per row. The old Neo4j version could swallow a per-row
         # failure freely because each write was its own session; here every
         # write shares one transaction, and a single failed statement poisons
@@ -146,7 +159,8 @@ async def embed_and_load_columns(
                     schema_name=schema_name,
                     table_name=row["table_name"],
                     column_name=row["column_name"],
-                    annotation=row["annotation"],
+                    # What the review queue shows as this column's meaning.
+                    annotation=text_,
                     embedded_text=doc,
                     embedding=vector,
                     db=db,

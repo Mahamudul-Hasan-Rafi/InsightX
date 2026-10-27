@@ -20,6 +20,34 @@ export function annotationMetadataDraft(metadata: Metadata = {}): MetadataDraft 
   return draft;
 }
 
+/**
+ * Merge AI-suggested metadata (the `metadata` object of a "Generate with AI"
+ * event) into a draft. Values are converted exactly as annotationMetadataDraft
+ * converts stored ones (lists → one per line, objects → pretty JSON), so a
+ * suggestion is indistinguishable from typed text once it lands.
+ *
+ * Without `overwrite` a field the user already has text in is left alone —
+ * the server only asks for fields that were empty when it READ them, but the
+ * user may have typed into one since. Returns the merged draft and the names
+ * of the fields actually filled.
+ */
+export function mergeSuggestedMetadata(
+  draft: MetadataDraft,
+  suggested: Record<string, unknown> | undefined,
+  overwrite: boolean,
+): { draft: MetadataDraft; filled: MetadataField[] } {
+  const next = { ...draft };
+  const filled: MetadataField[] = [];
+  const converted = annotationMetadataDraft((suggested ?? {}) as Metadata);
+  for (const [field, value] of Object.entries(converted) as [MetadataField, string][]) {
+    if (!suggested || !(field in suggested) || !value.trim()) continue;
+    if (!overwrite && next[field]?.trim()) continue;
+    next[field] = value;
+    filled.push(field);
+  }
+  return { draft: next, filled };
+}
+
 export function parseValueSemantics(raw: string): Record<string, unknown> | null {
   if (!raw.trim()) return null;
   let value: unknown;

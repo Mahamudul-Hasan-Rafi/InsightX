@@ -97,7 +97,11 @@ class GlossaryTermResponse(BaseModel):
     long_form:        Optional[str] = None
     description:      str
     category:         Optional[str] = None
-    datasource_id:    str
+    # None for a built-in (global) term — see glossary/builtin_terms.py. Every
+    # row-backed term always has one (the column is NOT NULL).
+    datasource_id:    Optional[str] = None
+    # True for the code-defined global entries (read-only; no DB row).
+    is_builtin:       bool = False
     # Both derived via a JOIN to Datasource in service.py — the schema shown
     # "in the bottom left of each card" IS the datasource's default_schema,
     # since this codebase treats one datasource as having exactly one

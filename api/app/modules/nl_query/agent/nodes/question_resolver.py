@@ -369,7 +369,9 @@ async def question_resolver_node(state: NLQueryState, config) -> dict:
     if state.get("relation") not in DEPENDENT_RELATIONS:
         return {"effective_question": current, "followup_resolved": False,
                 **_analysis_update(state, current)}
-    scoped = sql_history_for(state.get("messages") or [], state.get("relation", ""))
+    # Keeps schema turns: a follow-up may refer to what one was about, and the
+    # standalone question written here is what the SQL stages then rely on.
+    scoped = sql_history_for(state.get("messages") or [], state.get("relation", ""), schema_turns=True)
     scoped = clarification_reply_history(scoped, current)
     if not scoped:
         return _clarify(state, "unresolved_reference")

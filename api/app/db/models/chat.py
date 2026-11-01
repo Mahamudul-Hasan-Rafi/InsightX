@@ -69,10 +69,9 @@ class Conversation(Base):
     messages:   Mapped[list["ChatMessage"]] = relationship(
         "ChatMessage",
         back_populates="conversation",
-        # Deterministic — see message_order() at the bottom of this module.
-        # This relationship renders the UI transcript, where a tied pair
-        # returned answer-first shows the reply ABOVE the question.
-        order_by=lambda: message_order(),
+        # Chronological WITH the question-before-answer tie-break — see
+        # message_order() below for why created_at alone is not an order.
+        order_by=lambda: list(message_order()),
         cascade="all, delete-orphan",
     )
 
@@ -151,62 +150,56 @@ class ChatMessage(Base):
     # blob," not a functional requirement either way.
     visualization: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
 
-    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, nullable=False, server_default=func.now())
+    # Validated structured answer of a `@schema-exploration` turn — tables,
+    # columns, relationships and join paths drawn from InsightX's own metadata
+    # (see nl_query/schema_exploration/schemas.py::SchemaExplorationResponse).
+    # The frontend renders it as table cards instead of the narrative. NULL for
+    # every other kind of turn and for rows older than migration 0021 — a NULL
+    # means "render `content` as before", never an error. Migration
+    # Alembic 0029_chat_schema_exploration.
+    schema_exploration: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+
+    # WHEN THE ROW WAS WRITTEN — clock_timestamp(), not now().
+    #
+    # Postgres now() is the START time of the current TRANSACTION, and a chat
+    # turn writes its user message and its assistant message in ONE transaction
+    # (the user row is flushed at the start, the assistant row added at the end,
+    # one commit — chat/service.py::run_message_pipeline). So both rows got the
+    # identical timestamp: measured, all 1,001 turns in the metadata DB, every
+    # question tied with its own answer. Sorting by created_at then left their
+    # order to the database, and a reload sometimes showed an answer ABOVE the
+    # question it answered.
+    #
+    # clock_timestamp() is the actual wall-clock time of the INSERT statement,
+    # so the answer, written seconds later, is always later. `default=` (applied
+    # by SQLAlchemy in every INSERT) rather than changing the column's
+    # server_default, so no migration is needed; the server_default stays for
+    # rows written outside the ORM. Rows written before this change are still
+    # tied — message_order() below orders those correctly.
+    created_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP, nullable=False, default=func.clock_timestamp(), server_default=func.now(),
+    )
 
     conversation: Mapped["Conversation"] = relationship("Conversation", back_populates="messages")
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Message ordering — why `created_at` alone is not enough
-# ─────────────────────────────────────────────────────────────────────────────
-#
-# A user message and the assistant reply to it are inserted in ONE transaction
-# and get the IDENTICAL `created_at`, to the microsecond. MEASURED on a live
-# conversation (2026-10-07):
-#
-#   16:58:40.826798  assistant   'The query shows that **31 employees joined...'
-#   16:58:40.826798  user        'How many employees joined the company in 2020?'
-#   17:00:00.223547  assistant   "Sorry - I can't answer that from this data..."
-#   17:00:00.223547  user        'what is the capital of Bangladesh?'
-#
-# Three of that conversation's four pairs came back ANSWER-FIRST. `ORDER BY
-# created_at` leaves tied rows in an order the planner may choose differently on
-# each execution, so this is intermittent rather than consistently wrong — which
-# is what makes it so hard to see.
-#
-# WHAT IT BROKE. context_policy.segment_current_topic() keeps the question that
-# opened a topic together with its answer via `msgs[boundary - 1]`, which assumes
-# a question sits immediately before its own reply. With a pair inverted,
-# `boundary - 1` is the PREVIOUS turn's question — so retrieval for "of them how
-# many are permanent?" embedded "what is the capital of Bangladesh?" (a question
-# the gate had already REFUSED) instead of "How many total employees are there
-# currently?", and PYADDMAS took a slot in the top 12.
-#
-# The same history list also feeds intent/history.py, awaiting_clarification(),
-# the conversational gate's {previous} block, and the PDF report's Q&A pairing;
-# the relationship below renders the transcript, where an inverted pair shows the
-# answer ABOVE the question.
-#
-# A CASE rather than `role.desc()`: that happens to work today only because
-# 'assistant' < 'user' alphabetically, and would break silently the moment a
-# third role ('system', 'tool') is added.
-#
-# NOT a complete ordering: two messages of the SAME role in one turn would still
-# tie. A monotonic per-conversation sequence column is the robust fix and needs a
-# migration; this covers every pair that exists today.
-
-
 def _role_rank():
-    """0 for the question, 1 for its answer."""
+    """0 for the user's question, 1 for its answer (and any future roles)."""
     return case((ChatMessage.role == "user", 0), else_=1)
 
 
-def message_order(newest_first: bool = False):
+def message_order(*, newest_first: bool = False) -> tuple:
     """
-    Deterministic message ordering, for `.order_by(*message_order())`.
+    ORDER BY clauses for chat messages in conversation order. Use this, never
+    created_at alone.
 
-    `newest_first=True` is for the "take the last N, then reverse" queries —
-    reversing an ambiguous sort does not make it unambiguous, so the tiebreak has
-    to be inverted too or the pair comes back the wrong way round.
+    The second key breaks created_at ties as "the question comes before its
+    answer". Ties exist for every turn written before ChatMessage.created_at
+    switched to clock_timestamp() (see the comment there), and a turn has
+    exactly one user row and one assistant row, so role is a correct tie-break
+    for all of them. It costs nothing for newer rows, which no longer tie.
+
+    newest_first=True reverses BOTH keys, so a "last N messages" query that is
+    reversed back into chronological order still yields question, then answer.
     """
     if newest_first:
         return (ChatMessage.created_at.desc(), _role_rank().desc())

@@ -26,6 +26,8 @@ from typing import Annotated, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 
+# Readable form of provider errors (see app/core/error_messages.py).
+from app.core.error_messages import user_facing_error
 from app.core.guards import get_data_clearance, get_allowed_tables, get_allowed_datasources, require_role
 from app.modules.datasources.service import get_datasource_name
 from app.db.session import get_db
@@ -158,6 +160,10 @@ async def run_nl_query(
             db=db,
             allowed_tables=get_allowed_tables(current_user, ds_name),
             clearance=get_data_clearance(current_user),
+            # feat:{ds}:read — consumed by the @schema-exploration node.
+            allowed_datasources=get_allowed_datasources(current_user),
+            # This route records the call itself, just below.
+            audit_schema_exploration=False,
         )
 
         # M7 Story 116900 — activity trail. NOTE: this covers the REST surface
@@ -176,6 +182,7 @@ async def run_nl_query(
                 "row_count":   result.get("row_count"),
                 "exec_ms":     result.get("exec_ms"),
                 "source":      "rest",
+                **schema_activity_details(result.get("schema_exploration")),
             },
         )
 
@@ -194,7 +201,7 @@ async def run_nl_query(
         logger.exception("Unexpected error in run_nl_query")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Unexpected error: {exc}",
+            detail=user_facing_error(exc),
         )
 
 
@@ -238,7 +245,7 @@ async def generate_sql_preview(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
     except Exception as exc:
         logger.exception("Error in generate_sql_preview")
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc))
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=user_facing_error(exc))
 
 
 @router.post(
@@ -278,7 +285,7 @@ async def execute_sql(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
     except Exception as exc:
         logger.exception("Error in execute_sql")
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc))
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=user_facing_error(exc))
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -350,7 +357,7 @@ async def index_schema(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
     except Exception as exc:
         logger.exception("Error indexing schema")
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc))
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=user_facing_error(exc))
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -455,5 +462,5 @@ async def record_feedback(
         logger.exception("Unexpected error in run_nl_query")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Unexpected error: {exc}",
+            detail=user_facing_error(exc),
         )

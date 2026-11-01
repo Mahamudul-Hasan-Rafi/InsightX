@@ -60,10 +60,11 @@ def test_route_after_turn_detection(state, expected):
 @pytest.mark.parametrize("state, expected", [
     ({"route": "sql_query"}, "sql_pipeline"),
     ({"route": "previous_result_action"}, "previous_result"),
-    ({"route": "schema_exploration"}, "conversation"),
+    ({"route": "schema_exploration"}, "schema_exploration"),
     ({"route": "clarification_required"}, "conversation"),
     ({"route": "", "intent": "aggregation"}, "sql_pipeline"),      # legacy unchanged
     ({"route": "", "intent": "conversational"}, "conversation"),   # legacy unchanged
+    ({"route": "", "intent": "schema_exploration"}, "schema_exploration"),
 ])
 def test_route_intent_prefers_the_contract_and_keeps_legacy(state, expected):
     assert edges.route_intent(state) == expected

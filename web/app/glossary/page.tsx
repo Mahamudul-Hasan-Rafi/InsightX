@@ -56,6 +56,9 @@ export default function GlossaryPage() {
   const [pendingDelete, setPendingDelete] = useState<GlossaryTerm | null>(null);
 
   const terms = data?.items ?? [];
+  // Built-ins (@schema-exploration) are always listed, so they cannot be what
+  // tells a new tenant the glossary is empty.
+  const hasOwnTerms = terms.some((t) => !t.is_builtin);
 
   // Keyed on a constant string, not the target URL — the term being deleted
   // varies per row (same convention as component/modal/Modals.tsx's
@@ -145,18 +148,20 @@ export default function GlossaryPage() {
           <Spinner size={13} />
           Loading…
         </div>
-      ) : terms.length === 0 ? (
-        <div className="empty-state">
-          <div className="es-ic">
-            <Icon name="glossary" size={22} />
-          </div>
-          <h3>No keywords yet</h3>
-          <p>
-            Add your first keyword to control how InsightX interprets banking
-            terms and ensures consistent insights across all officers.
-          </p>
-        </div>
       ) : (
+        <>
+        {!hasOwnTerms && (
+          <div className="empty-state" style={{ marginBottom: 24 }}>
+            <div className="es-ic">
+              <Icon name="glossary" size={22} />
+            </div>
+            <h3>No keywords yet</h3>
+            <p>
+              Add your first keyword to control how InsightX interprets banking
+              terms and ensures consistent insights across all officers.
+            </p>
+          </div>
+        )}
         <div
           style={{
             display: "grid",
@@ -251,6 +256,19 @@ export default function GlossaryPage() {
                       {term.schema_name ? ` · ${term.schema_name}` : ""}
                     </span>
                   )}
+                  {/* Built-in (global) entry — defined in code
+                      (api/app/modules/glossary/builtin_terms.py), listed on
+                      every datasource, read-only. */}
+                  {term.is_builtin && (
+                    <span
+                      className="pill pill-slate"
+                      style={{ fontSize: 11, flexShrink: 0 }}
+                      title="Built into InsightX — available on every data source and not editable"
+                    >
+                      <Icon name="lock" size={10} />
+                      Built-in · all data sources
+                    </span>
+                  )}
                   {term.applied_in_chat && (
                     <span
                       className="row"
@@ -265,27 +283,32 @@ export default function GlossaryPage() {
                     </span>
                   )}
                 </div>
-                <div className="row" style={{ gap: 6, flexShrink: 0 }}>
-                  <button
-                    className="btn btn-subtle btn-sm"
-                    onClick={() => setModalTerm(term)}
-                    disabled={deletingId === term.id}
-                  >
-                    <Icon name="edit" size={13} /> Edit
-                  </button>
-                  <button
-                    className="icon-btn"
-                    title="Delete term"
-                    onClick={() => setPendingDelete(term)}
-                    disabled={deletingId === term.id}
-                  >
-                    <Icon name="trash" size={14} />
-                  </button>
-                </div>
+                {/* Built-ins have no row to edit or delete (the backend 404s
+                    their non-UUID id anyway) — hide the actions entirely. */}
+                {!term.is_builtin && (
+                  <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+                    <button
+                      className="btn btn-subtle btn-sm"
+                      onClick={() => setModalTerm(term)}
+                      disabled={deletingId === term.id}
+                    >
+                      <Icon name="edit" size={13} /> Edit
+                    </button>
+                    <button
+                      className="icon-btn"
+                      title="Delete term"
+                      onClick={() => setPendingDelete(term)}
+                      disabled={deletingId === term.id}
+                    >
+                      <Icon name="trash" size={14} />
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           ))}
         </div>
+        </>
       )}
 
       {modalTerm !== undefined && (

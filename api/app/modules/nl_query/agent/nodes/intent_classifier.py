@@ -296,9 +296,8 @@ async def _legacy_classify(state: NLQueryState, db: AsyncSession) -> dict[str, A
         reason = f"heuristic fallback (LLM error: {type(exc).__name__})"
 
     # A glossary term attached via "@" is the user pointing at a business
-    # definition, never a request to browse tables — schema_exploration's
-    # handler (chat_node.py's _handle_schema_exploration) would otherwise
-    # dump the whole annotated schema instead of answering "What is EDD?"
+    # definition, never a request to browse tables — the schema_exploration
+    # route would otherwise describe tables instead of answering "What is EDD?"
     # from the attached definition. Applied after both the LLM and heuristic
     # paths so it can't be bypassed by either one misfiring.
     if intent == "schema_exploration" and glossary_context:

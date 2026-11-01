@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import langfuse_tracing
 from app.core.config import settings
+from app.core.error_messages import user_facing_error
 from app.core.llm_factory import get_chat
 from app.db.models.annotation import ColumnAnnotation, TableAnnotation, TableRelationship
 from app.modules.annotations.normalized import (
@@ -905,7 +906,9 @@ async def generate_annotations(
 
         except Exception as exc:
             logger.exception("AI annotation generation failed for %s.%s", schema_name, table_name)
-            yield ("error", {"message": str(exc)})
+            # The SSE stream reaches the annotation page verbatim — send the
+            # readable sentence, not the provider's raw "Error code: 403 - {...}".
+            yield ("error", {"message": user_facing_error(exc)})
 
 
 async def get_schema_relationships(

@@ -20,6 +20,9 @@ persisted on each ChatMessage — no frontend involvement needed, since the
 no chart upload step. kpi_card is the one exception: rendered as a native
 reportlab flowable (_kpi_card_flowable below) rather than an image, since a
 single number reads sharper as real PDF text than as a rasterized PNG.
+An `@schema-exploration` turn's relationships are drawn the same way, as a
+native vector flowable: app/core/erd_renderer.py ports the chat's ERD layout
+(web/lib/utils/erd-layout.utils.ts) to a ReportLab Drawing.
 Raw SQL is deliberately NOT included in the report — this is a business
 document, not a debugging artifact; the data table already shows what the
 query returned, which is what a report reader actually needs.
@@ -34,7 +37,7 @@ from xml.sax.saxutils import escape as _xml_escape
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.richtext import markdown_to_flowables
+from app.core.richtext import markdown_to_flowables, markdown_to_inline
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
@@ -51,6 +54,7 @@ from reportlab.platypus import (
 
 from app.core import langfuse_tracing
 from app.core.chart_renderer import render_visualization_png
+from app.core.erd_renderer import ERD_LEGEND, render_erd_drawing
 from app.core.llm_factory import get_chat
 
 logger = logging.getLogger(__name__)
@@ -61,6 +65,11 @@ logger = logging.getLogger(__name__)
 # on a page.
 _MAX_PREVIEW_ROWS_PER_TURN = 15
 _MAX_PREVIEW_COLS_PER_TURN = 6   # wide result sets get truncated column-wise too, to fit the page
+# Schema-exploration relationship diagram: the letter frame is 7in x 9.5in
+# (0.75in margins). A little narrower than the frame (its own padding), and
+# short enough that the "Relationships" heading and legend fit on the same page.
+_ERD_MAX_WIDTH = 6.8 * inch
+_ERD_MAX_HEIGHT = 6.5 * inch
 
 
 _SYNTHESIS_SYSTEM_PROMPT = (
@@ -301,6 +310,138 @@ def _data_table_flowable(columns: list[str], rows: list[list[Any]], row_count: i
     return [table, caption]
 
 
+def _schema_exploration_flowables(payload: Optional[dict], styles) -> list:
+    """Render the structured result of an ``@schema-exploration`` turn.
+
+    Schema exploration has no SQL rows or visualization. Its useful result is
+    the metadata-backed payload stored on ``ChatMessage.schema_exploration``;
+    without this branch an insight kept only the short fallback narrative.
+    The defensive checks let older or partially populated payloads degrade to
+    less detail instead of failing the entire save request.
+    """
+    if not isinstance(payload, dict):
+        return []
+
+    flowables: list = []
+    tables = payload.get("tables")
+    if isinstance(tables, list) and tables:
+        flowables.append(Paragraph("Schema details", styles["TurnQuestion"]))
+        for table_info in tables:
+            if not isinstance(table_info, dict):
+                continue
+            table_name = str(table_info.get("table_name") or "Unknown table")
+            schema_name = table_info.get("schema_name")
+            qualified_name = f"{schema_name}.{table_name}" if schema_name else table_name
+            relevance = table_info.get("relevance")
+            heading = qualified_name + (f" ({relevance})" if relevance else "")
+            flowables.append(Paragraph(f"<b>{_esc(heading)}</b>", styles["TurnNarrative"]))
+
+            purpose = table_info.get("purpose")
+            if purpose:
+                # Model-written Markdown (`identifier`, **bold**), like the
+                # relationship and join-path text below: escaping it wholesale
+                # printed the literal backticks and asterisks in the report.
+                flowables.append(Paragraph(markdown_to_inline(str(purpose)), styles["TurnNarrative"]))
+
+            columns = table_info.get("columns")
+            if not isinstance(columns, list) or not columns:
+                continue
+            column_rows = [[
+                Paragraph("<b>Column</b>", styles["TableCaption"]),
+                Paragraph("<b>Type / keys</b>", styles["TableCaption"]),
+                Paragraph("<b>Description</b>", styles["TableCaption"]),
+            ]]
+            for column in columns:
+                if not isinstance(column, dict):
+                    continue
+                flags = []
+                if column.get("is_primary_key"):
+                    flags.append("PK")
+                if column.get("is_foreign_key"):
+                    flags.append("FK")
+                if column.get("is_pii"):
+                    flags.append("PII")
+                type_and_flags = " · ".join(
+                    part for part in [str(column.get("data_type") or ""), *flags] if part
+                )
+                description = column.get("description") or column.get("why_relevant") or ""
+                column_rows.append([
+                    Paragraph(_esc(str(column.get("column_name") or "")), styles["TableCaption"]),
+                    Paragraph(_esc(type_and_flags), styles["TableCaption"]),
+                    Paragraph(markdown_to_inline(str(description)), styles["TableCaption"]),
+                ])
+            if len(column_rows) > 1:
+                column_table = Table(
+                    column_rows, hAlign="LEFT", repeatRows=1,
+                    colWidths=[1.65 * inch, 1.45 * inch, 3.55 * inch],
+                )
+                column_table.setStyle(TableStyle([
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f3f4f6")),
+                    ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#e5e7eb")),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 3),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                ]))
+                flowables.extend([column_table, Spacer(1, 8)])
+
+    relationships = payload.get("relationships")
+    if isinstance(relationships, list) and relationships:
+        heading = Paragraph("Relationships", styles["TurnQuestion"])
+        # The ERD-style diagram the chat shows under its relationships table,
+        # drawn as native vector graphics (app/core/erd_renderer.py — a port
+        # of the chat's layout). Kept with its heading so the heading is never
+        # stranded at the bottom of a page; scaled to fit one page frame.
+        # None (no drawable relationships, or an unusable old payload) leaves
+        # just the list below, as before.
+        diagram = render_erd_drawing(payload, max_width=_ERD_MAX_WIDTH, max_height=_ERD_MAX_HEIGHT)
+        if diagram is not None:
+            flowables.append(KeepTogether([
+                heading, diagram, Spacer(1, 3), Paragraph(_esc(ERD_LEGEND), styles["TableCaption"]),
+                Spacer(1, 6),
+            ]))
+        else:
+            flowables.append(heading)
+        for relation in relationships:
+            if not isinstance(relation, dict):
+                continue
+            left = f"{relation.get('from_table') or ''}.{relation.get('from_column') or ''}".strip(".")
+            right = f"{relation.get('to_table') or ''}.{relation.get('to_column') or ''}".strip(".")
+            relation_type = relation.get("relationship_type") or "related to"
+            text = f"{left} → {right} ({relation_type})"
+            explanation = relation.get("explanation")
+            if explanation:
+                text += f" — {explanation}"
+            flowables.append(Paragraph(markdown_to_inline(f"• {text}"), styles["TurnNarrative"]))
+
+    join_paths = payload.get("join_paths")
+    if isinstance(join_paths, list) and join_paths:
+        flowables.append(Paragraph("Join paths", styles["TurnQuestion"]))
+        for join_path in join_paths:
+            if not isinstance(join_path, dict):
+                continue
+            path = join_path.get("path")
+            path_text = " → ".join(str(part) for part in path) if isinstance(path, list) else ""
+            description = join_path.get("description") or ""
+            text = path_text + (f" — {description}" if path_text and description else str(description))
+            if text:
+                flowables.append(Paragraph(markdown_to_inline(f"• {text}"), styles["TurnNarrative"]))
+
+    caveats = payload.get("caveats")
+    if isinstance(caveats, list) and caveats:
+        flowables.append(Paragraph("Caveats", styles["TurnQuestion"]))
+        for caveat in caveats:
+            if caveat:
+                flowables.append(Paragraph(markdown_to_inline(f"• {caveat}"), styles["TurnNarrative"]))
+
+    live_data_note = payload.get("live_data_note")
+    if live_data_note:
+        flowables.append(Paragraph(f"<i>{_esc(str(live_data_note))}</i>", styles["TurnNarrative"]))
+
+    return flowables
+
+
 def build_report_pdf(
     *,
     title: str,
@@ -313,6 +454,7 @@ def build_report_pdf(
     """
     turns: [{
         "question": str, "narrative": str, "visualization": dict | None,
+        "schema_exploration": dict | None,
         "columns": list[str], "rows": list[list], "row_count": int,
     }, ...]
 
@@ -360,15 +502,19 @@ def build_report_pdf(
             turn_block.extend(markdown_to_flowables(
                 turn.get("narrative") or "", styles["TurnNarrative"],
             ))
-            viz = turn.get("visualization")
-            if viz and viz.get("vizType") == "kpi_card":
-                turn_block.extend(_kpi_card_flowable(viz, styles))
+            schema_exploration = turn.get("schema_exploration")
+            if schema_exploration:
+                turn_block.extend(_schema_exploration_flowables(schema_exploration, styles))
             else:
-                turn_block.extend(_chart_image_flowable(viz))
-            turn_block.extend(_data_table_flowable(
-                turn.get("columns") or [], turn.get("rows") or [],
-                turn.get("row_count") or 0, styles,
-            ))
+                viz = turn.get("visualization")
+                if viz and viz.get("vizType") == "kpi_card":
+                    turn_block.extend(_kpi_card_flowable(viz, styles))
+                else:
+                    turn_block.extend(_chart_image_flowable(viz))
+                turn_block.extend(_data_table_flowable(
+                    turn.get("columns") or [], turn.get("rows") or [],
+                    turn.get("row_count") or 0, styles,
+                ))
             # KeepTogether: best-effort — reportlab will still split a turn
             # across pages if the block genuinely doesn't fit on one, but
             # this avoids a question getting orphaned from its own answer

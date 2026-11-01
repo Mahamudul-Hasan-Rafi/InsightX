@@ -130,6 +130,17 @@ class NLQueryState(TypedDict):
     # Clearance.from_state() rebuilds it at the nodes that need it.
     clearance: dict[str, bool]
 
+    # Datasource NAMES this user may use, from feat:{datasource_name}:read
+    # client roles (guards.get_allowed_datasources()). None means unrestricted
+    # (admin bypass). Today only schema_exploration_node consumes it: the SQL
+    # pipeline enforces datasource access INDIRECTLY (a user with no table
+    # grants inside a datasource selects no tables), which is enough for a
+    # query but not for a mode whose whole output is metadata — a table
+    # listing must be refused outright when the datasource itself is not
+    # granted. A list, not a set, for the same JSON-checkpoint reason as
+    # allowed_tables.
+    allowed_datasources: list[str] | None
+
     # ── Resolved runtime config (credentials, engine) ─────────────────────────
     db_config: dict[str, Any]
 
@@ -144,6 +155,7 @@ class NLQueryState(TypedDict):
     # mode unless a deterministic detector decided the turn; routing prefers
     # `route` when it is set and falls back to `intent` otherwise.
     route:                  str               # sql_query | schema_exploration | previous_result_action | conversational | clarification_required
+                                              # (schema_exploration is ALSO set deterministically by the @schema-exploration token — see schema_exploration_mode below)
     relation:               str               # new_topic | continuation | refinement | correction | topic_switch
     intent_contract:        dict[str, Any] | None
     intent_source:          str               # deterministic | lightweight | verifier | fallback | legacy
@@ -451,6 +463,17 @@ class NLQueryState(TypedDict):
     narrative_summary: str
     error_message:     str
 
+    # ── Schema exploration (@schema-exploration mode) ─────────────────────────
+    # True when export_detector_node found the `@schema-exploration` token in
+    # the message. The turn is then answered by schema_exploration_node from
+    # InsightX's own metadata only — no SQL is generated or executed and the
+    # target database is never contacted. `schema_exploration` carries the
+    # validated structured answer (schema_exploration/schemas.py's
+    # SchemaExplorationResponse, as a dict) that the frontend renders as table
+    # cards; `narrative` still carries its plain-language summary so every
+    # existing consumer of a turn keeps working unchanged.
+    schema_exploration_mode: bool
+    schema_exploration:      dict[str, Any] | None
     # Phase C1 — structured data-quality caveats for objects the executed SQL
     # touched that carry a data_quality_flag (masked_constant / stale /
     # deprecated): [{object, flag, note}]. The same caveats are prepended to

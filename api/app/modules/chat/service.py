@@ -9,12 +9,14 @@ from typing import Any, AsyncGenerator
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db.models.chat import ChatMessage, Conversation, message_order
-from app.db.models.nl_query import NLQueryHistory
+from app.db.models.nl_query import (
+    CANCELLED_BY_USER_MESSAGE, ERROR_KIND_CANCELLED, NLQueryHistory,
+)
 from app.db.session import AsyncSessionLocal
 from app.modules.artifacts.service import save_report_artifact
 from app.modules.glossary.service import fetch_terms_for_prompt, format_glossary_context, mark_applied
@@ -25,12 +27,54 @@ from app.modules.nl_query.result_cache import (
 )
 from app.modules.nl_query.agent.graph import get_graph
 from app.modules.nl_query.intent.contract import legacy_intent_to_route
+from app.modules.nl_query.intent.deterministic import strip_schema_exploration_token
 from app.modules.nl_query.service import _initial_state
+from app.modules.nl_query.execution_errors import turn_error_kind
 from app.core import langfuse_tracing
 from app.core.clearance import Clearance
 from app.core.config import settings
+# Turns a raw provider exception ("Error code: 403 - {...}") into one
+# readable sentence before it reaches the transcript or the database.
+from app.core.error_messages import user_facing_error
 
 logger = logging.getLogger(__name__)
+
+
+# Shown when a conversation already has a run in flight. Used by both single-
+# flight checks: socket_handlers._claim_run (this process) and
+# _try_claim_conversation_turn below (every process on this metadata database).
+TURN_IN_FLIGHT_MESSAGE = (
+    "A previous question in this conversation is still running. "
+    "Wait for it to finish, or stop it, before asking another."
+)
+
+
+async def _try_claim_conversation_turn(db: AsyncSession, conv_uuid: uuid.UUID) -> bool:
+    """
+    Claim this conversation's one in-flight turn across EVERY backend process.
+
+    socket_handlers._claim_run only sees runs in its own process, but several
+    backends can share one metadata database. MEASURED (2026-11-01): two
+    developers' machines on one Keycloak account each ran a turn in the same
+    conversation at once. Neither process could see the other's run, the two
+    turns interleaved in history, and a reload showed a question its reader
+    never asked, with the answers out of order.
+
+    The lock belongs to this turn's own transaction, which stays open until the
+    answer is persisted, so commit, rollback, cancellation or a dead connection
+    all release it and it cannot be left behind. "Try" because a second question
+    must be refused at once, not queue behind a run that can take minutes.
+
+    PostgreSQL only: SQLite (explicit local/test fallback) has no advisory locks
+    and serves one process, so _claim_run already covers it.
+    """
+    if db.get_bind().dialect.name != "postgresql":
+        return True
+    result = await db.execute(
+        text("SELECT pg_try_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
+        {"lock_key": f"chat_turn:{conv_uuid}"},
+    )
+    return bool(result.scalar())
 
 
 def _published_result(node_name: str, node_out: dict) -> dict | None:
@@ -283,8 +327,6 @@ async def _load_recent_history(conv_uuid: uuid.UUID, db: AsyncSession) -> list[B
     result = await db.execute(
         select(ChatMessage)
         .where(ChatMessage.conversation_id == conv_uuid)
-        # newest_first + reversed() below. The tiebreak must be inverted too:
-        # reversing an ambiguous sort does not make it unambiguous.
         .order_by(*message_order(newest_first=True))
         .limit(_MAX_HISTORY_TURNS * 2)
     )
@@ -302,7 +344,10 @@ async def _load_recent_history(conv_uuid: uuid.UUID, db: AsyncSession) -> list[B
     history: list[BaseMessage] = []
     for row in rows:
         if row.role == "user":
-            history.append(HumanMessage(content=row.content))
+            # The mode token is an instruction, not part of the question, and
+            # the classifier and retrieval should not read it as words.
+            tagged, cleaned = strip_schema_exploration_token(row.content or "")
+            history.append(HumanMessage(content=cleaned if tagged else row.content))
         else:
             # content is the COMPACT form (summary, falling back to the full
             # narrative) — this list is fed directly to ChatOllama by
@@ -573,10 +618,15 @@ async def run_message_pipeline(
     allowed_tables:  set[str] | None = None,
     clearance:       Clearance | None = None,
     glossary_term_ids: list[str] | None = None,
+    allowed_datasources: set[str] | None = None,
 ) -> AsyncGenerator[tuple[str, dict], None]:
     """
     Async generator — drives the LangGraph pipeline and yields
     (event_name, data) tuples for the caller to emit over Socket.IO.
+
+    allowed_datasources: from guards.get_allowed_datasources(session["user"])
+    — feat:{datasource_name}:read client roles; None means unrestricted. Read
+    by the `@schema-exploration` node only (see agent/state.py).
 
     Uses its own database session (not a request-scoped one) so it keeps
     running to completion — and still persists the assistant's message —
@@ -636,6 +686,17 @@ async def run_message_pipeline(
 
         try:
             conv_uuid = uuid.UUID(conversation_id)
+
+            # ── 0. One run per conversation, across every backend ──────────────
+            # First, so a refused question writes nothing: no user row, no
+            # history row, nothing to interleave with the run already in flight.
+            if not await _try_claim_conversation_turn(db, conv_uuid):
+                logger.warning(
+                    "Chat turn refused: conversation %s has a run in flight on "
+                    "another backend process", conversation_id,
+                )
+                yield ("error", {"message": TURN_IN_FLIGHT_MESSAGE})
+                return
 
             # ── 0a. The datasource must still exist ────────────────────────────
             # A conversation outlives its datasource (chat_conversations has no
@@ -704,6 +765,22 @@ async def run_message_pipeline(
             # stored under the OLD key — which no later reader computes — rather
             # than resurrecting stale context past the invalidation.
             ctx_version = await get_context_version(str(datasource_id), db)
+            from app.modules.nl_query.hierarchical_retrieval import (
+                RetrievalOptions, effective_configuration_fingerprint,
+            )
+            # Capture one immutable retrieval configuration for the cache key
+            # and graph state.  The tracing merge once removed this assignment
+            # while leaving its later use in place, which made every uncached
+            # chat turn fail with ``name 'retrieval_options' is not defined``.
+            retrieval_options = RetrievalOptions.current()
+            try:
+                retrieval_fingerprint = await effective_configuration_fingerprint(
+                    tenant_id, db, retrieval_options,
+                )
+            except Exception:
+                # Unknown model/retrieval provenance must not reuse an answer
+                # generated under an unverified configuration.
+                retrieval_fingerprint = None
             cache_key = make_cache_key(
                 # Clearance is part of the key for the same reason
                 # allowed_tables is: without it, an uncleared user could be
@@ -716,8 +793,9 @@ async def run_message_pipeline(
                 allowed_tables=allowed_tables,
                 clearance=clearance,
                 context_version=ctx_version,
+                retrieval_fingerprint=retrieval_fingerprint,
             )
-            cached = cache.get(cache_key)
+            cached = cache.get(cache_key) if retrieval_fingerprint else None
             if cached is not None:
                 # Replay the same event sequence a live turn emits, so the
                 # frontend needs no special case — plus `cached`/`cache_age_s`
@@ -742,8 +820,17 @@ async def run_message_pipeline(
                 clearance=clearance,
                 glossary_context=glossary_context,
                 conversation_id=str(conv_uuid),
+                allowed_datasources=allowed_datasources,
+                # Value grounding: lets table_selector_node apply the
+                # structured `resolves_to` binding of any attached term.
+                glossary_term_ids=list(glossary_term_ids or []),
             )
-            run_config  = RunnableConfig(configurable={"db": db})
+            # user_name / ip_address ride along for nodes that write their own
+            # activity row (schema_exploration_node); every other node ignores them.
+            state["retrieval_options"] = retrieval_options.state()
+            run_config  = RunnableConfig(configurable={
+                "db": db, "user_name": user_name, "ip_address": ip_address,
+            })
             state["intent_diagnostic_id"] = query_id
             # One Langfuse trace per turn, grouped into the conversation's
             # session. "user-retry" marks the frontend's Retry button (it
@@ -871,6 +958,11 @@ async def run_message_pipeline(
                     if node_out.get("visualization"):
                         yield ("visualization", node_out["visualization"])
 
+                    # Metadata-only schema answers have a structured payload
+                    # in addition to the narrative shown by generic clients.
+                    if node_out.get("schema_exploration"):
+                        yield ("schema_exploration", node_out["schema_exploration"])
+
                     if node_out.get("narrative"):
                         # Chunks (if any) already streamed live via the "custom"
                         # mode above — this is the final, authoritative full text
@@ -883,7 +975,7 @@ async def run_message_pipeline(
                     # Surface any per-node error immediately
                     err = node_out.get("error_message", "")
                     if err:
-                        yield ("error", {"message": err})
+                        yield ("error", {"message": user_facing_error(err)})
 
             # ── 3. Persist the assistant's response ───────────────────────────
             rows_json = json.dumps(final.get("rows") or [], default=str)
@@ -895,6 +987,9 @@ async def run_message_pipeline(
             history.row_count        = final.get("row_count")
             history.exec_ms          = final.get("exec_ms")
             history.error_message    = final.get("error_message")
+            # Keep cancellations, timeouts and reviewer blocks out of the
+            # learnable known-mistake set; None on a successful turn.
+            history.error_kind       = turn_error_kind(final)
             # The SQL-generation model, for BOTH providers. This row was
             # created without it back at the start of the turn, and nothing
             # filled it in afterwards — so every chat-originated history row
@@ -920,6 +1015,8 @@ async def run_message_pipeline(
                 # unexpected into text instead of a lost turn — the same
                 # `default=str` the `rows` column above has always had.
                 visualization=_json_safe(final.get("visualization")),
+                # @schema-exploration turns only; NULL for everything else.
+                schema_exploration=_json_safe(final.get("schema_exploration")),
                 intent=final.get("intent"),
                 # Persisted so later turns know each turn's route and where a
                 # topic started (intent/context_policy.segment_current_topic).
@@ -934,7 +1031,12 @@ async def run_message_pipeline(
                 exec_ms=final.get("exec_ms"),
                 tables_used=final.get("selected_tables") or [],
                 query_id=uuid.UUID(query_id),
-                error_message=final.get("error_message"),
+                # Same readable form the live `error` event carried, so a
+                # reload shows what the user saw (raw text stays in history).
+                error_message=(
+                    user_facing_error(final["error_message"])
+                    if final.get("error_message") else None
+                ),
             )
             db.add(assistant_msg)
 
@@ -1030,16 +1132,22 @@ async def run_message_pipeline(
             # on the REST endpoint alone would miss every chat question, which
             # is the overwhelming majority of real traffic.
             elapsed = time.monotonic() - started_at
-            await _record_turn_activity(
-                tenant_id=tenant_id,
-                user_id=user_id,
-                user_name=user_name,
-                ip_address=ip_address,
-                datasource_id=datasource_id,
-                schema_name=schema_name,
-                final=final,
-                elapsed=elapsed,
-            )
+            # A schema-exploration turn writes its own, richer activity row
+            # (source=schema_exploration, the tables returned) from inside the
+            # service, so the generic query row would be a duplicate. Keyed on
+            # the answer, not the token flag: a classifier-routed turn has no
+            # token, and this flag would write that row twice.
+            if not final.get("schema_exploration"):
+                await _record_turn_activity(
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    user_name=user_name,
+                    ip_address=ip_address,
+                    datasource_id=datasource_id,
+                    schema_name=schema_name,
+                    final=final,
+                    elapsed=elapsed,
+                )
             await _notify_if_long_running(
                 tenant_id=tenant_id,
                 user_id=user_id,
@@ -1066,7 +1174,8 @@ async def run_message_pipeline(
                 # user's own message was even flushed — nothing to persist.
                 if user_msg is not None:
                     if history is not None:
-                        history.error_message = "Cancelled by user"
+                        history.error_message = CANCELLED_BY_USER_MESSAGE
+                        history.error_kind = ERROR_KIND_CANCELLED
                     cancelled_msg = ChatMessage(
                         conversation_id=conv_uuid,
                         role="assistant",
@@ -1082,7 +1191,7 @@ async def run_message_pipeline(
                         exec_ms=final.get("exec_ms"),
                         tables_used=final.get("selected_tables") or [],
                         query_id=uuid.UUID(query_id) if query_id else None,
-                        error_message="Cancelled by user",
+                        error_message=CANCELLED_BY_USER_MESSAGE,
                     )
                     db.add(cancelled_msg)
                     await db.flush()
@@ -1105,6 +1214,13 @@ async def run_message_pipeline(
 
         except Exception as exc:
             logger.error("Chat pipeline error for conversation %s: %s", conversation_id, exc)
+            # What the USER sees — the live event, the persisted error reply and
+            # the long-running notification all carry this one readable
+            # sentence. The raw exception text stays in the log line above.
+            user_error = user_facing_error(exc)
+            # No error_kind ("provider_error") is written on this path: the
+            # rollback below discards this turn's nl_query_history row, and by
+            # decision no new failure-path rows are added to record it.
             lf_turn.finish(output=langfuse_tracing.turn_summary(final), error=exc)
             try:
                 await db.rollback()
@@ -1123,7 +1239,7 @@ async def run_message_pipeline(
                 db,
                 conv_uuid=conv_uuid,
                 question=question,
-                error=str(exc),
+                error=user_error,
             )
 
             # M7 Story 116899 — a turn that ran long and then FAILED is exactly
@@ -1137,9 +1253,8 @@ async def run_message_pipeline(
                 message_id=failed_message_id,
                 question=question,
                 elapsed=time.monotonic() - started_at,
-                error=str(exc),
+                error=user_error,
             )
 
             # message_id is additive: existing clients read only `message`.
-            yield ("error", {"message": str(exc), "message_id": failed_message_id or ""})
-
+            yield ("error", {"message": user_error, "message_id": failed_message_id or ""})

@@ -84,10 +84,17 @@ def _initial_state(
     clearance: Clearance | None = None,
     glossary_context: str = "",
     conversation_id: str = "",
+    allowed_datasources: set[str] | None = None,
     glossary_term_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """
     Return a fully-initialised NLQueryState dict for a fresh graph invocation.
+
+    allowed_datasources: from guards.get_allowed_datasources(current_user) —
+    feat:{datasource_name}:read client roles; None means unrestricted. Read
+    only by schema_exploration_node today (see agent/state.py for why the SQL
+    pipeline gets by without it). Defaults to None so every existing caller
+    keeps its behaviour; the chat and REST entry points pass it explicitly.
 
     history: prior turns of the SAME conversation (HumanMessage/AIMessage pairs),
     used by intent_classifier_node and sql_generator_node so follow-up questions
@@ -133,6 +140,9 @@ def _initial_state(
         # Strictest by default, so a call site that forgets to pass clearance
         # masks values rather than silently exposing them.
         "clearance":        (clearance or Clearance.none()).as_dict(),
+        "allowed_datasources": (
+            list(allowed_datasources) if allowed_datasources is not None else None
+        ),
         "db_config":        {},
         "intent":           "",
         "intent_reason":    "",
@@ -242,6 +252,11 @@ def _initial_state(
         "narrative":         "",
         "narrative_summary": "",
         "error_message":     "",
+        # @schema-exploration mode — set by export_detector_node when the
+        # token is present; the structured answer is filled by
+        # schema_exploration_node.
+        "schema_exploration_mode": False,
+        "schema_exploration":      None,
         "data_quality_caveats": [],
         "messages":          history or [],
         "conversation_id":         conversation_id,
@@ -290,7 +305,11 @@ async def run_query(
     db:             AsyncSession,
     allowed_tables: set[str] | None = None,
     clearance: Clearance | None = None,
+    allowed_datasources: set[str] | None = None,
     trace_entry: str = "rest",
+    # Whether a schema-exploration turn writes its own activity row. A caller
+    # that records the call itself passes False, so one call means one row.
+    audit_schema_exploration: bool = True,
 ) -> dict[str, Any]:
     """
     Full NL-to-SQL pipeline via LangGraph.
@@ -303,6 +322,9 @@ async def run_query(
 
     allowed_tables: from guards.get_allowed_tables(current_user). None means
     unrestricted (admin bypass).
+
+    allowed_datasources: from guards.get_allowed_datasources(current_user).
+    None means unrestricted; an empty set means no permitted datasource.
 
     trace_entry: which surface called this ("rest", "external_api", "mcp") —
     only labels the Langfuse trace (app/core/langfuse_tracing.py).
@@ -328,8 +350,9 @@ async def run_query(
             datasource_id, schema_name, question, tenant_id, user_id,
             allowed_tables=allowed_tables,
             clearance=clearance,
+            allowed_datasources=allowed_datasources,
         )
-        config = RunnableConfig(configurable={"db": db})
+        config = RunnableConfig(configurable={"db": db, "audit_schema_exploration": audit_schema_exploration})
         state["intent_diagnostic_id"] = query_id
         # One Langfuse trace per question. A no-op handle when tracing is off.
         lf_turn = langfuse_tracing.start_turn(
@@ -392,6 +415,8 @@ async def run_query(
             "tables_used": result.get("selected_tables") or [],
             "model_used":  effective_sql_model,
             "visualization": result.get("visualization"),
+            # @schema-exploration turn: the structured answer; None otherwise.
+            "schema_exploration": result.get("schema_exploration"),
         }
 
     except RuntimeError as exc:

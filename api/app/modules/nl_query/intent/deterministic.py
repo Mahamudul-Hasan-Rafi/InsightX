@@ -468,3 +468,49 @@ def correction_names_new_data(question: str) -> bool:
     if not correction_marker(question):
         return False
     return bool(subject_words(question) or periods_named(question))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# @schema-exploration mode token
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# A user who writes `@schema-exploration` in a message is asking ABOUT the
+# schema — which tables and columns hold a concept, how they relate — and not
+# for data. Unlike every other detector in this module this one is a SUBSTRING
+# match, deliberately: the token is an explicit, unambiguous mode switch the
+# user typed on purpose (it is offered by the glossary "@" picker as a built-in
+# entry), so it cannot be a false positive the way a bare "hi" inside a longer
+# question could. It is checked before every other intent decision so that it
+# always wins, and no LLM call is ever spent on recognising it.
+#
+# Accepted spellings: `@schema-exploration`, `@schema_exploration`,
+# `@schemaexploration`, any letter case, anywhere in the message. The lookbehind
+# keeps "email@schema-exploration.example" (an address, not a token) from
+# matching, and the trailing boundary keeps "@schema-explorations" from
+# matching — a narrower token is safer than a wider one here, since a miss
+# costs one ordinary SQL turn while a false match silently disables live data.
+SCHEMA_EXPLORATION_TOKEN = "@schema-exploration"
+SCHEMA_EXPLORATION_TOKEN_RE = re.compile(
+    r"(?<![\w@.])@schema[-_]?exploration(?![\w-])",
+    re.IGNORECASE,
+)
+
+
+def strip_schema_exploration_token(question: str) -> tuple[bool, str]:
+    """
+    (found, cleaned) — whether the message carries the mode token, and the
+    message with every occurrence removed and whitespace tidied.
+
+    The cleaned text is what retrieval embeds and the model reads: the literal
+    token carries no meaning about the schema and would only pull the question
+    embedding toward the words "schema" and "exploration".
+    """
+    text = question or ""
+    if not SCHEMA_EXPLORATION_TOKEN_RE.search(text):
+        return False, text
+    cleaned = SCHEMA_EXPLORATION_TOKEN_RE.sub(" ", text)
+    # Collapse the gap the token left, and drop a dangling separator it may
+    # have been attached to ("@schema-exploration, where is X?" -> "where is X?").
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = re.sub(r"^[\s,;:.\-–—]+", "", cleaned).strip()
+    return True, cleaned

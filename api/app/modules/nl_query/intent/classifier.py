@@ -105,6 +105,39 @@ FILTER_DISAGREEMENT = "cautious_relation:filters_dropped"
 
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)
 
+# Deterministic wording used only to tell schema-exploration users when their
+# request also asks for live values. Intent escalation now uses the model's
+# broader ``asks_for_value`` judgement, but this metadata-only route still
+# needs a bounded local check so it can add the no-live-data caveat without a
+# second model call.
+_DATA_REQUEST_RE = re.compile(
+    r"\b(how\s+many|how\s+much|count\s+of|number\s+of|total|sum\s+of|average|avg|"
+    r"highest|lowest|top\s+\d+|bottom\s+\d+)\b",
+    re.IGNORECASE,
+)
+
+_FETCH_DATA_RE = re.compile(
+    r"^(?:please\s+|now\s+|ok(?:ay)?,?\s+)*"
+    r"(?:show|list|give|display|fetch|pull|bring|get)\b"
+    r"(?!\s+(?:me\s+)?(?:what|how|your|the\s+(?:list\s+of\s+)?(?:things|capabilities)))",
+    re.IGNORECASE,
+)
+
+
+
+def requests_data_values(question: str) -> bool:
+    """
+    True when the wording asks for data VALUES — a quantity ("how many",
+    "top 10") or an instruction to produce rows ("show me", "list the").
+
+    The two regexes above are this module's escalation signals; this is the
+    same test exposed for the `@schema-exploration` mode, which answers the
+    schema part of such a question and must say plainly that no data was
+    fetched (schema_exploration/service.py). One definition, so the two
+    features cannot drift on what counts as "asking for data".
+    """
+    q = question or ""
+    return bool(_DATA_REQUEST_RE.search(q) or _FETCH_DATA_RE.search(q))
 
 
 # ─────────────────────────────────────────────────────────────────────────────

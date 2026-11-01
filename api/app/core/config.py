@@ -998,6 +998,81 @@ class Settings(BaseSettings):
     result_answer_max_rows: int = 100
     result_answer_max_chars: int = 12000
 
+    # ── Schema exploration (`@schema-exploration` chat mode) ──────────────────
+    # Answers questions ABOUT the schema ("where is branch information stored?")
+    # from InsightX's own metadata only — never from the target database. See
+    # app/modules/nl_query/schema_exploration/ (README section "Schema
+    # exploration" in api/README.md). These are sizing knobs, not feature
+    # flags: the mode is always available and needs no role.
+    #
+    # How many tables survive retrieval fusion before graph expansion. Larger
+    # than the SQL pipeline's 12 because a schema question legitimately spans
+    # more tables than a query does, and the LLM is asked to DISCARD the
+    # irrelevant ones rather than write SQL against all of them.
+    schema_exploration_table_top_k: int = 20
+    # Column-level candidates (vector + identifier match) that vote for their
+    # parent table. Deeper than the table list so a table reached only through
+    # a column name can still enter the fusion.
+    schema_exploration_column_top_k: int = 40
+    # Per-channel depth before Reciprocal Rank Fusion — same role and value as
+    # context_builder._CHANNEL_DEPTH.
+    schema_exploration_channel_depth: int = 30
+    # Top-N fused tables used as BFS seeds over table_relationships, the hop
+    # limit, and the hard cap on visited tables (a hub table in a 1000-table
+    # schema can reach hundreds of tables in two hops).
+    schema_exploration_seed_tables: int = 6
+    schema_exploration_graph_max_depth: int = 2
+    schema_exploration_graph_max_nodes: int = 40
+    # Approximate token budget for the metadata context shown to the model
+    # (chars/4 — no tokenizer dependency); lowest-ranked tables are dropped
+    # first, then the longest column lists are trimmed. Measured on ORBHRM
+    # (118 tables, 2,095 annotated columns): at 6000/40 only FOUR tables fit,
+    # because a fully documented HR table renders at ~1,500 tokens. 8000/30
+    # fits 7-8 tables and still leaves the narrative model's 16k context
+    # (ollama_narrative_num_ctx) room for the prompt and a 2k-token answer.
+    schema_exploration_context_token_budget: int = 8000
+    schema_exploration_max_columns_per_table: int = 30
+    # The reasoning call: wall-clock budget and output ceiling for the
+    # structured JSON answer (one repair retry and at most one expansion round
+    # share the same budget).
+    schema_exploration_llm_timeout_seconds: float = 60.0
+    # Deadline of the one low-effort attempt made when the call above runs out of
+    # time or tokens or hits a transient provider fault, ON TOP of that budget:
+    # the alternative is a model-free answer the user cannot rely on. Measured
+    # low-effort maximum 14 s over 24 calls, so 30 s leaves about twice that.
+    # 0 turns the attempt off. Worst case for the step: retrieval ~3 s + selection
+    # 45 s + 60 s + 30 s = ~138 s, under the chat page's 180 s stall timer.
+    schema_exploration_llm_recovery_seconds: float = 30.0
+    schema_exploration_llm_max_tokens: int = 2000
+    # Which M9 model purpose reads the metadata. "narrative" (the default,
+    # unchanged) treats it as reading comprehension; "sql" routes it to the
+    # tenant's strongest configured model — the same switch the semantic
+    # critic gained once a small narrative model proved too weak for review.
+    # No measurement has been made either way for this mode.
+    schema_exploration_llm_purpose: Literal["narrative", "sql"] = "narrative"
+    # Table selection BEFORE the context is built — the SQL pipeline's own
+    # LLM re-ranker (nl_query/table_reranker.py), run over the fused +
+    # graph-expanded candidates. It reads a compact catalogue of each
+    # candidate (business description, synonyms, grain, role, business
+    # domains, trusted joins) and names the tables the question needs; those
+    # are rendered first, so they get full blocks inside the token budget.
+    # Why: fused ranking alone lets one topic of a multi-topic question take
+    # every full block, so the only source table of another topic can end up
+    # compacted or named only, and a lookup table omitted. Fails open to the
+    # fused order. One extra LLM call (the "sql" purpose, as in chat); false
+    # skips it.
+    schema_exploration_rerank_enabled: bool = True
+    # How many candidates the re-ranker sees (the chat pipeline's expanded
+    # depth; table_reranker caps it at 36).
+    schema_exploration_rerank_candidates: int = 36
+    # M9 purpose of the selection call — "sql" (the chat pipeline's choice,
+    # measured better than a small local model there) or "narrative".
+    schema_exploration_rerank_purpose: Literal["sql", "narrative"] = "sql"
+    # Deadline on that call. The node emits no socket event until it finishes,
+    # so together with the reasoning budget this must stay well under the chat
+    # page's 180 s stall timer. On timeout the fused order is kept.
+    schema_exploration_rerank_timeout_seconds: float = 45.0
+
     # In-memory SQL over the previous result (nl_query/inmemory_result.py):
     # instead of a model READING the stored table, the SQL model writes one
     # SELECT over a throwaway DuckDB copy of it and the numbers come from the

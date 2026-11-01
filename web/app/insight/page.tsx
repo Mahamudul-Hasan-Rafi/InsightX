@@ -21,15 +21,23 @@
  *   5.  Feedback buttons record is_correct via POST /nl-query/{id}/feedback/{qid}.
  */
 
-import { useState, useEffect, useRef, useCallback, Suspense } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo, Suspense } from "react";
 import ReasoningTrace, { ReasoningStep } from "@/app/component/insight/ReasoningTrace";
 import { useSearchParams, useRouter } from "next/navigation";
 import { useDatasources } from "@/lib/hooks/useDatasources";
 import useSWR, { mutate } from "swr";
 import useSWRMutation from "swr/mutation";
 import Icon from "@/app/component/common/Icon";
+import ErrorNotice from "@/app/component/common/ErrorNotice";
+import { toErrorMessage } from "@/lib/utils/error.utils";
+import {
+  ANY_MENTION_RE,
+  mentionRegex,
+  renderMentions,
+} from "@/app/component/glossary/MentionText";
 import DBLogo from "@/app/component/datasource/DBLogo";
 import SqlBlock from "@/app/component/insight/SqlBlock";
+import SchemaExplorationCard, { SchemaOnlyIndicator } from "@/app/component/insight/SchemaExplorationCard";
 import VisualizationRenderer from "@/app/component/visualization/VisualizationRenderer";
 import InsightViewer from "@/app/component/insight/InsightViewer";
 import SaveInsightModal from "@/app/component/insight/SaveInsightModal";
@@ -73,6 +81,8 @@ import type {
   CancelledEvent,
   ExportReadyEvent,
   ExportedArtifact,
+  SchemaExplorationEvent,
+  SchemaExplorationResponse,
 } from "@/lib/types/interface/features/chat.interface";
 import type { Visualization } from "@/lib/types/interface/features/visualization.interface";
 import type { GlossaryTerm } from "@/lib/types/interface/features/glossary.interface";
@@ -136,11 +146,24 @@ interface Message {
   role: "user" | "assistant";
   text: string;
   queryResult?: NLQueryResponse;
+  /**
+   * A `@schema-exploration` turn: the validated structured answer, rendered
+   * by SchemaExplorationCard instead of QueryResultCard. `text` still holds
+   * the markdown summary the backend wrote for clients without the card.
+   */
+  schemaExploration?: SchemaExplorationResponse;
   error?: string;
   /** Stopped by the user mid-generation — distinct from `error` (not a failure). */
   cancelled?: boolean;
   /** U1 — the reasoning trace for this turn, kept so it stays inspectable after completion. */
   steps?: ReasoningStep[];
+  /**
+   * User turns sent from this tab: the keywords of the glossary terms that
+   * were attached, so the bubble highlights exactly those "@keyword" tokens.
+   * Absent on turns loaded from history (attachments are not stored) — the
+   * bubble then highlights any "@word".
+   */
+  mentions?: string[];
 }
 
 /** In-flight assistant turn — progressively filled in as socket events arrive. */
@@ -156,7 +179,20 @@ interface PendingTurn {
   exportArtifacts?: ExportedArtifact[];
   /** U1 — steps accumulated so far this turn, in arrival order. */
   steps?: ReasoningStep[];
+  /** @schema-exploration — arrives on its own event, right before `narrative`. */
+  schemaExploration?: SchemaExplorationResponse;
+  /**
+   * Id of THIS turn's user message (from `start`). Reconciliation looks the
+   * reply up by it — matching on the question text found an OLDER reply
+   * whenever the same question had been asked before (every Retry does that).
+   */
+  userMessageId?: string;
 }
+
+// Mirrors api/app/modules/nl_query/intent/deterministic.py's
+// SCHEMA_EXPLORATION_TOKEN_RE — used only to show the "Schema only" indicator
+// while the token sits in the composer. The backend is the one that decides.
+const SCHEMA_EXPLORATION_TOKEN_RE = /(?<![\w@.])@schema[-_]?exploration(?![\w-])/i;
 
 // Matches chat/service.py's run_message_pipeline() CancelledError handler,
 // which persists a stopped-mid-generation turn with this exact
@@ -171,6 +207,10 @@ function chatMessageToLocal(m: ChatMessageRecord): Message {
     return { role: "assistant", text: m.content, cancelled: true };
   if (m.error_message)
     return { role: "assistant", text: "", error: m.error_message };
+  // A @schema-exploration turn persists its structured answer in its own
+  // column; a reload renders the same cards the live turn did.
+  if (m.schema_exploration)
+    return { role: "assistant", text: m.content, schemaExploration: m.schema_exploration };
   return {
     role: "assistant",
     text: m.content,
@@ -192,16 +232,25 @@ function chatMessageToLocal(m: ChatMessageRecord): Message {
 
 /**
  * Scans a (small, recent) slice of messages for the assistant reply that
- * answers `question`. Looks backward for the last user turn matching the
- * stranded question, then checks whether the very next message is the
+ * answers the stranded turn, then checks whether the very next message is the
  * assistant's reply to it — returns null if the pipeline hasn't finished yet.
+ *
+ * Matches the turn's own user-message id when known. Matching on the question
+ * TEXT alone is wrong whenever the same question was asked earlier in the
+ * conversation (Retry re-sends it verbatim): this turn's user row is not
+ * committed until the turn finishes, so the text match found the PREVIOUS
+ * ask and returned its old reply as this turn's answer.
  */
 function findResolvedReply(
   messages: ChatMessageRecord[],
   question: string,
+  userMessageId?: string,
 ): ChatMessageRecord | null {
   for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].role === "user" && messages[i].content === question) {
+    const isThisTurn = userMessageId
+      ? messages[i].id === userMessageId
+      : messages[i].role === "user" && messages[i].content === question;
+    if (isThisTurn) {
       const next = messages[i + 1];
       return next && next.role === "assistant" ? next : null;
     }
@@ -211,7 +260,7 @@ function findResolvedReply(
 
 // Mirrors agent/state.py's SQL_INTENTS — only these intents ever reach
 // table_selector/sql_generator. Everything else (conversational, ambiguous,
-// schema_exploration) goes straight from intent_classifier to chat_node, so
+// schema_exploration) leaves intent_classifier for another node, so
 // showing a SQL-pipeline label ("Selecting relevant tables…") for them would
 // describe a stage that's never actually going to run.
 const SQL_INTENTS = new Set([
@@ -223,6 +272,8 @@ const SQL_INTENTS = new Set([
 ]);
 
 function pendingStageLabel(p: PendingTurn): string {
+  // @schema-exploration never runs SQL — its only stage is reading metadata.
+  if (p.intent === "schema_exploration") return "Reading the data dictionary…";
   if (p.visualization) return "Writing summary…";
   if (p.result) return "Building visualization…";
   if (p.sql) return "Running query…";
@@ -907,6 +958,8 @@ async function downloadExportedArtifact(artifact: ExportedArtifact) {
 // ---------------------------------------------------------------------------
 
 interface ChatSocketHandlers {
+  /** Whether events for this conversation belong on screen right now. */
+  isShownChat: (conversationId: string) => boolean;
   onStart: (e: StartEvent) => void;
   onIntent: (e: IntentEvent) => void;
   onTables: (e: TablesEvent) => void;
@@ -920,6 +973,7 @@ interface ChatSocketHandlers {
   onDone: (e: DoneEvent) => void;
   onCancelled: (e: CancelledEvent) => void;
   onExportReady: (e: ExportReadyEvent) => void;
+  onSchemaExploration: (e: SchemaExplorationEvent) => void;
 }
 
 /**
@@ -944,24 +998,45 @@ function useChatSocket(
     const socket = getSocket();
     setConnected(socket.connected);
 
-    const onStart = (e: StartEvent) => handlersRef.current.onStart(e);
-    const onIntent = (e: IntentEvent) => handlersRef.current.onIntent(e);
-    const onTables = (e: TablesEvent) => handlersRef.current.onTables(e);
-    const onStep = (e: StepEvent) => handlersRef.current.onStep(e);
-    const onSql = (e: SqlEvent) => handlersRef.current.onSql(e);
-    const onResult = (e: ResultEvent) => handlersRef.current.onResult(e);
-    const onVisualization = (e: VisualizationEvent) =>
-      handlersRef.current.onVisualization(e);
-    const onNarrativeChunk = (e: NarrativeChunkEvent) =>
-      handlersRef.current.onNarrativeChunk(e);
-    const onNarrative = (e: NarrativeEvent) =>
-      handlersRef.current.onNarrative(e);
-    const onErrorEvt = (e: ChatErrorEvent) => handlersRef.current.onError(e);
-    const onDone = (e: DoneEvent) => handlersRef.current.onDone(e);
-    const onCancelled = (e: CancelledEvent) =>
-      handlersRef.current.onCancelled(e);
-    const onExportReady = (e: ExportReadyEvent) =>
-      handlersRef.current.onExportReady(e);
+    // A run keeps going after the user switches chats, and its events reach
+    // this tab regardless. Each one names its conversation, so an event for a
+    // chat no longer on screen is dropped here: it would otherwise add a false
+    // "could not be displayed" error, or its reply, to the chat being read.
+    // The record is safe in the database and appears when that chat is reopened.
+    // An event with no id (a refusal before any run started) answers this tab.
+    const forShownChat =
+      <E,>(handle: (e: E) => void) =>
+      ({ conversation_id: eventChat, ...event }: E & { conversation_id?: string }) => {
+        if (eventChat && !handlersRef.current.isShownChat(eventChat)) return;
+        handle(event as unknown as E);
+      };
+
+    const onStart = forShownChat<StartEvent>((e) => handlersRef.current.onStart(e));
+    const onIntent = forShownChat<IntentEvent>((e) => handlersRef.current.onIntent(e));
+    const onTables = forShownChat<TablesEvent>((e) => handlersRef.current.onTables(e));
+    const onStep = forShownChat<StepEvent>((e) => handlersRef.current.onStep(e));
+    const onSql = forShownChat<SqlEvent>((e) => handlersRef.current.onSql(e));
+    const onResult = forShownChat<ResultEvent>((e) => handlersRef.current.onResult(e));
+    const onVisualization = forShownChat<VisualizationEvent>((e) =>
+      handlersRef.current.onVisualization(e),
+    );
+    const onNarrativeChunk = forShownChat<NarrativeChunkEvent>((e) =>
+      handlersRef.current.onNarrativeChunk(e),
+    );
+    const onNarrative = forShownChat<NarrativeEvent>((e) =>
+      handlersRef.current.onNarrative(e),
+    );
+    const onErrorEvt = forShownChat<ChatErrorEvent>((e) => handlersRef.current.onError(e));
+    const onDone = forShownChat<DoneEvent>((e) => handlersRef.current.onDone(e));
+    const onCancelled = forShownChat<CancelledEvent>((e) =>
+      handlersRef.current.onCancelled(e),
+    );
+    const onExportReady = forShownChat<ExportReadyEvent>((e) =>
+      handlersRef.current.onExportReady(e),
+    );
+    const onSchemaExploration = forShownChat<SchemaExplorationEvent>((e) =>
+      handlersRef.current.onSchemaExploration(e),
+    );
 
     const onConnect = () => {
       setConnected(true);
@@ -990,6 +1065,7 @@ function useChatSocket(
     socket.on("done", onDone);
     socket.on("cancelled", onCancelled);
     socket.on("export_ready", onExportReady);
+    socket.on("schema_exploration", onSchemaExploration);
 
     return () => {
       socket.off("connect", onConnect);
@@ -1008,6 +1084,7 @@ function useChatSocket(
       socket.off("done", onDone);
       socket.off("cancelled", onCancelled);
       socket.off("export_ready", onExportReady);
+      socket.off("schema_exploration", onSchemaExploration);
     };
   }, []);
 
@@ -1099,33 +1176,54 @@ function InsightChat() {
   }, []);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
-  const [pendingTurn, setPendingTurn] = useState<PendingTurn | null>(null);
-  // Mirror of pendingTurn that is safe to read from a socket handler.
+  // ── The in-flight turn: STATE for rendering, a REF for socket handlers ─────
   //
-  // Every other handler mutates via a functional `setPendingTurn(p => …)` and
-  // is therefore immune to staleness, but onDone/onCancelled have to READ the
-  // accumulated turn to build the final message. They were reading it from the
-  // closure captured at the last COMMITTED render — and handlersRef is only
-  // refreshed during render — so when two socket events arrive in the same
-  // task and React batches them, the second handler saw pre-batch state. That
-  // is routine on the HTTP long-polling transport (engine.io decodes a
-  // multi-packet poll payload in a synchronous loop), where `narrative` and
-  // `done` arrive together: the answer card rendered with its table and SQL
-  // but a blank narrative, and the streamed text already on screen vanished.
-  // A ref is always current, so it does not depend on render timing.
+  // onDone/onCancelled build the final message from what the turn accumulated,
+  // so they have to READ it, and a socket handler cannot read React state
+  // reliably: it holds the closure of the last committed render, while several
+  // events routinely arrive before React renders again — back to back on a
+  // fast turn, or together in one HTTP long-polling payload (engine.io decodes
+  // a multi-packet poll in a synchronous loop).
+  //
+  // The ref used to be copied from state in a useEffect. That is NOT "always
+  // current": a passive effect runs only after React has committed AND
+  // painted, so a `done` arriving within a frame of the events before it still
+  // read the old copy. Seen on @schema-exploration turns, whose
+  // `schema_exploration`, `narrative` and `done` events leave the server
+  // milliseconds apart: onDone found no answer and no narrative and pushed an
+  // empty "0 rows · 0.00s" card, while a page refresh — which reads the
+  // database — showed the right answer. (The same race earlier blanked the
+  // narrative of ordinary answers.) A late effect could also overwrite a NEWER
+  // value with an older one.
+  //
+  // So every write goes through the setters below, which update the ref
+  // synchronously and then React state. Handlers run one at a time, so the ref
+  // is current the moment any handler returns, whatever React has rendered.
+  // The raw useState setters are deliberately not exposed under the usual names.
+  //
+  // The price of a synchronous ref: read it in the handler body, NEVER inside a
+  // setState updater function. An updater can run later, during render, after
+  // the same handler has already cleared the ref (see onDone).
+  const [pendingTurn, setPendingTurnState] = useState<PendingTurn | null>(null);
   const pendingTurnRef = useRef<PendingTurn | null>(null);
-  useEffect(() => {
-    pendingTurnRef.current = pendingTurn;
-  }, [pendingTurn]);
+  const setPendingTurn = useCallback(
+    (next: PendingTurn | null | ((prev: PendingTurn | null) => PendingTurn | null)) => {
+      const value = typeof next === "function" ? next(pendingTurnRef.current) : next;
+      pendingTurnRef.current = value;
+      setPendingTurnState(value);
+    },
+    [],
+  );
   const [indexing, setIndexing] = useState(false);
-  const [streamingNarrative, setStreamingNarrative] = useState("");
-  // Same reason as pendingTurnRef above: onCancelled reads the streamed text to
-  // preserve whatever had already arrived, and reading it from a batched-stale
-  // closure discarded exactly the text it was trying to keep.
+  // Same reason: onCancelled reads the streamed text to keep whatever had
+  // already arrived, and a stale copy discarded exactly the text it was keeping.
+  const [streamingNarrative, setStreamingNarrativeState] = useState("");
   const streamingNarrativeRef = useRef("");
-  useEffect(() => {
-    streamingNarrativeRef.current = streamingNarrative;
-  }, [streamingNarrative]);
+  const setStreamingNarrative = useCallback((next: string | ((prev: string) => string)) => {
+    const value = typeof next === "function" ? next(streamingNarrativeRef.current) : next;
+    streamingNarrativeRef.current = value;
+    setStreamingNarrativeState(value);
+  }, []);
   const [isStreaming, setIsStreaming] = useState(false);
   // M8 — glossary terms attached to the NEXT message via the composer's "@"
   // picker. Cleared once the message is actually sent (see send() below) —
@@ -1134,6 +1232,14 @@ function InsightChat() {
     GlossaryTerm[]
   >([]);
   const [showGlossaryPicker, setShowGlossaryPicker] = useState(false);
+  // The attached terms' "@keyword" text is highlighted as a token inside the
+  // composer (see the .composer-highlights layer in the render below).
+  const composerMentionRe = useMemo(
+    () => mentionRegex(attachedGlossaryTerms.map((t) => t.keyword)),
+    [attachedGlossaryTerms],
+  );
+  // The highlight layer sits behind the textarea and must scroll with it.
+  const highlightRef = useRef<HTMLDivElement>(null);
   // "Save as Insight" is now conversation-level (generates a whole-chat PDF
   // report), not per-turn — see component/insight/SaveInsightModal.tsx.
   const [showSaveInsightModal, setShowSaveInsightModal] = useState(false);
@@ -1207,12 +1313,25 @@ function InsightChat() {
 
   // ── Socket event handlers ──────────────────────────────────────────────────
 
+  // Monotonic token identifying the most recently REQUESTED conversation load.
+  // A ref, not state: it must be readable synchronously inside the async
+  // callbacks below without re-rendering or re-creating them.
+  const loadSeqRef = useRef(0);
+  // Which conversation late socket events may touch. Unlike conversationId it
+  // moves the moment the user clicks, not when the new chat has loaded, so an
+  // event arriving in between cannot land in the wrong transcript.
+  const shownConversationRef = useRef<string | null>(null);
+  // Assistant replies the last full load already put on screen, so a `done`
+  // arriving just after that load does not append the same reply again.
+  const loadedMessageIdsRef = useRef<Set<string>>(new Set());
+
   const { sendMessage, cancelMessage, connected, connectError } = useChatSocket(
     conversationId,
     {
+      isShownChat: (id) => id === shownConversationRef.current,
       onStart: (e) => {
         hadErrorRef.current = false;
-        setPendingTurn({ question: e.question });
+        setPendingTurn({ question: e.question, userMessageId: e.message_id });
         setStreamingNarrative("");
         setIsStreaming(false);
       },
@@ -1239,6 +1358,8 @@ function InsightChat() {
         setPendingTurn((p) => (p ? { ...p, visualization: e } : p)),
       onExportReady: (e) =>
         setPendingTurn((p) => (p ? { ...p, exportArtifacts: e.artifacts } : p)),
+      onSchemaExploration: (e) =>
+        setPendingTurn((p) => (p ? { ...p, schemaExploration: e } : p)),
       onNarrativeChunk: (e) => {
         // Real streaming from backend — each chunk is plain prose text emitted
         // as the model generates it, so this is a straight append.
@@ -1268,14 +1389,16 @@ function InsightChat() {
         // declaration. Persist whatever partial text had already streamed
         // (matches what run_message_pipeline() saves server-side).
         hadErrorRef.current = true;
+        // Read BEFORE setMessages, never inside its updater — see onDone below.
+        const partialText =
+          streamingNarrativeRef.current ||
+          pendingTurnRef.current?.narrative ||
+          "";
         setMessages((m) => [
           ...m,
           {
             role: "assistant",
-            text:
-              streamingNarrativeRef.current ||
-              pendingTurnRef.current?.narrative ||
-              "",
+            text: partialText,
             cancelled: true,
           },
         ]);
@@ -1294,27 +1417,122 @@ function InsightChat() {
           mutateConversations();
           return;
         }
+        // Safety net: the server says the turn is done, but this tab never got
+        // the ANSWER. Every turn that ends without an error ends with a
+        // narrative (result_analyzer, chat_node, previous_result and the
+        // chart-only re-render all write one) or, for @schema-exploration, a
+        // structured answer — so a missing narrative means events were lost on
+        // the way here, not that there is no answer. Rendering what DID arrive
+        // showed an empty "0 rows · 0.00s" card while a page refresh showed the
+        // real answer. (The old check required that NOTHING arrived; any stray
+        // event — e.g. an empty `result` — defeated it.)
+        //
+        // The socket is a notification hint, the database is the record (see
+        // the reconnect reconciliation below), so read the persisted message
+        // by the id `done` carries — exactly what a page refresh would show.
+        const turn = pendingTurnRef.current;
+        const answerMissing = !turn?.narrative && !turn?.schemaExploration;
+        const shownChat = shownConversationRef.current;
+        if (answerMissing && shownChat) {
+          // Drop the reply if the user switched conversations meanwhile, or
+          // it would be appended to the wrong thread (same guard as loadConversation).
+          const seq = loadSeqRef.current;
+          const liveSteps = turn?.steps;
+          const liveArtifacts = turn?.exportArtifacts;
+          const alreadyShown = !!e.message_id && loadedMessageIdsRef.current.has(e.message_id);
+          (alreadyShown
+            ? Promise.resolve(null)
+            : triggerLoadConversation({ id: shownChat, limit: 5 })
+          )
+            .then((detail) => {
+              if (alreadyShown || loadSeqRef.current !== seq) return;
+              // By id when `done` carried one; otherwise the newest assistant
+              // reply, which is this turn's (the run is single-flight per
+              // conversation — see socket_handlers._claim_run).
+              const stored = e.message_id
+                ? detail?.messages.find((m) => m.id === e.message_id)
+                : [...(detail?.messages ?? [])].reverse().find((m) => m.role === "assistant");
+              const local = stored ? chatMessageToLocal(stored) : null;
+              // Download links arrive only on the socket, so keep them too.
+              if (local?.queryResult && liveArtifacts?.length) {
+                local.queryResult.exportArtifacts = liveArtifacts;
+              }
+              setMessages((m) => [
+                ...m,
+                local
+                  ? // Keep the live reasoning trace — it is not persisted.
+                    { ...local, steps: liveSteps }
+                  : {
+                      role: "assistant",
+                      text: "",
+                      error: "The answer could not be displayed. Reopen this conversation to see it.",
+                    },
+              ]);
+            })
+            .catch((err) => {
+              console.error("[InsightX] Could not load the finished turn:", err);
+              if (loadSeqRef.current !== seq) return;
+              setMessages((m) => [
+                ...m,
+                {
+                  role: "assistant",
+                  text: "",
+                  error: "The answer could not be displayed. Reopen this conversation to see it.",
+                },
+              ]);
+            });
+          setPendingTurn(null);
+          setStreamingNarrative("");
+          setIsStreaming(false);
+          mutateConversations();
+          return;
+        }
+        // @schema-exploration: a structured answer, no query result.
+        //
+        // From here on, build the message from `turn` (captured above), NEVER
+        // from pendingTurnRef inside the setMessages updater. React may run an
+        // updater later, during render, and by then the setPendingTurn(null)
+        // just below has already emptied the ref. Every field then read as
+        // missing: an empty "0 rows · 0.00s" card with no SQL, while the
+        // database held the full answer, so a page refresh showed it.
+        const schemaExploration = turn?.schemaExploration;
+        if (schemaExploration) {
+          setMessages((m) => [
+            ...m,
+            {
+              role: "assistant",
+              text: turn?.narrative ?? "",
+              steps: turn?.steps,
+              schemaExploration,
+            },
+          ]);
+          setPendingTurn(null);
+          setStreamingNarrative("");
+          setIsStreaming(false);
+          mutateConversations();
+          return;
+        }
         setMessages((m) => [
           ...m,
           {
             role: "assistant",
-            text: pendingTurnRef.current?.narrative ?? "",
+            text: turn?.narrative ?? "",
             // U1 — keep the trace with the message so it stays inspectable
             // after the turn finishes (audit trail, not just a progress bar).
-            steps: pendingTurnRef.current?.steps,
+            steps: turn?.steps,
             queryResult: {
               query_id: e.query_id,
-              question: pendingTurnRef.current?.question ?? "",
-              sql: pendingTurnRef.current?.sql ?? "",
-              columns: pendingTurnRef.current?.result?.columns ?? [],
-              rows: pendingTurnRef.current?.result?.rows ?? [],
-              row_count: pendingTurnRef.current?.result?.row_count ?? 0,
-              exec_ms: pendingTurnRef.current?.result?.exec_ms ?? 0,
-              narrative: pendingTurnRef.current?.narrative ?? "",
-              tables_used: pendingTurnRef.current?.tables ?? [],
+              question: turn?.question ?? "",
+              sql: turn?.sql ?? "",
+              columns: turn?.result?.columns ?? [],
+              rows: turn?.result?.rows ?? [],
+              row_count: turn?.result?.row_count ?? 0,
+              exec_ms: turn?.result?.exec_ms ?? 0,
+              narrative: turn?.narrative ?? "",
+              tables_used: turn?.tables ?? [],
               model_used: null,
-              visualization: pendingTurnRef.current?.visualization ?? null,
-              exportArtifacts: pendingTurnRef.current?.exportArtifacts ?? [],
+              visualization: turn?.visualization ?? null,
+              exportArtifacts: turn?.exportArtifacts ?? [],
             },
           },
         ]);
@@ -1328,8 +1546,17 @@ function InsightChat() {
 
   // ── Source selection → index schema + create conversation ─────────────────
 
+  // Every path that leaves a conversation: late socket events no longer belong
+  // here, and any fetch still in flight for the old chat must be dropped.
+  const forgetShownConversation = useCallback(() => {
+    loadSeqRef.current += 1;
+    shownConversationRef.current = null;
+    loadedMessageIdsRef.current = new Set();
+  }, []);
+
   const handleSourceSelect = useCallback(
     async (ds: Datasource, schemaName: string) => {
+      forgetShownConversation();
       setDatasource(ds);
       setSchema(schemaName);
       setMessages([]);
@@ -1361,6 +1588,7 @@ function InsightChat() {
           datasource_id: ds.id,
           schema_name: schemaName,
         });
+        shownConversationRef.current = conv.id;
         setConversationId(conv.id);
         mutateConversations();
         // Reflect the new conversation in the URL so the Sidebar's "Chat
@@ -1375,20 +1603,19 @@ function InsightChat() {
       triggerCreateConversation,
       mutateConversations,
       router,
+      setPendingTurn,
+      forgetShownConversation,
     ],
   );
 
   // ── Resume a past conversation (selected via the Sidebar's ?chat= link) ────
 
-  // Monotonic token identifying the most recently REQUESTED conversation load.
-  // A ref, not state: it must be readable synchronously inside the async
-  // callback below without re-rendering or re-creating it.
-  const loadSeqRef = useRef(0);
-
   const loadConversation = useCallback(
     async (id: string) => {
       // Claim this load. Any load started earlier is now stale by definition.
       const seq = ++loadSeqRef.current;
+      shownConversationRef.current = id;
+      loadedMessageIdsRef.current = new Set();
       setPendingTurn(null);
       try {
         const [detail, dsList] = await Promise.all([
@@ -1415,6 +1642,7 @@ function InsightChat() {
         setSchema(detail.schema_name);
         setConversationId(detail.id);
         setMessages(detail.messages.map(chatMessageToLocal));
+        loadedMessageIdsRef.current = new Set(detail.messages.map((m) => m.id));
         // The conversation's datasource is gone or outside this user's access.
         // Without this the page silently falls back to the "Pick a Datasource"
         // screen (it renders on `!datasource`), which reads as though the
@@ -1429,7 +1657,7 @@ function InsightChat() {
         console.error("[InsightX] Failed to load conversation:", e);
       }
     },
-    [triggerLoadConversation, triggerLoadDatasources],
+    [triggerLoadConversation, triggerLoadDatasources, setPendingTurn],
   );
 
   // ── Reconnect reconciliation ─────────────────────────────────────────────────
@@ -1460,10 +1688,15 @@ function InsightChat() {
       "[InsightX] Reconnected mid-turn — checking whether it resolved.",
     );
 
+    const seq = loadSeqRef.current;
     triggerLoadConversation({ id: conversationId, limit: 5 })
       .then((detail) => {
-        if (!detail) return;
-        const resolved = findResolvedReply(detail.messages, question);
+        if (!detail || loadSeqRef.current !== seq) return;
+        const resolved = findResolvedReply(
+          detail.messages,
+          question,
+          pendingTurn.userMessageId,
+        );
         if (!resolved) return; // pipeline may still be running — leave pendingTurn as-is
         setMessages((m) => [...m, chatMessageToLocal(resolved)]);
         setPendingTurn(null);
@@ -1497,16 +1730,17 @@ function InsightChat() {
       setPendingTurn(null);
     }, 180_000);
     return () => clearTimeout(timer);
-  }, [pendingTurn]);
+  }, [pendingTurn, setPendingTurn]);
 
   const handleNewConversation = useCallback(() => {
+    forgetShownConversation();
     setDatasource(null);
     setSchema("");
     setConversationId(null);
     setMessages([]);
     setPendingTurn(null);
     router.push("/insight");
-  }, [router]);
+  }, [router, setPendingTurn, forgetShownConversation]);
 
   // The app Sidebar's "Chat history" links / "New" button drive navigation
   // via the ?chat= query param — react to it here rather than owning a
@@ -1517,6 +1751,7 @@ function InsightChat() {
       // unconditionally — unlike the branch below this must fire even when
       // conversationId is already null, because the user may have picked a
       // datasource and typed without a conversation existing yet.
+      forgetShownConversation();
       setDatasource(null);
       setSchema("");
       setConversationId(null);
@@ -1530,6 +1765,7 @@ function InsightChat() {
     if (chatIdParam) {
       if (chatIdParam !== conversationId) loadConversation(chatIdParam);
     } else if (conversationId !== null) {
+      forgetShownConversation();
       setDatasource(null);
       setSchema("");
       setConversationId(null);
@@ -1564,12 +1800,19 @@ function InsightChat() {
         return;
       }
 
-      setMessages((m) => [...m, { role: "user", text: q }]);
+      setMessages((m) => [
+        ...m,
+        { role: "user", text: q, mentions: attachedGlossaryTerms.map((t) => t.keyword) },
+      ]);
       setInput("");
       if (taRef.current) taRef.current.style.height = "auto";
       sendMessage(
         q,
-        attachedGlossaryTerms.map((t) => t.id),
+        // Built-in entries (e.g. @schema-exploration) are modes, not
+        // definitions — never sent as term ids; the token in the text is
+        // what the backend reads. handleAttachGlossaryTerm already keeps
+        // them out of the chips; this is the belt to that brace.
+        attachedGlossaryTerms.filter((t) => !t.is_builtin).map((t) => t.id),
       );
       setAttachedGlossaryTerms([]);
     },
@@ -1644,9 +1887,15 @@ function InsightChat() {
 
   // M8 — attach/remove a glossary term for the NEXT message being composed.
   const handleAttachGlossaryTerm = (term: GlossaryTerm) => {
-    setAttachedGlossaryTerms((prev) =>
-      prev.some((t) => t.id === term.id) ? prev : [...prev, term],
-    );
+    // A built-in entry (the @schema-exploration mode switch) is not a term
+    // definition to inject into the prompt: it gets NO chip and its id is
+    // never sent — only the inline "@keyword" text below, which is exactly
+    // what the backend's deterministic token check reads.
+    if (!term.is_builtin) {
+      setAttachedGlossaryTerms((prev) =>
+        prev.some((t) => t.id === term.id) ? prev : [...prev, term],
+      );
+    }
     setShowGlossaryPicker(false);
 
     // Also insert the term keyword INLINE at the caret position — so the
@@ -1801,7 +2050,13 @@ function InsightChat() {
                   {messages.map((m, i) =>
                     m.role === "user" ? (
                       <div className="msg-user fade-up" key={i}>
-                        <div className="bubble">{m.text}</div>
+                        <div className="bubble">
+                          {/* Glossary mentions keep their token look after sending. */}
+                          {renderMentions(
+                            m.text,
+                            m.mentions ? mentionRegex(m.mentions) : ANY_MENTION_RE,
+                          )}
+                        </div>
                       </div>
                     ) : (
                       <div className="msg-assistant" key={i}>
@@ -1841,24 +2096,21 @@ function InsightChat() {
                           </div>
                         ) : m.error ? (
                           <div className="insight-body fade-up">
-                            <div
-                              className="insight-narrative"
-                              style={{
-                                color: "var(--danger)",
-                                background: "var(--danger-soft)",
-                                padding: "12px 16px",
-                                borderRadius: 8,
-                                fontSize: 13,
-                              }}
-                            >
-                              ⚠ {m.error}
-                            </div>
+                            {/* ErrorNotice shows only the readable message
+                                (older persisted turns may still hold a raw
+                                provider dump) and wraps on narrow screens. */}
+                            <ErrorNotice error={m.error} />
                             <RetryButton
                               question={questionForTurn(i)}
                               disabled={!!pendingTurn}
                               onRetry={setPendingRetry}
                             />
                           </div>
+                        ) : m.schemaExploration ? (
+                          /* @schema-exploration — typed cards, not prose;
+                             checked before queryResult, which such a turn
+                             never carries. */
+                          <SchemaExplorationCard data={m.schemaExploration} />
                         ) : m.queryResult ? (
                           <QueryResultCard
                             result={m.queryResult}
@@ -1954,6 +2206,14 @@ function InsightChat() {
             {/* Composer */}
             <div className="composer-wrap">
               <div className="composer">
+                {/* @schema-exploration mode indicator — shown the moment the
+                    token is in the text, so the person knows before sending
+                    that this message will be answered from metadata only. */}
+                {SCHEMA_EXPLORATION_TOKEN_RE.test(input) && (
+                  <div style={{ marginBottom: 8 }}>
+                    <SchemaOnlyIndicator compact />
+                  </div>
+                )}
                 {/* M8 — attached glossary terms show as removable chips just
                     above the input, since selecting one attaches a REFERENCE
                     (not inline text) — see GlossaryMentionPicker's docstring
@@ -2006,15 +2266,37 @@ function InsightChat() {
                     />
                   )}
                   <div className="composer-box">
-                    <textarea
-                      ref={taRef}
-                      value={input}
-                      onChange={handleChange}
-                      onKeyDown={handleKey}
-                      rows={1}
-                      placeholder={`Ask about ${datasource.name} / ${schema}…`}
-                      disabled={!!pendingTurn}
-                    />
+                    {/* A textarea cannot style part of its text, so selected
+                        glossary terms are drawn as tokens by a layer BEHIND
+                        it: same font, padding and wrapping, transparent text,
+                        a coloured background under each "@keyword". The
+                        textarea itself is transparent and still owns typing,
+                        caret and selection. The trailing zero-width space
+                        keeps a final newline's height in step with the
+                        textarea's. */}
+                    <div className="composer-input">
+                      <div
+                        className="composer-highlights"
+                        ref={highlightRef}
+                        aria-hidden="true"
+                      >
+                        {renderMentions(input, composerMentionRe)}
+                        {"\u200b"}
+                      </div>
+                      <textarea
+                        ref={taRef}
+                        value={input}
+                        onChange={handleChange}
+                        onKeyDown={handleKey}
+                        onScroll={(e) => {
+                          if (highlightRef.current)
+                            highlightRef.current.scrollTop = e.currentTarget.scrollTop;
+                        }}
+                        rows={1}
+                        placeholder={`Ask about ${datasource.name} / ${schema}…`}
+                        disabled={!!pendingTurn}
+                      />
+                    </div>
                     <div className="composer-bar">
                       {/* M8 — reference a glossary term for this message */}
                       <button
@@ -2134,7 +2416,7 @@ function InsightChat() {
                 color: "var(--warn)",
               }}
             >
-              ⚠ {connectError ?? "Connecting to the chat server…"}
+              ⚠ {connectError ? toErrorMessage(connectError) : "Connecting to the chat server…"}
             </div>
           )}
           {mainContent}

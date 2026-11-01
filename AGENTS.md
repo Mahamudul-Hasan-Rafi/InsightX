@@ -123,6 +123,8 @@ when correcting current behavior. Add persistent rules to `AGENTS.md` only when
 they apply across tasks; keep long explanations in the linked guides. Durable
 project context must be recorded in files rather than relying on chat history.
 
-`docs/` is currently ignored by Git. Keep new shared references in a tracked
-location, following these root guides, unless the task explicitly changes that
-policy. Preserve the existing frontend `AGENTS.md` when adding instructions.
+`docs/` is ignored by Git except `docs/schema_exploration/` (the
+`@schema-exploration` walkthrough) and `docs/visualization/` (the visualization
+payload spec), which `.gitignore` re-includes. Keep other new shared references
+in a tracked location, following these root guides, unless the task explicitly
+changes that policy. Preserve the existing frontend `AGENTS.md` when adding instructions.

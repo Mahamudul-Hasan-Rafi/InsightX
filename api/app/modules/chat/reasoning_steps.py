@@ -59,6 +59,8 @@ _STEP_LABELS: dict[str, tuple[str, str]] = {
     "chat_node":         ("reply",      "Thinking about how to answer"),
     "export_tool":       ("export",     "Putting your file together"),
     "previous_result":   ("reuse",      "Working from your previous result"),
+    # @schema-exploration mode — answered from the data dictionary, no SQL.
+    "schema_exploration": ("explore",   "Reading the data dictionary"),
 }
 
 # Wording for the structured intent decision (active mode). Legacy decisions,
@@ -127,7 +129,7 @@ _NEXT_NODE: dict[str, str] = {
 _NEXT_AFTER_CLASSIFIER: dict[str, str] = {
     "sql_query":              "question_resolver",
     "previous_result_action": "previous_result",
-    "schema_exploration":     "chat_node",
+    "schema_exploration":     "schema_exploration",
     "conversational":         "chat_node",
     "clarification_required": "chat_node",
 }
@@ -196,6 +198,15 @@ def _describe(node: str, out: dict[str, Any], attempt: int) -> tuple[str, str]:
         if out.get("relation") == "new_topic" and _SUBJECT_CHANGE_NOTES & set(out.get("intent_notes") or ()):
             relation_text = "on a new subject"
         return "ok", " ".join(p for p in (route_text, relation_text) if p)
+
+    if node == "schema_exploration":
+        payload = out.get("schema_exploration") or {}
+        tables = payload.get("tables") or []
+        if not tables:
+            return "ok", "no confident match in the data dictionary"
+        names = ", ".join(str(t.get("table_name", "")) for t in tables[:3])
+        more = f" and {len(tables) - 3} more" if len(tables) > 3 else ""
+        return "ok", f"these tables look relevant: {names}{more} (schema only, no query run)"
 
     if node == "previous_result":
         if out.get("route") == "sql_query":

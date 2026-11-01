@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.datasource import Datasource
 from app.db.models.glossary import GlossaryTerm
+from app.modules.glossary.builtin_terms import builtin_term_dicts
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +62,7 @@ def _to_response_dict(
         "resolves_to_warnings": list(resolves_to_warnings or []),
         "created_at":       term.created_at.isoformat(),
         "updated_at":       term.updated_at.isoformat(),
+        "is_builtin":       False,
     }
 
 
@@ -115,6 +117,10 @@ async def list_terms(
     )
     rows = result.all()
     items = [_to_response_dict(term, ds) for term, ds in rows]
+    # Global, code-defined entries (e.g. the @schema-exploration mode switch)
+    # go first so the picker always offers them, on every datasource and for
+    # every tenant — see glossary/builtin_terms.py for why they are not rows.
+    items = builtin_term_dicts() + items
     return {"items": items, "total": len(items)}
 
 

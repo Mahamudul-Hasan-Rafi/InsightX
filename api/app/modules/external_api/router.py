@@ -333,6 +333,7 @@ async def external_query(
     """
     from app.core.rate_limiter import client_ip_key
     from app.modules.nl_query import service as nl_query_service
+    from app.modules.nl_query.schema_exploration.service import activity_details as schema_activity_details
 
     try:
         result = await nl_query_service.run_query(
@@ -361,6 +362,8 @@ async def external_query(
             # new API-key scope and a deliberate decision; it is not something
             # to inherit by default.
             clearance=Clearance.none(),
+            # Every call is recorded below, tagged with the key's name.
+            audit_schema_exploration=False,
         )
         await db.commit()
 
@@ -400,6 +403,7 @@ async def external_query(
             "schema_name": payload.schema_name,
             "row_count":   result.get("row_count"),
             "exec_ms":     result.get("exec_ms"),
+            **schema_activity_details(result.get("schema_exploration")),
         },
     )
 

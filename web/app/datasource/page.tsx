@@ -14,6 +14,7 @@ import useSWR from "swr";
 import useSWRMutation from "swr/mutation";
 import Icon from "@/app/component/common/Icon";
 import Spinner from "@/app/component/common/Spinner";
+import ErrorNotice from "@/app/component/common/ErrorNotice";
 import DBLogo from "@/app/component/datasource/DBLogo";
 import SchemaDiscoveryTab from "@/app/component/datasource/SchemaDiscoveryTab";
 import SchemaDriftTab from "@/app/component/datasource/SchemaDriftTab";
@@ -1362,24 +1363,14 @@ function TableBrowserView({
 
           {/* Error state */}
           {error && !loading && (
-            <div
-              className="card card-pad"
-              style={{
-                color: "var(--danger)",
-                display: "flex",
-                alignItems: "center",
-                gap: 12,
-              }}
-            >
-              <span>⚠ {error}</span>
-              <button
-                className="btn btn-ghost btn-sm"
-                onClick={() => loadAllTables()}
-                style={{ marginLeft: "auto" }}
-              >
-                Retry
-              </button>
-            </div>
+            <ErrorNotice
+              error={error}
+              action={
+                <button className="btn btn-ghost btn-sm" onClick={() => loadAllTables()}>
+                  Retry
+                </button>
+              }
+            />
           )}
 
           {/* Empty state.
@@ -2244,23 +2235,6 @@ function TableAnnotationView({
               <Icon name="check" size={13} /> Saved
             </span>
           )}
-          {saveError && (
-            <span
-              className="pill pill-red"
-              style={{ padding: "6px 12px", maxWidth: 260 }}
-            >
-              ⚠ {saveError}
-            </span>
-          )}
-          {generateError && (
-            <span
-              className="pill pill-red"
-              style={{ padding: "6px 12px", maxWidth: 260 }}
-            >
-              ⚠ {generateError}
-            </span>
-          )}
-
           {/* Single-table portability (2026-10-27): the schema export/import
               narrowed to this table, plus the DDL-comment import. Export is
               read-only; the two imports write, so they need the edit role.
@@ -2351,6 +2325,18 @@ function TableAnnotationView({
           </div>
         </div>
       </div>
+
+      {/* Save / AI-generation errors live BELOW the header, full width — not
+          as pills inside the button row, where a long message (an LLM
+          provider error once arrived as a raw dump with a URL in it) spilled
+          over the buttons. ErrorNotice shows only the readable message and
+          wraps on any screen width. */}
+      {(saveError || generateError) && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8, margin: "-10px 0 18px" }}>
+          {saveError && <ErrorNotice error={saveError} fallback="Save failed" />}
+          {generateError && <ErrorNotice error={generateError} fallback="Generation failed" />}
+        </div>
+      )}
 
       {/* AI suggestions are drafts until Save — say so, and say what the
           model was (and was not) shown. */}
@@ -2557,11 +2543,7 @@ function TableAnnotationView({
               Loading columns…
             </div>
           )}
-          {metaError && !metaLoading && (
-            <div className="card card-pad" style={{ color: "var(--danger)" }}>
-              ⚠ {metaError}
-            </div>
-          )}
+          {metaError && !metaLoading && <ErrorNotice error={metaError} />}
           {/* staleOnlyColumns also counts here (US 116892) — a table whose
               live columns were all dropped still has history to show. */}
           {!metaLoading &&

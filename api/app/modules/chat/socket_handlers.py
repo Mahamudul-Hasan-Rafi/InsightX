@@ -7,13 +7,16 @@ from http.cookies import SimpleCookie
 
 import socketio
 
-from app.core.guards import get_data_clearance, get_allowed_tables
+from app.core.error_messages import user_facing_error
+from app.core.guards import get_allowed_datasources, get_data_clearance, get_allowed_tables
 from app.modules.datasources.service import get_datasource_name
 from app.core.security import resolve_user, session_access_token
 from app.db.models.chat import Conversation
 from app.db.session import AsyncSessionLocal
 from app.core.observability import get_tracer, record_exception, safe_set_attributes
-from app.modules.chat.service import _owns as _service_owns, run_message_pipeline
+from app.modules.chat.service import (
+    TURN_IN_FLIGHT_MESSAGE, _owns as _service_owns, run_message_pipeline,
+)
 from app.modules.notifications.activity_service import actor_name, client_ip_from_environ
 
 logger = logging.getLogger(__name__)
@@ -64,8 +67,9 @@ def _claim_run(conversation_id: str, start) -> asyncio.Task | None:
     Deliberately SYNCHRONOUS: there is no `await` between reading
     `_running_tasks` and writing it, so on the single-threaded event loop two
     send_message handlers interleaving at their awaits can never both pass the
-    check. (Single-flight is per API process — a second uvicorn worker has its
-    own registry; see the change report for the deployment's worker count.)
+    check. This registry is per API process: a second worker, or another
+    machine on the same metadata database, has its own. A run on one of those
+    is refused by service._try_claim_conversation_turn instead.
     """
     existing = _running_tasks.get(conversation_id)
     if existing is not None and not existing.done():
@@ -214,10 +218,17 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     user_id=user["id"],
                     allowed_tables=get_allowed_tables(user, ds_name),
                     clearance=get_data_clearance(user),
+                    # feat:{ds}:read — consumed by the @schema-exploration node.
+                    allowed_datasources=get_allowed_datasources(user),
                     user_name=actor_name(user),
                     ip_address=ip_address,
                     glossary_term_ids=glossary_term_ids,
                 ):
+                    # Every event names its conversation. The run outlives a
+                    # chat switch in the same tab, and without this the page
+                    # cannot tell a late event from the chat now on screen.
+                    if isinstance(event_data, dict):
+                        event_data = {**event_data, "conversation_id": conversation_id}
                     await sio.emit(event_name, event_data, room=sid)
             except asyncio.CancelledError:
                 # run_message_pipeline() already emitted "cancelled" and
@@ -228,7 +239,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             except Exception as exc:
                 record_exception(span, exc)
                 logger.error("send_message task failed (sid=%s): %s", sid, exc)
-                await sio.emit("error", {"message": str(exc)}, room=sid)
+                await sio.emit("error", {"message": user_facing_error(exc),
+                                         "conversation_id": conversation_id}, room=sid)
             finally:
                 # Only clear the registry entry if it's still THIS run — a
                 # brand-new message on the same conversation may have already
@@ -249,10 +261,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 "send_message refused: conversation %s already has a run in flight (sid=%s)",
                 conversation_id, sid,
             )
-            await sio.emit("error", {
-                "message": "A previous question in this conversation is still running. "
-                           "Wait for it to finish, or stop it, before asking another.",
-            }, room=sid)
+            await sio.emit("error", {"message": TURN_IN_FLIGHT_MESSAGE}, room=sid)
             return
 
     @sio.on("cancel_message")

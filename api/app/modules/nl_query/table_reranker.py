@@ -76,6 +76,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import langfuse_tracing
 from app.core.config import settings
 from app.core.llm_factory import get_chat
+from app.modules.nl_query.retrieval_errors import metadata_savepoint
 
 logger = logging.getLogger(__name__)
 
@@ -242,6 +243,7 @@ async def rerank_tables(
     candidate_depth: Optional[int] = None,
     enabled: Optional[bool] = None,
     fill_budget: bool = True,
+    purpose: Optional[str] = None,
 ) -> tuple[list[str], dict]:
     """
     Reorder `fused` so tables the model judges necessary come first.
@@ -277,20 +279,29 @@ async def rerank_tables(
     candidates += [t for t in protected_order if t not in candidates]
     candidates = candidates[:36]
     try:
-        catalogue = await _catalogue(datasource_id, schema_name, tenant_id, candidates, db,
-            allowed_tables=allowed_tables, clearance=clearance,
-            include_incoming=depth > _CANDIDATE_DEPTH)
+        # Every read on the caller's session is savepointed. The except below
+        # fails open, and swallowing a SQL error is not enough on PostgreSQL:
+        # without a rollback the transaction stays aborted, so the caller's
+        # next read would fail after this step had "failed open". One savepoint
+        # per read, not one around this whole function, so a failure stays local
+        # and no savepoint is held open across the model call below.
+        async with metadata_savepoint(db):
+            catalogue = await _catalogue(datasource_id, schema_name, tenant_id, candidates, db,
+                allowed_tables=allowed_tables, clearance=clearance,
+                include_incoming=depth > _CANDIDATE_DEPTH)
         conventions = ""
         if db is not None:
             from app.modules.nl_query.dialect import load_dialect
-            from app.modules.nl_query.retrieval_errors import metadata_savepoint
             async with metadata_savepoint(db):
                 notes = await load_dialect(datasource_id, schema_name, tenant_id, db)
                 conventions = notes.business_rules
-        llm = await get_chat(
-            purpose=_PURPOSE,           # see _PURPOSE
-            tenant_id=tenant_id, db=db, num_predict=_NUM_PREDICT,
-        )
+        async with metadata_savepoint(db):
+            llm = await get_chat(
+                # see _PURPOSE; `purpose` lets another caller (schema
+                # exploration) choose its own slot — the chat pipeline passes none.
+                purpose=purpose or _PURPOSE,
+                tenant_id=tenant_id, db=db, num_predict=_NUM_PREDICT,
+            )
         # Names this model call in Langfuse traces (no effect on the request).
         langfuse_tracing.label_next_call("table_reranker")
         reply = await llm.ainvoke(

@@ -34,6 +34,8 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, R
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+# Report synthesis calls the LLM — keep a provider error readable.
+from app.core.error_messages import user_facing_error
 from app.core.guards import get_allowed_datasources
 from app.core.security import get_current_user
 from app.db.session import get_db
@@ -146,7 +148,7 @@ async def generate_report(
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Failed to generate report: {exc}",
+            detail=f"Failed to generate report: {user_facing_error(exc)}",
         )
 
 
@@ -346,7 +348,7 @@ async def create_new_version(
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Failed to save new version: {exc}",
+            detail=f"Failed to save new version: {user_facing_error(exc)}",
         )
 
 

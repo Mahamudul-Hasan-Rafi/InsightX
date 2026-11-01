@@ -57,13 +57,39 @@ def segment_current_topic(messages: Sequence[BaseMessage]) -> list[BaseMessage]:
     return msgs[start:]
 
 
-def sql_history_for(messages: Sequence[BaseMessage], relation: str) -> list[BaseMessage]:
-    """The history SQL generation receives for a turn with this relation."""
+def without_schema_turns(messages: Sequence[BaseMessage]) -> list[BaseMessage]:
+    """
+    The messages minus each schema-exploration turn, question and answer.
+
+    Such a turn ran no SQL and describes the data dictionary, so it is no
+    evidence for writing or ranking a query: its question would pull tables into
+    retrieval for words like "where is ... stored", and its answer reads like a
+    finding. The classifier and question_resolver still see these turns, because
+    "how many are there?" may well refer to what the turn was about.
+    """
+    out: list[BaseMessage] = []
+    for m in messages:
+        if isinstance(m, AIMessage) and (m.additional_kwargs or {}).get("route") == "schema_exploration":
+            if out and isinstance(out[-1], HumanMessage):
+                out.pop()
+            continue
+        out.append(m)
+    return out
+
+
+def sql_history_for(messages: Sequence[BaseMessage], relation: str, *, schema_turns: bool = False) -> list[BaseMessage]:
+    """
+    The history SQL generation receives for a turn with this relation.
+
+    `schema_turns=True` keeps schema-exploration turns, for question_resolver.
+    """
     if not relation:
         return list(messages)                      # legacy / shadow: unchanged
     if relation in INDEPENDENT_RELATIONS:
         return []
     scoped = segment_current_topic(messages)
+    if not schema_turns:
+        scoped = without_schema_turns(scoped)
     if relation != "correction":
         return scoped
 

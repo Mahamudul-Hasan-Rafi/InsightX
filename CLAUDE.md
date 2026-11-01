@@ -14,8 +14,9 @@ AI assistant guide for the InsightX repository. Read this before touching any fi
 > traceability matrix). This file (`CLAUDE.md`) only covers what's stable enough to commit:
 > dev commands, architecture, auth, and coding conventions. Read `CLAUDE.local.md` first in any
 > new session for "what's done, what's not, what to watch out for." **`NL_QUERY_PIPELINE.md`**
-> (repo root, tracked in git — note the whole `docs/` directory is gitignored, so that is NOT
-> where a new committed reference doc belongs) carries Module 3's full internals, split out here
+> (repo root, tracked in git — note `docs/` is gitignored except `docs/schema_exploration/` and
+> `docs/visualization/`, so a new committed reference doc belongs at the root or in one of those
+> re-included folders, never elsewhere under `docs/`) carries Module 3's full internals, split out here
 > because that module alone had grown larger than several other modules combined.
 
 `CLAUDE.local.md` is optional checkout-local context and is absent in this checkout
@@ -61,7 +62,7 @@ requirement, authorization path or model answer is correct.
 | Frontend state and access | `web/config/url.config.ts`, `web/lib/utils/`, `web/app/component/auth/`, `web/app/component/layout/` | API calls target the configured backend directly; SWR, auth context and local chat state carry product state. Public fetch and authenticated fetch have different behavior. |
 | Notifications and user directory | `api/app/modules/notifications/`, `users/`, `web/app/users/page.tsx` | Activity/access logs persist in metadata; the admin user directory reads Keycloak rather than a local users table. |
 | External integrations | `api/app/modules/external_api/`, `mcp/server.py` | API keys and MCP bearer tokens use separate authentication adapters around the query service; their grants must be reviewed independently of browser grants. |
-| Deployment and schema | `docker-compose.yml`, `api/entrypoint.sh`, `api/alembic/` | Containers migrate metadata before serving. Current on-disk head is `0026_merge_dialect_query_rules`, joining the two merged chains. The historical live stamp was `0025_datasource_dialect` on 2026-10-18; deployment state was not rechecked in the 2026-10-23 source review. |
+| Deployment and schema | `docker-compose.yml`, `api/entrypoint.sh`, `api/alembic/` | Containers migrate metadata before serving. Current on-disk head is `0029_chat_schema_exploration`, on top of `0028_merge_code_branches`, which joins the two merged chains. The historical live stamp was `0025_datasource_dialect` on 2026-10-18; deployment state was not rechecked in the 2026-10-23 source review. |
 
 **Reference precedence and remaining limits.** `README.md`, `api/README.md`
 and `Architecture.md` retain earlier ports, auth/transport or scope descriptions;
@@ -100,6 +101,7 @@ consistency, not runtime behavior or the passing state of the working-tree tests
 | M9 — Model Configuration           | 🟡 Partial         | Per-tenant Ollama + OpenRouter provider selection, encrypted OpenRouter API key, live re-config (no restart), **real token usage tracking + budget alerts** (`GET /model-config/usage`, admin-settable `monthly_budget_usd`, live `budget_status` rollup — Story 115263). Settings modal in the frontend is real. No LM Studio, no other cloud providers, no per-provider benchmarking UI |
 | M10 — Auth & RBAC/ABAC             | 🟡 Partial         | Keycloak OIDC/PKCE, coarse roles, datasource/table scoping and column-level ABAC with two clearance roles. Read-only user directory and persisted access log are implemented. No row-level filtering, application SAML/MFA flow or permission-matrix editor. |
 | M11 — API/SDK/Widgets              | 🟡 Partial         | Real external NL-to-SQL API (`/api/v1/external/nl-query`) gated by hashed API keys, admin key-management UI on the Developers page, per-key rate limiting, filtered Swagger docs at `/external/docs`. No SDK package, no GraphQL, no webhooks (see Module 11 section below) |
+| M12 — Schema Exploration           | ✅ Complete        | `@schema-exploration` chat mode — answers questions ABOUT the schema from InsightX metadata only, never the target DB (proven by `tests/test_schema_exploration_isolation.py`). See the Schema Exploration section below and `api/README.md` |
 
 ---
 
@@ -343,6 +345,10 @@ Every decision below is explained in full where it's marked **documented at**; t
 | One Langfuse handler per graph run; `get_chat` adds a handler only OUTSIDE a run | LangGraph already propagates run callbacks into every model call — a second, factory-level handler would record each call twice | Langfuse tracing; `NL_QUERY_PIPELINE.md` — Langfuse tracing |
 | Langfuse retention is a nightly API cleanup + MinIO lifecycle, not the project setting | Project-level retention is an Enterprise feature when self-hosting; without a licence data is kept forever | Langfuse tracing |
 | The prompt archive writes as an append-only user, never `elastic` | A credential that only appends to one data stream cannot leak or destroy the archive (or anything else on the cluster) if the backend's `.env` leaks | Elasticsearch prompt archive |
+| Schema exploration selects tables with the chat pipeline's own LLM re-ranker before rendering, not by fused rank alone | On a multi-topic question one topic's tables took every full block; the shared re-ranker reads the annotation cards and promotes the rest, failing open to the fused order | `docs/schema_exploration/SCHEMA_EXPLORATION.md` §1.2 |
+| Schema exploration prose is checked sentence by sentence against what the caller may see | Structured facts were rebuilt from the catalog, but summaries reached chat and PDFs unchecked, and extended annotations can name any object | `docs/schema_exploration/SCHEMA_EXPLORATION.md` — §1.3 |
+| A join path keeps every relationship of a table pair; a composite key is one join, different relationships are alternatives | A first-edge-per-pair index showed the category join for a division question and half of a two-column key | `docs/schema_exploration/SCHEMA_EXPLORATION.md` — §1.3 |
+| Schema exploration retries a timed-out reasoning call once at `low` effort, keeping `medium` first | Measured p90 50 s, max 106 s at `medium` vs max 14 s at `low`; `low` has no answer-quality measurement, so it recovers answers that would be lost and does not replace working ones | `docs/schema_exploration/SCHEMA_EXPLORATION.md` §1.4 |
 | A call label is CLAIMED per LangChain run id, not marked "used" | Langfuse and the prompt archive handle the same call concurrently; a used-flag let whichever ran second lose the label, while per-run claiming still stops it leaking to the next call | Elasticsearch prompt archive; `NL_QUERY_PIPELINE.md` — Langfuse tracing |
 
 ---
@@ -424,9 +430,26 @@ Every decision below is explained in full where it's marked **documented at**; t
   `pendingTurn`/`streamingNarrative` — those are read from the closure captured at the last
   COMMITTED render, which goes stale when two socket events (e.g. `narrative` + `done`) arrive in
   the same batched React task, which is routine on the HTTP long-polling fallback transport.
-  `pendingTurnRef`/`streamingNarrativeRef` (kept current via a `useEffect`) fix it the same way a
-  functional `setState(prev => ...)` would for state — read a ref, which by definition is never
-  stale, instead of a value closed over at render time.
+  The handlers read `pendingTurnRef`/`streamingNarrativeRef` instead — and **those refs are
+  written synchronously by the `setPendingTurn`/`setStreamingNarrative` wrappers, never copied
+  from state in a `useEffect`.** The `useEffect` version shipped first and was itself the bug: a
+  passive effect runs only after React commits and paints, so a `done` arriving within a frame of
+  the events before it still read the old copy. On `@schema-exploration` turns (whose
+  `schema_exploration`, `narrative` and `done` leave the server milliseconds apart) it rendered an
+  empty "0 rows · 0.00s" card that a page refresh then fixed; a headless-Chrome harness reproduced
+  it 20/20 on both transports and 0/20 with the write-through setters. The raw `useState` setters
+  are named `set…State` and must not be called directly. **Read those refs in the handler body,
+  never inside a `setMessages(m => …)` updater:** React may run an updater later, during render,
+  after the same handler's `setPendingTurn(null)` has emptied the ref. `onDone` did that after the
+  write-through change, so every field read as missing and every SQL turn showed an empty
+  "0 rows · 0.00s" card until a refresh (40/40 in headless Chrome against the real page at every
+  event spacing, 0/40 once the turn was captured first, 2026-11-01). `onDone` additionally falls back to
+  reading the persisted message by `message_id` whenever the turn's ANSWER (narrative or
+  schema-exploration payload) never reached the tab — every non-error turn ends with one, so its
+  absence means lost events. It used to fire only when *nothing* arrived, and one stray event (an
+  empty `result`) left an empty "0 rows · 0.00s" card that a refresh fixed. Reconnect
+  reconciliation matches the turn by its `start` user-message id, not by question text — a Retry
+  re-sends identical text, and the text match returned the earlier ask's old reply.
 - **Search inputs need a debounce AND a response-sequencing guard — a null/empty check on the
   query string is not enough.** `/datasource`'s table search fired one request per keystroke with
   neither, so typing a 7-character term issued 7 concurrent queries against the target database's
@@ -1168,7 +1191,7 @@ found" error path the rest of the app already uses for a missing datasource.
 
 ## Module 3 — NL-to-SQL + Chat (complete)
 
-**Full internals live in `NL_QUERY_PIPELINE.md`** (repo root, alongside `Architecture.md`/`VISUALIZATION_SPEC.md`) — intent classification (the 5-stage pipeline, route/relation contract and field-level SQL follow-up resolver), hybrid retrieval (RRF fusion, the LLM re-ranker, column pruning, code grounding), the semantic critic, previous-result reuse (including the in-memory DuckDB answering path), the deterministic/conversational gates, the datasource profile, per-engine executors, and every realtime chat/socket convention — plus every measured incident behind each of them. **Read it before touching anything under `api/app/modules/nl_query/` or `api/app/modules/chat/`.** Keep the two files in sync: a behavior change needs an update there; a REST-surface or overview change needs an update here too.
+**Full internals live in `NL_QUERY_PIPELINE.md`** (repo root, alongside `Architecture.md`; the visualization contract is `docs/visualization/VISUALIZATION_SPEC.md`) — intent classification (the 5-stage pipeline, route/relation contract and field-level SQL follow-up resolver), hybrid retrieval (RRF fusion, the LLM re-ranker, column pruning, code grounding), the semantic critic, previous-result reuse (including the in-memory DuckDB answering path), the deterministic/conversational gates, the datasource profile, per-engine executors, and every realtime chat/socket convention — plus every measured incident behind each of them. **Read it before touching anything under `api/app/modules/nl_query/` or `api/app/modules/chat/`.** Keep the two files in sync: a behavior change needs an update there; a REST-surface or overview change needs an update here too.
 
 ### NL-to-SQL (`/api/v1/nl-query`)
 
@@ -1957,9 +1980,9 @@ Socket event sequence: `start, intent, tables, sql, result, step, visualization,
 
 **Retry** is frontend-only — `insight/page.tsx` re-sends the same question through the existing `send()`, appending a NEW turn rather than replacing the old one. It appears on successful, failed, and cancelled turns, gated behind a `ConfirmModal` (`variant="primary"`). No backend change was needed: `send_message` is stateless and `run_message_pipeline` always appends. Two consequences worth knowing: the retry re-runs with whatever glossary terms are attached to the composer *now* (the original turn's `glossary_term_ids` aren't stored client-side), and conversation history is fed back into the pipeline, so the model sees the previous answer as context — which is useful after a thumbs-down (`is_correct=False` surfaces to the model as "MARKED INCORRECT") but means a retry is not a clean-room re-run.
 
-**Realtime messaging:** `api/app/modules/chat/socket_handlers.py` registers Socket.IO event handlers on the `sio` server created in `main.py`. The client (`web/lib/utils/socket.utils.ts`) authenticates via the same `access_token` HttpOnly cookie (parsed out of the raw ASGI `environ` on `connect`), tries WebSocket first and falls back to HTTP long-polling. The client emits `send_message {conversation_id, question, glossary_term_ids?}` or `cancel_message {conversation_id}`; the server validates conversation ownership, applies `get_allowed_tables` scoping, runs the LangGraph pipeline as an independent `asyncio.Task` keyed by `conversation_id` (single-flight since 2026-10-18: `_claim_run` atomically refuses a second `send_message` while that conversation's task is still running — the frontend re-enables the composer after its 180 s stall timer or a reconnect, and two overlapping runs interleaved their logs and history; one uvicorn worker, so per-process is enough) (so `cancel_message` works across reconnects, and a client disconnect mid-run doesn't kill the in-flight query), and emits each event back to that socket as the pipeline progresses. The full event sequence a client should expect: `start, intent, tables, sql, result, visualization, narrative_chunk, narrative, error, done, cancelled`, plus `export_ready` (fires before `done` whenever the report-export tool loop above produced a file). `glossary_term_ids` lets the frontend inject selected M8 glossary terms as extra context for that message. On the frontend, the socket is treated as "a notification hint, not the source of truth" — `insight/page.tsx` has its own reconnect-reconciliation and stall-timeout logic that re-fetches conversation state via REST rather than trusting the socket alone.
+**Realtime messaging:** `api/app/modules/chat/socket_handlers.py` registers Socket.IO event handlers on the `sio` server created in `main.py`. The client (`web/lib/utils/socket.utils.ts`) authenticates via the same `access_token` HttpOnly cookie (parsed out of the raw ASGI `environ` on `connect`), tries WebSocket first and falls back to HTTP long-polling. The client emits `send_message {conversation_id, question, glossary_term_ids?}` or `cancel_message {conversation_id}`; the server validates conversation ownership, applies `get_allowed_tables` scoping, runs the LangGraph pipeline as an independent `asyncio.Task` keyed by `conversation_id` (single-flight since 2026-10-18: `_claim_run` atomically refuses a second `send_message` while that conversation's task is still running — the frontend re-enables the composer after its 180 s stall timer or a reconnect, and two overlapping runs interleaved their logs and history; `_claim_run` is per-process, so `service._try_claim_conversation_turn` also takes a transaction-scoped advisory lock for backends sharing one metadata database — see `NL_QUERY_PIPELINE.md`) (so `cancel_message` works across reconnects, and a client disconnect mid-run doesn't kill the in-flight query), and emits each event back to that socket as the pipeline progresses. Every dict event carries `conversation_id`, because a run outlives a chat switch in the same tab; `useChatSocket` drops events for a chat no longer shown (`shownConversationRef`, which moves on click, before the new chat has loaded). The full event sequence a client should expect: `start, intent, tables, sql, result, visualization, narrative_chunk, narrative, error, done, cancelled`, plus `export_ready` (fires before `done` whenever the report-export tool loop above produced a file). `glossary_term_ids` lets the frontend inject selected M8 glossary terms as extra context for that message. On the frontend, the socket is treated as "a notification hint, not the source of truth" — `insight/page.tsx` has its own reconnect-reconciliation and stall-timeout logic that re-fetches conversation state via REST rather than trusting the socket alone.
 
-**`loadConversation` (switching between chats in the sidebar) is guarded against out-of-order responses via a monotonic sequence ref (`loadSeqRef`), not just a null check.** Both `triggerLoadConversation` and `triggerLoadDatasources` are keyed on constant SWR mutation strings, so nothing dedupes or cancels per-conversation — clicking conversation A (slow) then B (fast) used to let A's response land last and overwrite B's messages/datasource/`conversationId`, so the URL and sidebar said B while the transcript was A and the next message posted into A. `loadConversation` now claims a sequence number on entry and drops any response whose sequence no longer matches the latest claim before applying it. The same class of bug existed in the socket handlers that build the FINAL message from `pendingTurn`/`streamingNarrative`: they read those from the closure captured at the last committed render, which goes stale when two socket events (e.g. `narrative` + `done`) arrive in the same batched task — routine on the HTTP long-polling fallback. `pendingTurnRef`/`streamingNarrativeRef` (kept in sync via a `useEffect`) are read instead, since a ref is always current regardless of render timing.
+**`loadConversation` (switching between chats in the sidebar) is guarded against out-of-order responses via a monotonic sequence ref (`loadSeqRef`), not just a null check.** Both `triggerLoadConversation` and `triggerLoadDatasources` are keyed on constant SWR mutation strings, so nothing dedupes or cancels per-conversation — clicking conversation A (slow) then B (fast) used to let A's response land last and overwrite B's messages/datasource/`conversationId`, so the URL and sidebar said B while the transcript was A and the next message posted into A. `loadConversation` now claims a sequence number on entry and drops any response whose sequence no longer matches the latest claim before applying it. The same class of bug existed in the socket handlers that build the FINAL message from `pendingTurn`/`streamingNarrative`: they read those from the closure captured at the last committed render, which goes stale when two socket events (e.g. `narrative` + `done`) arrive in the same batched task — routine on the HTTP long-polling fallback. `pendingTurnRef`/`streamingNarrativeRef` are read instead, written synchronously by the `setPendingTurn`/`setStreamingNarrative` wrappers — not synced from state in a `useEffect`, which runs after paint and was itself the cause of an empty-answer bug (see the Frontend section).
 
 **Socket.IO mounting (`main.py`):** `sio = socketio.AsyncServer(...)`; `app = socketio.ASGIApp(sio, other_asgi_app=fastapi_app)` — the module-level `app` that uvicorn points at is this wrapper, not the FastAPI instance. One ASGI callable serves both Socket.IO's own paths and every FastAPI route, so no separate process or port is needed.
 
@@ -2496,6 +2519,82 @@ still get their own), and only single-origin abuse hits the extra ceiling.
 
 ---
 
+## Module 12 — Schema Exploration (`@schema-exploration` chat mode)
+
+Full description, config knobs, access rules, measurements and limitations: **`api/README.md`,
+section "Schema exploration"**. What a future session must not get wrong:
+
+- **Trigger is a deterministic text token, checked FIRST.** `intent/deterministic.py::
+  strip_schema_exploration_token` runs at the top of `export_detector_node` in every classifier
+  mode (not only `active`), sets `route="schema_exploration"` + `schema_exploration_mode=True`,
+  strips the token, and `route_after_turn_detection` sends the turn to the `schema_exploration`
+  graph node whose only edge is END. The LLM-classified `schema_exploration` route for untagged
+  questions reaches the same node through `route_intent`; the old `chat_node` table list is gone.
+- **Structural isolation is a test, not a convention.** `app/modules/nl_query/schema_exploration/`
+  must never import (directly or transitively) `datasource_pool`, the executors, `schema_inspector`,
+  the drivers, `datasources.service` (it imports the pool at module level — that is why
+  `access.lookup_datasource_name` is a one-line SELECT instead), `containment_verifier` or
+  `deviation_detector`. `tests/test_schema_exploration_isolation.py` walks the import graph with
+  `ast` and also runs the service with the pool and executor monkeypatched to raise.
+- **Access uses the existing M10 helpers only** (`get_allowed_datasources`, `get_allowed_tables`,
+  `get_data_clearance`, `hide_restricted_columns`), bundled once per request into
+  `access.AccessScope`. Two discovery-time gaps were deliberately NOT copied: the mode enforces
+  `feat:{ds}:read` (chat only does so indirectly), and compares table names case-insensitively
+  (`UPPER(table_name) = ANY(:allowed_upper)`) like `find_unauthorized_tables`, unlike retrieval's
+  exact-case `table_name = ANY(:allowed)`. `allowed_datasources` is a new graph-state key seeded by
+  `_initial_state`; the socket layer and `/nl-query/{id}/query` pass it.
+- **Grounding trusts metadata, never the model.** `validator.ground()` rebuilds every table,
+  column, relationship and path from the `Catalog`/edges loaded under the scope; `is_pii` is the
+  stored `pii_flag`; `sample_values` is always `[]` (nothing stores sample values). The rule is
+  "exists in the access-filtered catalog", not "was rendered as a `<table>` block" — a
+  budget-trimmed table still appears by name in a shown table's relationships.
+- **2026-10-28 retrieval/grounding upgrade** (full detail: `docs/schema_exploration/SCHEMA_EXPLORATION.md`
+  §1.1; tracked — `docs/schema_exploration/` is re-included in `.gitignore`). Relationships now come from
+  `trusted_graph.load_trusted_relationships`, the SQL pipeline's join authority. Do not
+  reintroduce a private `table_relationships` query: the old one showed joins on `restricted`
+  columns and unvetted curated conditions. Each retrieval channel runs sequentially in its own
+  savepoint (an unsavepointed channel failure aborts the whole turn's transaction). The column
+  vector channel is `m3_column_embeddings`, with KG vectors as fallback, filtered by
+  `embed_model`. Structured annotation fields, data-quality flags and `m3_code_lookup_sources`
+  declarations are read through an allowlist. `via` uses the curated `join_condition`. Named
+  tables are pinned first. Follow-ups use the previous exploration question. A new knob,
+  `SCHEMA_EXPLORATION_LLM_PURPOSE`, selects the model purpose. Not accuracy-measured.
+- **2026-10-29 — table selection and annotation-aware retrieval** (full detail:
+  `docs/schema_exploration/SCHEMA_EXPLORATION.md` §1.2). `selection.py` runs the chat pipeline's
+  own `table_reranker.rerank_tables` over the fused + graph-reached candidates (36). Picked tables
+  render first and replace the fused head as graph seeds; any failure keeps the fused order.
+  `rerank_tables` gained an optional `purpose` argument; chat passes none. New settings:
+  `SCHEMA_EXPLORATION_RERANK_ENABLED` / `_CANDIDATES` / `_PURPOSE`. The lexical channels also
+  match semantic role, unit, temporal role, grain and extended annotations (prose at word starts).
+  The context shows the distinct business description and clipped extended notes (`notes:`), on
+  columns only when matched. Measured on 30 validation cases: full-block coverage 50 → 70 of 80;
+  answer recall 66 → 68 (within noise); +2.4 s mean.
+- **2026-11-01 PR 12018 review fixes** (detail: `docs/schema_exploration/SCHEMA_EXPLORATION.md`
+  §1.3): `validator._ProseGuard` removes model sentences naming an identifier outside the caller's
+  metadata; `graph.joins_between` keeps every relationship of a table pair (`JoinPathOut.alternatives`);
+  untagged classifier-routed turns use this pipeline; `table_reranker` savepoints its own reads. A
+  follow-up review added refused-turn auditing, one shared reasoning budget, `ensure_index_fresh` and
+  `without_schema_turns`. Not live-measured.
+- **2026-11-01 "language model was unavailable" fix** (detail: `docs/schema_exploration/SCHEMA_EXPLORATION.md`
+  §1.4): that fallback was a 60 s timeout, not an outage. `reasoner.reason` now makes one `low`-effort attempt
+  (`SCHEMA_EXPLORATION_LLM_RECOVERY_SECONDS`, 30 s) after a timeout, token runaway or transient fault; the message
+  names the real cause; `parse_output` rejects a reply whose tables are all nameless. Retry path mock-tested only.
+- **Persistence**: `chat_messages.schema_exploration JSONB` (Alembic `0029_chat_schema_exploration`), emitted
+  as socket event `schema_exploration` before `narrative`; `MessageResponse` and `NLQueryResponse`
+  carry it. The chat service skips its generic activity row for these turns because the service
+  writes its own (`action="query_executed"`, `details.source="schema_exploration"`, tables).
+- **Glossary built-ins**: `glossary/builtin_terms.py` defines code-level global entries that
+  `list_terms` prepends for every tenant/datasource (`id="builtin:…"`, `is_builtin=True`,
+  `datasource_id=None`). They are read-only, never sent as `glossary_term_ids` (the frontend
+  inserts only the `@keyword` text), and `GlossaryTermResponse.datasource_id` became `Optional`
+  for them.
+- **Measured on ORBHRM (118 tables / 2,095 columns)**: retrieval + graph + context p50 ≈ 210 ms
+  (embedding ≈ 57 ms of it). The vector queries plan as index-scan + sort, not HNSW — expected for
+  a per-datasource slice this small. At the original 6000-token budget only four fully documented
+  HR tables fit, hence the 8000/30 defaults.
+
+---
+
 ## Observability — OpenTelemetry + Grafana (Story 116917)
 
 Traces, metrics and logs from the FastAPI backend, exported over OTLP/HTTP to an OpenTelemetry Collector that fans out to Tempo (traces), Prometheus (metrics) and Loki (logs), visualized in Grafana.
@@ -2717,10 +2816,10 @@ masking. Restrict Kibana access; 30-day ILM deletion.
 
 1. Create `api/app/modules/<name>/` with `router.py`, `schemas.py`, `service.py`.
 2. Register the router in `api/app/main.py`.
-3. Add an **Alembic revision** under `api/alembic/versions/` (the `.sql` files in `api/database/migrations/` are frozen — `0001_baseline` replays them). Chain `down_revision` to the current head, add any new table to `_ALEMBIC_CREATED_TABLES` in `tests/test_alembic_migrations.py`, and any pgvector column to `alembic/env.py::_PGVECTOR_TEXT_COLUMNS`. **Current head in this tree: `0026_generic_code_lookups` (2026-10-26; chain `0023_error_kind_companions` -> `0024_query_rules` -> `0025_rule_required_tables` -> `0026_generic_code_lookups`).** Caution: the shared dev metadata DB was observed stamped `0024_datasource_profile` and later `0025_datasource_dialect`, and another branch adds `0021_chat_message_schema_exploration` — revisions not in this tree. Re-check against `origin/main` and the target DB before picking a prefix; the unapplied revision is the one that moves (see `0023_error_kind_companions.py`). Keep revision ids ≤ 32 characters (`alembic_version.version_num` is `VARCHAR(32)`).
+3. Add an **Alembic revision** under `api/alembic/versions/` (the `.sql` files in `api/database/migrations/` are frozen — `0001_baseline` replays them). Chain `down_revision` to the current head, add any new table to `_ALEMBIC_CREATED_TABLES` in `tests/test_alembic_migrations.py`, and any pgvector column to `alembic/env.py::_PGVECTOR_TEXT_COLUMNS`. **Current head in this tree: `0029_chat_schema_exploration`, on top of `0028_merge_code_branches` (2026-10-26), which joins `0026_generic_code_lookups` and `0027_rule_assertions`; the latter descends from `0026_merge_dialect_query_rules`.** Re-check the on-disk graph, `origin/main`, and the target DB before picking a revision; the unapplied revision is the one that moves (see `0023_error_kind_companions.py`). Keep revision ids ≤ 32 characters (`alembic_version.version_num` is `VARCHAR(32)`).
 
    **Two branches have now independently hit the exact same collision twice.** First: `0014_auth_sessions` and a since-renumbered `0014_orbhrm_value_grounding` both claimed `0014` off `0013`. Then, separately, this branch's `dev/intent-...` work ALSO started a `0014_chat_message_route_relation` → `0019` chain off the same `0013`, re-colliding with `0014_auth_sessions` a second time — resolved on `main` by moving `auth_sessions` to the END of that chain as `0020_auth_sessions` rather than renumbering the newer six-revision chain (see `0020_auth_sessions.py`'s own docstring for why). **Re-check your prefix against `origin/main` before merging, not just when you branch.** The rule either time: the revision that moves is the one NOT yet relied upon elsewhere — a revision ID is what a database records in `alembic_version`, so renumbering one that has already been applied somewhere leaves that database pointing at a revision Alembic cannot locate (recoverable with `alembic stamp --purge <parent>` + `upgrade head`, but only because every revision here is idempotent). Renumber the FILE and the ID together — every file's stem equals its revision ID, which is what `alembic.ini`'s `file_template` produces.
 
    **A handful of recent revisions (`0015`–`0018`) also got a matching numbered `.sql` file under `api/database/migrations/` (`025`–`028`)**, alongside their real Alembic revision — `_EXPECTED_SQL_FILES` in `test_alembic_migrations.py` tracks whichever such files exist on disk, so check that listing (not this line) before assuming a prefix is free in either location. This does not change the rule above: `api/database/migrations/` is still the frozen, baseline-replay-only directory for anything that needs to actually run; a new companion `.sql` file there is reference material, not a second place schema changes take effect.
-4. Add frontend types in `web/lib/types/interface/features/<name>.interface.ts`, add all endpoint URLs to `web/config/url.config.ts`, and create the route under `web/app/<name>/`. Use `get`/`post`/`del` from `web/lib/utils/fetch.utils.ts` for all API calls, and `useSWR`/`useSWRMutation` for data fetching — not Redux, not a bespoke `useEffect` fetch (see Frontend patterns above).
-5. Update `docs/local/requirements.md` and `CLAUDE.local.md`'s status table (both gitignored) with the new module's progress — that's where progress tracking belongs, not here.
+5. Add frontend types in `web/lib/types/interface/features/<name>.interface.ts`, add all endpoint URLs to `web/config/url.config.ts`, and create the route under `web/app/<name>/`. Use `get`/`post`/`del` from `web/lib/utils/fetch.utils.ts` for all API calls, and `useSWR`/`useSWRMutation` for data fetching — not Redux, not a bespoke `useEffect` fetch (see Frontend patterns above).
+6. Update `docs/local/requirements.md` and `CLAUDE.local.md`'s status table (both gitignored) with the new module's progress — that's where progress tracking belongs, not here.

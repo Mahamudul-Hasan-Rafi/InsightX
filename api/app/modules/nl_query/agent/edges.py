@@ -10,6 +10,8 @@ structure explicit and avoids magic string bugs at compile time.
 Graph routing summary
 ─────────────────────
   export_detector (first node — the deterministic turn detector)
+    → "schema_exploration" — the message carries `@schema-exploration` → schema_exploration
+                           (answered from InsightX metadata only; never reaches SQL)
     → "viz_only"        — pure chart re-render of the previous result → END
     → "export_only"     — pure export of the previous result → export_tool
     → "conversation"    — decided deterministically: greeting / clarification → chat_node
@@ -18,7 +20,8 @@ Graph routing summary
   intent_classifier
     → "sql_pipeline"    — route sql_query, or (legacy) a data intent
     → "previous_result" — route previous_result_action → previous_result
-    → "conversation"    — schema_exploration / conversational / clarification
+    → "schema_exploration" — route schema_exploration → schema_exploration
+    → "conversation"    — conversational / clarification
 
   previous_result
     → "export"          — export of the previous result → export_tool
@@ -75,12 +78,15 @@ from app.modules.nl_query.agent.state import (
 @trace_router
 def route_intent(
     state: NLQueryState,
-) -> Literal["sql_pipeline", "previous_result", "conversation"]:
+) -> Literal["sql_pipeline", "previous_result", "schema_exploration", "conversation"]:
     """
     Route after intent_classifier.
 
     `route` (the structured contract) wins when set — active mode. Otherwise the
     legacy single `intent` label decides, exactly as it always has.
+
+    A schema question goes to the same node as the `@schema-exploration` token,
+    so its answer does not depend on whether the user knew about the token.
     """
     route = state.get("route", "")
     if route:
@@ -88,17 +94,21 @@ def route_intent(
             return "sql_pipeline"
         if route == "previous_result_action":
             return "previous_result"
-        return "conversation"   # schema_exploration / conversational / clarification_required
+        if route == "schema_exploration":
+            return "schema_exploration"
+        return "conversation"   # conversational / clarification_required
     intent = state.get("intent", "data_retrieval")
     if intent in SQL_INTENTS:
         return "sql_pipeline"
+    if intent == "schema_exploration":
+        return "schema_exploration"
     return "conversation"
 
 
 @trace_router
 def route_after_turn_detection(
     state: NLQueryState,
-) -> Literal["viz_only", "export_only", "conversation", "classify"]:
+) -> Literal["schema_exploration", "viz_only", "export_only", "conversation", "classify"]:
     """
     Route after export_detector_node, which now runs BEFORE classification so
     that turns with a certain outcome never pay for a classifier call.
@@ -107,6 +117,13 @@ def route_after_turn_detection(
     it") — that turn is classified normally and route_export() exports its fresh
     result once the pipeline finishes.
     """
+    # `@schema-exploration` in the message: a question ABOUT the schema, answered
+    # from metadata by schema_exploration_node. Checked first because the token
+    # is an explicit instruction from the user and must beat every heuristic
+    # below — including viz/export detection, which may match words inside a
+    # schema question ("which table holds the pdf export log?").
+    if state.get("schema_exploration_mode"):
+        return "schema_exploration"
     # A pure "re-draw the last result as a pie chart" follow-up. Checked BEFORE
     # export_only because a viz-only message names no export format, so the two
     # can never both be set.

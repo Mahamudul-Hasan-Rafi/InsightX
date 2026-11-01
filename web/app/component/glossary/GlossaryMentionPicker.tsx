@@ -89,6 +89,7 @@ export default function GlossaryMentionPicker({
         t.description.toLowerCase().includes(q),
     );
   }, [data, excludeSet, query]);
+  const hasOwnTerms = (data?.items ?? []).some((t) => !t.is_builtin);
 
   return (
     <div
@@ -145,13 +146,19 @@ export default function GlossaryMentionPicker({
             Loading…
           </div>
         )}
-        {!isLoading && filtered.length === 0 && (
+        {!isLoading && filtered.length === 0 && query && (
           <div
             style={{ padding: 16, fontSize: 12.5, color: "var(--text-faint)" }}
           >
-            {query
-              ? "No matching terms."
-              : "No glossary terms for this data source yet — add some on the Glossary page."}
+            No matching terms.
+          </div>
+        )}
+        {/* Built-ins are always listed, so they cannot be what says this is empty. */}
+        {!isLoading && !query && !hasOwnTerms && (
+          <div
+            style={{ padding: 16, fontSize: 12.5, color: "var(--text-faint)" }}
+          >
+            No glossary terms for this data source yet — add some on the Glossary page.
           </div>
         )}
         {filtered.map((term) => (
@@ -177,6 +184,15 @@ export default function GlossaryMentionPicker({
               {term.long_form && (
                 <span style={{ fontSize: 11.5, color: "var(--text-faint)" }}>
                   {term.long_form}
+                </span>
+              )}
+              {/* Built-in (global) entries such as @schema-exploration come
+                  from the backend's builtin_terms.py, not from this
+                  datasource's glossary — marked so the person can tell a
+                  MODE apart from a business definition. */}
+              {term.is_builtin && (
+                <span className="pill pill-slate" style={{ fontSize: 10 }}>
+                  {term.category ?? "Built-in"}
                 </span>
               )}
             </div>

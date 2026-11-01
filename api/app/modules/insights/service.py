@@ -46,6 +46,7 @@ from app.core.report_generator import build_report_pdf, generate_synthesis
 from app.db.models.chat import ChatMessage, Conversation, message_order
 from app.db.models.datasource import Datasource
 from app.db.models.insight import Insight
+from app.modules.nl_query.intent.deterministic import strip_schema_exploration_token
 from app.modules.insights.schemas import InsightGenerateRequest
 
 logger = logging.getLogger(__name__)
@@ -288,7 +289,9 @@ def _pair_up_turns(messages: list[ChatMessage]) -> list[dict]:
         if msg.role != "user":
             i += 1
             continue
-        question = msg.content
+        # The mode token is an instruction to InsightX, not part of the question,
+        # so it does not belong in a report heading or the synthesis prompt.
+        question = strip_schema_exploration_token(msg.content or "")[1]
         reply = messages[i + 1] if i + 1 < len(messages) else None
         i += 2 if reply is not None else 1
         if reply is None or reply.role != "assistant" or reply.error_message:
@@ -304,6 +307,11 @@ def _pair_up_turns(messages: list[ChatMessage]) -> list[dict]:
         turns.append({
             "question":      question,
             "narrative":     reply.content or "",
+            # Schema-exploration turns do not have SQL rows or a
+            # visualization. Their useful result lives in this JSONB payload,
+            # so carry it into the report builder instead of silently reducing
+            # the turn to an empty query-result shell.
+            "schema_exploration": getattr(reply, "schema_exploration", None),
             "visualization": reply.visualization,
             "columns":       reply.columns or [],
             "rows":          rows,

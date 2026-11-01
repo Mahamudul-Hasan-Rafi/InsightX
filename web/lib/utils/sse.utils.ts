@@ -11,6 +11,7 @@
 // other request applies here too.
 
 import { authFetch } from "@/lib/utils/auth-fetch.utils";
+import { toErrorMessage } from "@/lib/utils/error.utils";
 
 /** Parses one "event: X\ndata: Y" SSE block into its two parts. */
 function parseEventBlock(block: string): { event: string; data: string } | null {
@@ -49,7 +50,7 @@ export async function postEventStream<TBody>(
     } catch {
       /* body wasn't JSON — keep the generic message */
     }
-    throw new Error(detail);
+    throw new Error(toErrorMessage(detail));
   }
 
   const reader = res.body.getReader();

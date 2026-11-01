@@ -135,7 +135,7 @@ def _step(node: str, out: dict) -> dict:
     ("sql_query",              "question_resolver"),
     ("previous_result_action", "previous_result"),
     ("conversational",         "chat_node"),
-    ("schema_exploration",     "chat_node"),
+    ("schema_exploration",     "schema_exploration"),
     ("clarification_required", "chat_node"),
 ])
 def test_the_step_after_the_classifier_follows_the_route(route, expected_node):

@@ -81,6 +81,11 @@ venv/
 *.sqlite3
 package-lock.json
 .env
-docs/
+# docs/ stays local (requirements, validation datasets, drafts) EXCEPT the
+# feature reference folders below. `docs/*` rather than `docs/`: git cannot
+# re-include anything inside a directory that is itself ignored.
+docs/*
+!docs/schema_exploration/
+!docs/visualization/
 ../node_modules/
 node_modules/

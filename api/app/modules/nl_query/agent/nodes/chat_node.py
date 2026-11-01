@@ -23,14 +23,12 @@ from __future__ import annotations
 
 import re
 import logging
-import uuid
 from typing import Any
 from xml.sax.saxutils import escape
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.config import get_stream_writer
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import langfuse_tracing
@@ -225,10 +223,6 @@ async def chat_node(
         # Legacy classifier path — unchanged text, so no subjects are passed.
         return {"narrative": clarification_text(None, "ambiguous")}
 
-    if intent == "schema_exploration":
-        narrative = await _handle_schema_exploration(state, db)
-        return {"narrative": narrative}
-
     # Greetings and common identity/capability questions share a reliable
     # introduction. Acknowledgements and other conversation use the LLM.
     if deterministic_conversational(question) in ("greeting", "platform_introduction"):
@@ -288,112 +282,6 @@ async def _subjects(state: NLQueryState, db: AsyncSession) -> str:
 
 
 # ── Intent handlers ───────────────────────────────────────────────────────────
-
-async def _handle_schema_exploration(
-    state: NLQueryState,
-    db:    AsyncSession,
-) -> str:
-    """
-    Query the metadata DB for real schema information.
-    Returns a formatted summary — no LLM hallucination.
-
-    SECURITY — this answer is filtered exactly the way the SQL pipeline is.
-    It used to list EVERY annotated table with its description, ignoring the
-    caller's table:{name}:read grants: a user restricted to five tables could
-    type "what tables do we have?" and read the names and descriptions of all of
-    them, even though table_selector and syntax_validator would refuse to query
-    any. Classification must never widen access (intent plan §15), and this was
-    the one route where it did. Stale (soft-deleted) tables are excluded too,
-    matching what retrieval indexes.
-    """
-    datasource_id = state["datasource_id"]
-    schema_name   = state["schema_name"]
-    tenant_id     = state["tenant_id"]
-    ds_uuid       = str(uuid.UUID(datasource_id))
-    allowed       = state.get("allowed_tables")    # None = unrestricted (admin)
-
-    base_params: dict[str, Any] = {"ds_id": ds_uuid, "tid": tenant_id, "schema": schema_name}
-    query = """
-        SELECT table_name, description
-        FROM table_annotations
-        WHERE datasource_id = :ds_id
-          AND tenant_id     = :tid
-          AND schema_name   = :schema
-          AND (is_stale = false OR is_stale IS NULL)
-    """
-    params = dict(base_params)
-    if allowed is not None:
-        # Same exact-name comparison table_selector_node uses.
-        query += " AND table_name = ANY(:allowed)"
-        params["allowed"] = list(allowed)
-    query += " ORDER BY table_name"
-
-    result = await db.execute(text(query), params)
-    tables = result.mappings().all()
-
-    if not tables:
-        if allowed is not None:
-            # Distinguish "nothing annotated" from "nothing you may see" — they
-            # have different fixes. Same wording table_selector already uses,
-            # and it confirms nothing a restricted user could not already learn.
-            any_annotated = await db.execute(
-                text("""
-                    SELECT 1 FROM table_annotations
-                    WHERE datasource_id = :ds_id AND tenant_id = :tid AND schema_name = :schema
-                      AND (is_stale = false OR is_stale IS NULL)
-                    LIMIT 1
-                """),
-                base_params,
-            )
-            if any_annotated.first() is not None:
-                return (
-                    "You don't have permission to view any tables in this schema. "
-                    "Contact your administrator to request access."
-                )
-        return (
-            f"No annotated tables found for schema '{schema_name}'. "
-            "Please use the Data Dictionary to add table and column descriptions first."
-        )
-
-    # Build a clean, readable response with markdown formatting
-    lines = [f"Schema **{schema_name}** contains **{len(tables)} annotated tables**:\n"]
-    
-    for tbl in tables:
-        table_name = tbl['table_name']
-        # `or ""`, not a .get() default: `description` is nullable and the row
-        # normally EXISTS with a NULL value, so the default never fires and
-        # .strip() hits None. The deviation detector creates exactly this shape
-        # — stub TableAnnotation rows with description=None — for every table a
-        # reconcile finds, so any schema that has been reconciled would crash
-        # this node and, via the handler in chat/service.py, roll back the
-        # transaction holding the user's own question.
-        desc = (tbl.get("description") or "").strip()
-        
-        # Add the table name with bullet point
-        lines.append(f"**• {table_name}**")
-        
-        # If there's a description, add it on the next line indented
-        if desc:
-            # Truncate very long descriptions (> 200 chars) for list view
-            if len(desc) > 200:
-                desc = desc[:197] + "..."
-            lines.append(f"  {desc}")
-        
-        # Add a blank line between tables for readability
-        lines.append("")
-
-    # Remove the last extra blank line
-    if lines and lines[-1] == "":
-        lines.pop()
-
-    lines.append(
-        f"\n\n**Tip:** You can ask questions like: "
-        f"\"Show all {tables[0]['table_name']} records from last month\" "
-        "or \"Total count by status\"."
-    )
-    
-    return "\n".join(lines)
-
 
 async def _handle_conversational(
     question: str,

@@ -130,6 +130,10 @@ class NLQueryResponse(BaseModel):
     tables_used: List[str]
     model_used:  Optional[str] = None
     visualization: Optional[dict] = None   # envelope per VISUALIZATION_SPEC.md
+    # Set only for a `@schema-exploration` question: the validated structured
+    # answer (nl_query/schema_exploration/schemas.py). `sql` is "" and
+    # `rows` is [] on such a turn — no query runs.
+    schema_exploration: Optional[dict] = None
 
 
 class GenerateSQLResponse(BaseModel):

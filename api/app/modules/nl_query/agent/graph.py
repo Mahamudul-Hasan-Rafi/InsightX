@@ -112,6 +112,7 @@ from app.modules.nl_query.agent.nodes.previous_result_node import previous_resul
 from app.modules.nl_query.agent.nodes.question_resolver import question_resolver_node
 from app.modules.nl_query.agent.nodes.result_analyzer import result_analyzer_node
 from app.modules.nl_query.agent.nodes.safety_validator import safety_validator_node
+from app.modules.nl_query.agent.nodes.schema_exploration_node import schema_exploration_node
 from app.modules.nl_query.agent.nodes.semantic_critic import semantic_critic_node
 from app.modules.nl_query.agent.nodes.sql_executor import sql_executor_node
 from app.modules.nl_query.agent.nodes.sql_generator import sql_generator_node
@@ -270,6 +271,11 @@ def _build_graph():
     builder.add_node("chat_node",         _traced("chat_node",         chat_node))
     builder.add_node("export_tool",       _traced("export_tool",       export_tool_node))
     builder.add_node("previous_result",   _traced("previous_result",   previous_result_node))
+    # @schema-exploration mode: answers from metadata only. Deliberately has no
+    # edge to context_loader, sql_generator or export_tool — the only thing
+    # downstream of it is END, so no path from this node can reach the target
+    # database (tests/test_schema_exploration_isolation.py asserts this).
+    builder.add_node("schema_exploration", _traced("schema_exploration", schema_exploration_node))
 
     # ── Entry: certain decisions BEFORE classification ────────────────────────
     # Two deterministic nodes, each doing the one job its name says (they were
@@ -289,6 +295,7 @@ def _build_graph():
             "export_only":  "export_tool",     # not produced by the gate
             "conversation": "chat_node",
             "classify":     "export_detector",
+            "schema_exploration": "schema_exploration",
         },
     )
 
@@ -300,8 +307,12 @@ def _build_graph():
             "export_only":  "export_tool",
             "conversation": "chat_node",
             "classify":     "intent_classifier",
+            # The @schema-exploration token: straight to the metadata-only
+            # node, never through the classifier or the SQL pipeline.
+            "schema_exploration": "schema_exploration",
         },
     )
+    builder.add_edge("schema_exploration", END)
 
     # ── Intent routing ────────────────────────────────────────────────────────
     builder.add_conditional_edges(
@@ -310,6 +321,7 @@ def _build_graph():
         {
             "sql_pipeline":    "question_resolver",
             "previous_result": "previous_result",
+            "schema_exploration": "schema_exploration",
             "conversation":    "chat_node",
         },
     )

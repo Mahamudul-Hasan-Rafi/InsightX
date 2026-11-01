@@ -60,6 +60,10 @@ class MessageResponse(BaseModel):
     # and every thumbs-up/down 404'd against nl_query_history. Live turns were
     # unaffected because they take query_id from the `done` socket event.
     query_id:      Optional[str]          = None
+    # Structured answer of a `@schema-exploration` turn (see
+    # nl_query/schema_exploration/schemas.py). None for every other turn; the
+    # frontend then renders `content` exactly as it always has.
+    schema_exploration: Optional[dict[str, Any]] = None
     created_at:    str
 
     @classmethod
@@ -94,6 +98,9 @@ class MessageResponse(BaseModel):
             error_message=msg.error_message,
             visualization=msg.visualization,
             query_id=str(msg.query_id) if msg.query_id else None,
+            # getattr, not attribute access: a test double or a row loaded
+            # through an older mapping may not carry the column at all.
+            schema_exploration=getattr(msg, "schema_exploration", None),
             created_at=msg.created_at.isoformat(),
         )
 

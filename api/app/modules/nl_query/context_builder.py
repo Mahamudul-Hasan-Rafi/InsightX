@@ -101,6 +101,7 @@ from app.modules.nl_query import column_pruner
 # has no imports of its own beyond typing, so this cannot cycle back here.
 from app.modules.nl_query.agent import prompt_layout
 from app.modules.nl_query.column_governance import hide_restricted_columns
+from app.modules.nl_query.retrieval_errors import metadata_savepoint
 from app.modules.nl_query.schema_graph import (
     build_schema_graph_sync, dedup_edges, edge_key, find_join_paths_sync,
     purge_schema_graph_sync,
@@ -1125,10 +1126,13 @@ async def ensure_index_fresh(
     Never raises: table_selector already degrades to an alphabetical listing,
     so a failure here must cost retrieval quality, not the user's question.
     """
+    # Savepoints because this swallows failures: on PostgreSQL a failed statement
+    # otherwise leaves the transaction aborted, and every read after this fails.
     try:
-        membership = await reconcile_index_membership(
-            datasource_id, schema_name, tenant_id, db
-        )
+        async with metadata_savepoint(db):
+            membership = await reconcile_index_membership(
+                datasource_id, schema_name, tenant_id, db
+            )
     except Exception as exc:
         logger.warning(
             "Index membership check failed for %s/%s (%s) - proceeding with "
@@ -1158,7 +1162,8 @@ async def ensure_index_fresh(
             datasource_id, schema_name,
         )
         try:
-            result = await index_schema(datasource_id, schema_name, tenant_id, db, include_columns=False)
+            async with metadata_savepoint(db):
+                result = await index_schema(datasource_id, schema_name, tenant_id, db, include_columns=False)
             return {**membership, "indexed": result.get("indexed_tables", 0),
                     "status": "indexed-inline"}
         except Exception as exc:

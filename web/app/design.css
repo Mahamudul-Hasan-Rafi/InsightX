@@ -636,6 +636,26 @@
 .pill.pk     { background: var(--warn-soft);      color: var(--warn);         border-color: transparent; font-size: 10px; }
 .pill.fk     { background: var(--accent-soft);   color: var(--accent-text);  border-color: transparent; font-size: 10px; }
 
+/* ── Inline error block (component/common/ErrorNotice.tsx) ──
+   A pill is for a short status word; an error MESSAGE can be a long sentence
+   or contain an unbroken token (an id, a path), which a pill with a fixed
+   max-width let spill over the buttons beside it. This block takes the width
+   it is given, wraps anywhere, and lets its action drop below the text on a
+   narrow screen. */
+.error-notice {
+  display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 10px;
+  width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;
+  padding: 10px 14px; border-radius: var(--r-sm);
+  background: var(--danger-soft); color: var(--danger);
+  font-size: 13px; line-height: 1.55;
+}
+.error-notice-icon { flex: none; line-height: 1.55; }
+.error-notice-text {
+  flex: 1 1 220px; min-width: 0;
+  overflow-wrap: anywhere; word-break: break-word; white-space: pre-line;
+}
+.error-notice-action { flex: none; margin-left: auto; }
+
 /* ── Forms ── */
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field label { font-size: 12.5px; font-weight: 600; color: var(--text-muted); }
@@ -1301,6 +1321,46 @@ button.notif-item.unread:hover { background: var(--accent-soft-2); }
   max-height: 160px;
 }
 .composer textarea::placeholder { color: var(--text-faint); }
+
+/* ── Glossary mention tokens in the composer ──
+   The textarea (transparent, on top) owns typing; .composer-highlights (behind)
+   repeats the same text in transparent ink and paints a background under each
+   attached "@keyword" (renderMentions, component/glossary/MentionText.tsx).
+   The two boxes must lay text out identically, so every property that affects
+   wrapping is set explicitly on BOTH: font, size, line-height, letter-spacing,
+   padding, white-space and word wrapping. Scrollbars are hidden on both — a
+   scrollbar on one but not the other would narrow its text box and shift the
+   tokens; the textarea still scrolls (wheel, caret) and the layer follows via
+   onScroll in insight/page.tsx. */
+.composer-input { position: relative; }
+.composer-input textarea,
+.composer-highlights {
+  font-family: inherit; font-size: 14.5px; font-weight: 400; line-height: 1.5;
+  letter-spacing: normal; padding: 14px 16px 4px;
+  white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;
+  scrollbar-width: none;
+}
+.composer-input textarea::-webkit-scrollbar,
+.composer-highlights::-webkit-scrollbar { display: none; }
+.composer-input textarea { position: relative; z-index: 1; display: block; }
+.composer-highlights {
+  position: absolute; inset: 0; overflow: hidden; pointer-events: none;
+  color: transparent; max-height: 160px;
+}
+/* The token. box-shadow (not padding) widens the coloured area, so the token
+   never moves the text and stays aligned with the textarea's own glyphs. */
+.mention-token {
+  border-radius: 4px;
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+/* On the blue user bubble the text is visible (not a layer), so the token is
+   a translucent light chip on the accent fill instead. */
+.msg-user .bubble .mention-token {
+  font-weight: 600;
+  background: color-mix(in oklab, var(--on-accent) 22%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--on-accent) 22%, transparent);
+}
 /* flex-wrap matters here: the bar holds an icon button, "Save as Insight",
    a datasource chip whose label is user data of unbounded length, and the
    send button. Without wrapping, a long "datasource · schema" label shoved
@@ -1457,6 +1517,15 @@ button.notif-item.unread:hover { background: var(--accent-soft-2); }
 .col-key { font-size: 10px; font-weight: 800; padding: 2px 6px; border-radius: 5px; font-family: var(--mono); }
 .col-key.pk { background: var(--warn-soft);   color: var(--warn); }
 .col-key.fk { background: var(--accent-soft); color: var(--accent-text); }
+/* A table/column name inside prose (`applicant.nid` in model-written text,
+   rendered by lib/utils/markdown.utils.tsx). Neutral gray on purpose — an
+   identifier is a reference, not an action, so it gets no accent colour. */
+.md-code {
+  font-family: var(--mono); font-size: 0.88em; font-weight: 500;
+  padding: 1px 5px; border-radius: 4px;
+  background: var(--surface-2); border: 1px solid var(--border-soft); color: var(--text);
+  overflow-wrap: anywhere;
+}
 .annot-input {
   width: 100%; border: 1px solid transparent; background: transparent; border-radius: 6px;
   padding: 6px 9px; font-family: inherit; font-size: 13px; color: var(--text);
@@ -1728,7 +1797,7 @@ textarea.annot-input:focus,
   /* iOS Safari zooms the page when a focused field is under 16px, which
      leaves the layout scrolled sideways with no way back. 16px on the
      controls a user actually types into prevents it at the source. */
-  .input, .select, textarea.input, .composer textarea, .annot-input { font-size: 16px; }
+  .input, .select, textarea.input, .composer textarea, .composer-highlights, .annot-input { font-size: 16px; }
 
   .chat-empty .hi .spark { width: 34px; height: 34px; }
   .suggest-card { padding: 12px 13px; }
@@ -1807,7 +1876,8 @@ textarea.annot-input:focus,
 /* ── react-toastify — InsightX theme ─────────────────────────────────────── */
 
 .Toastify__toast-container {
-  width: 360px;
+  /* Never wider than the viewport minus the 16px gutters on a phone. */
+  width: min(360px, calc(100vw - 32px));
   padding: 0;
 }
 
@@ -1839,6 +1909,9 @@ textarea.annot-input:focus,
   padding:     0 !important;
   gap:         10px !important;
   align-items: flex-start !important;
+  /* A long unbroken token (id, path) must wrap, not widen the toast. */
+  min-width:     0;
+  overflow-wrap: anywhere;
 }
 
 /* Icons */

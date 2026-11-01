@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.modules.chat import service as chat_service
 from app.modules.chat import socket_handlers as sh
 
 CONV = str(uuid.uuid4())
@@ -136,3 +137,75 @@ def test_claim_run_has_no_await_between_check_and_register():
     """The atomicity argument depends on _claim_run being synchronous."""
     import inspect
     assert not inspect.iscoroutinefunction(sh._claim_run)
+
+
+# ── Across backend processes (2026-11-01) ─────────────────────────────────────
+# _claim_run cannot see a run on another worker or machine sharing the metadata
+# database. _try_claim_conversation_turn closes that with a transaction-scoped
+# advisory lock.
+
+
+class _LockDb:
+    """Records the lock statement and answers it the way PostgreSQL would."""
+
+    def __init__(self, dialect: str, acquired: bool = True):
+        self.dialect, self.acquired, self.statements = dialect, acquired, []
+
+    def get_bind(self):
+        return SimpleNamespace(dialect=SimpleNamespace(name=self.dialect))
+
+    async def execute(self, statement, params):
+        self.statements.append((str(statement), params))
+        return SimpleNamespace(scalar=lambda: self.acquired)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("acquired", [True, False])
+async def test_postgres_claim_reports_whether_the_lock_was_free(acquired):
+    db, conv = _LockDb("postgresql", acquired), uuid.uuid4()
+    assert await chat_service._try_claim_conversation_turn(db, conv) is acquired
+    statement, params = db.statements[0]
+    # xact-scoped so the run's own commit/rollback releases it; "try" so a second
+    # question is refused rather than queued behind a run that takes minutes.
+    assert "pg_try_advisory_xact_lock" in statement
+    assert str(conv) in params["lock_key"]
+
+
+@pytest.mark.asyncio
+async def test_sqlite_has_no_advisory_lock_and_is_not_asked_for_one():
+    db = _LockDb("sqlite")
+    assert await chat_service._try_claim_conversation_turn(db, uuid.uuid4()) is True
+    assert db.statements == []
+
+
+@pytest.mark.asyncio
+async def test_a_turn_refused_by_another_backend_writes_nothing(monkeypatch):
+    """A refused question must leave no row to interleave with the running turn."""
+
+    class _Session:
+        added = []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def add(self, value):
+            self.added.append(value)
+
+    async def refused(*_a, **_k):
+        return False
+
+    monkeypatch.setattr(chat_service, "AsyncSessionLocal", lambda: _Session())
+    monkeypatch.setattr(chat_service, "_try_claim_conversation_turn", refused)
+
+    events = [
+        event async for event in chat_service.run_message_pipeline(
+            conversation_id=CONV, question="second", datasource_id=str(uuid.uuid4()),
+            schema_name="S", tenant_id="t", user_id="u",
+        )
+    ]
+
+    assert events == [("error", {"message": chat_service.TURN_IN_FLIGHT_MESSAGE})]
+    assert _Session.added == []

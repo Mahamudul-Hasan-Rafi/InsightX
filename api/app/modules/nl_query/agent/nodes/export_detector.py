@@ -52,6 +52,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.clearance import Clearance
 from app.core.config import settings
 from app.modules.nl_query.agent.state import NLQueryState
+from app.modules.nl_query.intent.deterministic import strip_schema_exploration_token
 from app.modules.nl_query.previous_result import ReuseOutcome, load_reusable_result
 
 logger = logging.getLogger(__name__)
@@ -252,32 +253,44 @@ async def export_detector_node(
 ) -> dict[str, Any]:
     """
     LangGraph node — runs after deterministic_gate for turns the gate did not
-    decide. Two jobs only:
+    decide. It handles three deterministic concerns before classification:
 
-      1. detect the requested export FORMAT (pdf / excel / csv) by regex;
-      2. when the message is CLEARLY an export of the previous result and
+      1. route the explicit `@schema-exploration` mode to metadata-only retrieval;
+      2. detect the requested export FORMAT (pdf / excel / csv) by regex;
+      3. when the message is clearly an export of the previous result and
          nothing else ("export that as excel"), load that result and route
-         straight to export_tool — deterministically, with no model call.
+         straight to export_tool without a model call.
 
-    "Clearly" means _heuristic_export_only(): nothing but export filler words is
-    left once they are stripped. Anything less certain falls through to the
-    classifier with `export_format` recorded, and the classifier decides between
-    "export the previous result" (previous_result_action / export, carried out
-    by previous_result_node) and "a fresh query that is also exported" (sql_query,
-    exported by route_export once the result exists).
-
-    WHY THE LLM CALL WENT AWAY. This node used to ask a model "is this
-    export-only?" and the classifier then answered the same question again — two
-    deciders for one decision, which is why escalation_reasons carried a
-    `disagreement:export_needs_fresh_data` signal at all. The classifier sees the
-    conversation history and the previous result's shape; this node never did.
-    The intent benchmark has always replayed this exact deterministic-then-
-    classifier path (it used the heuristic for reproducibility), so production
-    now does what was measured.
+    Anything less certain falls through to the classifier with `export_format`
+    recorded. The classifier then distinguishes exporting a previous result from
+    a fresh query that should be exported after execution.
     """
     question = state.get("question", "")
     db: AsyncSession = config["configurable"]["db"]
     active = settings.intent_classifier_mode == "active"
+
+    # ── @schema-exploration mode — checked FIRST, in every classifier mode ──
+    # The token is an explicit mode switch the user typed (or picked from the
+    # glossary "@" picker), so it beats every other decision below: a message
+    # that also mentions "pdf" or starts with "show me" is still a question
+    # about the schema once it carries the token. The turn is answered by
+    # schema_exploration_node from InsightX metadata alone — never by SQL —
+    # and the token itself is stripped so retrieval embeds the real question.
+    # Not gated on `active`: unlike the greeting shortcut, this is not a
+    # classifier replacement but a different product mode, and flipping the
+    # classifier to legacy must not silently turn the mode into a SQL turn.
+    tagged, cleaned = strip_schema_exploration_token(question)
+    if tagged:
+        return {
+            "question":                cleaned,
+            "intent":                  "schema_exploration",
+            "intent_reason":           "deterministic: @schema-exploration token",
+            "route":                   "schema_exploration",
+            "intent_source":           "deterministic",
+            "schema_exploration_mode": True,
+            "export_format":           "",
+            "export_only":             False,
+        }
 
     export_format = detect_export_format(question)
     if not export_format:

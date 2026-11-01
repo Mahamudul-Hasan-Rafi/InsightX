@@ -17,6 +17,7 @@
 //   from the response Content-Type, defaulting to JSON.
 
 import { authFetch } from "@/lib/utils/auth-fetch.utils";
+import { toErrorMessage } from "@/lib/utils/error.utils";
 
 type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
@@ -55,11 +56,14 @@ export class ApiError<TBody = unknown> extends Error {
 
 /** Best-effort message extraction from a parsed error body (FastAPI: `detail`). */
 function messageFromBody(body: unknown, status: number): string {
-  if (typeof body === "string" && body.trim()) return body;
+  if (typeof body === "string" && body.trim()) return toErrorMessage(body);
   if (body && typeof body === "object") {
     const detail = (body as { detail?: unknown; message?: unknown }).detail ??
       (body as { message?: unknown }).message;
-    if (typeof detail === "string" && detail.trim()) return detail;
+    // toErrorMessage: a detail that interpolated a raw LLM-provider error
+    // ("Error code: 403 - {...}") is reduced to one readable sentence, so
+    // every ApiError.message is safe to show as-is.
+    if (typeof detail === "string" && detail.trim()) return toErrorMessage(detail);
   }
   return `Request failed (HTTP ${status})`;
 }

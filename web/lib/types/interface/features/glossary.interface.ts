@@ -49,7 +49,15 @@ export interface GlossaryTerm {
   long_form: string | null;
   description: string;
   category: string | null;
-  datasource_id: string;
+  /** null only for a built-in (global) entry — see `is_builtin`. */
+  datasource_id: string | null;
+  /**
+   * Code-defined, read-only, listed on every datasource — e.g. the
+   * `@schema-exploration` mode switch (api/app/modules/glossary/builtin_terms.py).
+   * Its id is not a UUID (`builtin:…`) and must never be sent as a
+   * glossary_term_id; selecting it only inserts the `@keyword` text.
+   */
+  is_builtin?: boolean;
   /** Derived via a JOIN on the backend — the datasource's name and default_schema. */
   datasource_name: string | null;
   schema_name: string | null;

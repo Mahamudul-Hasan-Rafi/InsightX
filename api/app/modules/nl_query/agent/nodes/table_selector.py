@@ -41,7 +41,7 @@ from langchain_core.runnables import RunnableConfig
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.nl_query.intent.context_policy import segment_current_topic
+from app.modules.nl_query.intent.context_policy import segment_current_topic, without_schema_turns
 from app.modules.nl_query.intent.contract import DEPENDENT_RELATIONS
 from app.modules.nl_query.query_enricher import (
     build_embedding_text, enrich_question,
@@ -217,7 +217,7 @@ def _topic_aware_question(state: NLQueryState) -> str:
     if not messages:
         return question
 
-    topic_questions = [str(m.content).strip() for m in segment_current_topic(messages)
+    topic_questions = [str(m.content).strip() for m in without_schema_turns(segment_current_topic(messages))
                        if isinstance(m, HumanMessage) and str(m.content).strip()]
     opener = topic_questions[0] if topic_questions else ""
 

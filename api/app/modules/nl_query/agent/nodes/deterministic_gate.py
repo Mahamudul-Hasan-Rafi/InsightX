@@ -61,6 +61,7 @@ from app.modules.nl_query.intent.deterministic import (
     is_negative_feedback,
     is_pure_reference,
     is_vague_request,
+    strip_schema_exploration_token,
 )
 from app.modules.nl_query.intent.domain_context import (
     DomainContext, RECORD_REFERENCE, build_domain_context, is_pending_detail_reply,
@@ -165,6 +166,22 @@ async def deterministic_gate_node(
     question = state.get("question", "")
     db: AsyncSession = config["configurable"]["db"]
     active = settings.intent_classifier_mode == "active"
+
+    # An explicit product mode must beat every conversational/domain heuristic.
+    # The export detector keeps the same check as a compatibility seam for
+    # direct callers, but graph turns are decided here first.
+    tagged, cleaned = strip_schema_exploration_token(question)
+    if tagged:
+        return {
+            "question": cleaned,
+            "intent": "schema_exploration",
+            "intent_reason": "deterministic: @schema-exploration token",
+            "route": "schema_exploration",
+            "intent_source": "deterministic",
+            "schema_exploration_mode": True,
+            "export_format": "",
+            "export_only": False,
+        }
 
     # ── Active mode: decided from the message alone ──────────────────────────
     if active:

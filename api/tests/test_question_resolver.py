@@ -26,6 +26,15 @@ def disable_diagnostics(monkeypatch):
     monkeypatch.setattr(settings, "intent_diagnostics_enabled", False)
 
 
+@pytest.fixture(autouse=True)
+def enforce_rewrite_validation(monkeypatch):
+    # These tests pin the REJECTING behaviour of rewrite_validation.py, which
+    # is now opt-in (QUESTION_REWRITE_VALIDATION_ENFORCED, default off since
+    # 2026-11-02). The default record-only mode is covered in
+    # tests/test_followup_rewrite_robustness.py.
+    monkeypatch.setattr(settings, "question_rewrite_validation_enforced", True)
+
+
 def resolved(question, details=()):
     return json.dumps({"status": "resolved", "question": question,
                        "clarification_question": "", "carried_context": list(details)})

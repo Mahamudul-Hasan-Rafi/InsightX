@@ -181,6 +181,9 @@ def compose_rules_for_selection(
     allowed_tables,
     budget_chars: int,
     max_required_tables: int,
+    *,
+    trigger_tables: list[str] | None = None,
+    selected_rule_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """
     The rules block for a selection, INCLUDING rule-required tables — the one
@@ -198,12 +201,32 @@ def compose_rules_for_selection(
     Returns build_rules_block's keys plus "selected_tables" (extended),
     "rule_required_tables" (appended), "by_rule", "skipped_permission",
     "skipped_cap" and "added_in_second_pass" (titles).
+
+    Generation and preview pass explicit trigger_tables: steps 1 and 3 then
+    use only those question-supported roots, with no dependency cascade.
+    Omitted trigger_tables retains the historical two-pass pure API behavior.
     """
-    built = build_rules_block(rules, selected_tables, budget_chars)
+    # An explicit trigger set represents question evidence, not the whole
+    # context manifest. Filler and dependency tables may supply DDL without
+    # activating additional business definitions of their own.
+    roots = selected_tables if trigger_tables is None else trigger_tables
+    if selected_rule_ids is not None:
+        chosen = set(selected_rule_ids)
+        rules = [dict(r) for r in rules if r.get("scope") == "always" or str(r["id"]) in chosen]
+        roots = list(roots)
+        for rule in rules:
+            if rule.get("scope") == "tables":
+                triggers = list(rule.get("trigger_tables") or [])
+                roots.extend(triggers)
+                # A single trigger is an authoritative source for a selected
+                # definition, even when the table model missed that source.
+                if len(triggers) == 1:
+                    rule["required_tables"] = list(dict.fromkeys(list(rule.get("required_tables") or []) + triggers))
+    built = build_rules_block(rules, roots, budget_chars)
     plan = plan_required_tables(built["applied"], selected_tables, allowed_tables, max_required_tables)
     extended = list(selected_tables) + plan["appended"]
     added_titles: list[str] = []
-    if plan["appended"]:
+    if plan["appended"] and trigger_tables is None:
         first_titles = {r["title"] for r in built["applied"]}
         built = build_rules_block(rules, extended, budget_chars)
         added_titles = [r["title"] for r in built["applied"] if r["title"] not in first_titles]
@@ -228,7 +251,7 @@ async def preview_rules(datasource_id: str, tenant_id: str, schema_name: str,
     """
     rules = await load_enabled_rules(datasource_id, tenant_id, schema_name, db)
     out = compose_rules_for_selection(rules, selected_tables, None, settings.query_rules_max_chars,
-                                      settings.query_rules_max_required_tables)
+                                      settings.query_rules_max_required_tables, trigger_tables=selected_tables)
     out.update(chars=len(out["block"]), budget_chars=settings.query_rules_max_chars)
     return out
 

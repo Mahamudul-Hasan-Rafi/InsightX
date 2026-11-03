@@ -17,8 +17,12 @@ export interface ColumnMetaListResult {
   columns: ColumnMeta[];
 }
 
-/** Mirrors the CHECK constraint on column_annotations.sensitivity_tag (backend). */
-export type SensitivityTag = 'public' | 'internal' | 'confidential' | 'restricted';
+/**
+ * Mirrors the CHECK constraint on column_annotations.sensitivity_tag (backend).
+ * 'public' and 'internal' were removed in migration 0033 — they behaved like an
+ * unset tag. null means "Unclassified" (no role needed).
+ */
+export type SensitivityTag = 'confidential' | 'restricted';
 
 /**
  * Data-quality flag (ORBHRM accuracy plan, Phase C1). Mirrors the CHECK

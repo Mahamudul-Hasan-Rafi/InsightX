@@ -79,7 +79,7 @@ export default function StructuredAnnotationEditor({ kind, draft, onChange, disa
   return (
     <div style={{ paddingTop: 14 }}>
       <div className="modal-grid even">
-        {/* ── Meaning ───────────────────────────────────────────────────── */}
+        {/* Meaning */}
         <div className="form-section">
           <div className="form-section-title"><Icon name="doc" size={12} /> Meaning</div>
           {field("business_description", "Business description", `A concise, reviewed definition of this ${kind}.`, 3, undefined,
@@ -87,7 +87,7 @@ export default function StructuredAnnotationEditor({ kind, draft, onChange, disa
           {chips("synonyms", "Synonyms", "Words people use for it. Enter or comma adds one.", "e.g. staff, personnel")}
         </div>
 
-        {/* ── Classification ─────────────────────────────────────────────── */}
+        {/* Classification */}
         <div className="form-section">
           <div className="form-section-title"><Icon name="filter" size={12} /> Classification</div>
           <div className="field">
@@ -116,7 +116,7 @@ export default function StructuredAnnotationEditor({ kind, draft, onChange, disa
           )}
         </div>
 
-        {/* ── Values (columns only) ──────────────────────────────────────── */}
+        {/* Values (columns only) */}
         {kind === "column" && (
           <div className="form-section">
             <div className="form-section-title"><Icon name="code" size={12} /> Values</div>
@@ -149,7 +149,7 @@ export default function StructuredAnnotationEditor({ kind, draft, onChange, disa
           </div>
         )}
 
-        {/* ── Notes ──────────────────────────────────────────────────────── */}
+        {/* Notes */}
         <div className="form-section">
           <div className="form-section-title"><Icon name="edit" size={12} /> Notes</div>
           {field("extended_annotation", "Extended annotation", "Operational detail, edge cases and examples.", kind === "column" ? 6 : 4)}

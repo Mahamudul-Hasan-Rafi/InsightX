@@ -5,8 +5,8 @@ Pydantic request and response models for M3 — NL-to-SQL.
 """
 
 import re
-from typing import Any, List, Optional
-from pydantic import BaseModel, Field, field_validator
+from typing import Any, List, Literal, Optional
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 _ORACLE_IDENTIFIER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_$#]{0,29}$")
 
@@ -104,11 +104,39 @@ class ColumnRetrievalRequest(BaseModel):
     _schema_valid = field_validator("schema_name")(_validate_schema_name)
 
 
+FeedbackReason = Literal[
+    "wrong_numbers", "wrong_records", "wrong_period", "misunderstood",
+    "wrong_visual", "error_or_slow", "other",
+]   # mirrors app/db/models/nl_query.py FEEDBACK_REASONS (test-enforced)
+
+
 class FeedbackRequest(BaseModel):
     """
-    Record whether a query result was correct.
+    Record whether a query result was correct and, for a thumbs-down, why.
+
+    `reasons` and `comment` are optional, so an older client sending only
+    `is_correct` keeps working. They are refused on a thumbs-UP: "correct,
+    because the numbers were wrong" is a contradiction, not a rating.
     """
     is_correct: bool = Field(..., description="True = result was correct, False = incorrect.")
+    reasons: list[FeedbackReason] = Field(
+        default_factory=list, max_length=7,
+        description="Why the result was wrong (thumbs-down only); several may apply.",
+    )
+    comment: Optional[str] = Field(
+        default=None, max_length=1000,
+        description="Optional free text: what the answer should have been.",
+    )
+
+    @model_validator(mode="after")
+    def _reasons_only_for_thumbs_down(self) -> "FeedbackRequest":
+        # Normalise first: duplicate codes collapse (order kept) and a blank
+        # comment means no comment, so "   " can never count as a diagnostic.
+        self.reasons = list(dict.fromkeys(self.reasons))
+        self.comment = (self.comment or "").strip() or None
+        if self.is_correct and (self.reasons or self.comment):
+            raise ValueError("reasons and comment can only accompany a thumbs-down (is_correct=false).")
+        return self
 
 
 # ──────────────────────────────────────────────────────────────────────────────

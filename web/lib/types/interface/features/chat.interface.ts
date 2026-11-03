@@ -31,11 +31,33 @@ export interface ConversationRenamePayload {
   title: string;
 }
 
+/**
+ * How the backend interpreted a turn's request — mirrors
+ * api/app/modules/nl_query/intent/interpretation.py::request_interpretation().
+ * Sent live as the `interpretation` socket event and persisted on the
+ * assistant row (chat_messages.interpretation, alembic 0029).
+ */
+export interface RequestInterpretation {
+  question: string;
+  /** The standalone question SQL generation actually answered. */
+  effective_question: string;
+  /** True when effective_question differs from what the user typed. */
+  rewritten: boolean;
+  relation: string;
+  /** A follow-up rewrite replaced conversation history for this turn. */
+  followup_resolved: boolean;
+  /** A "new topic" turn whose wording read as a refinement was rechecked against history. */
+  refinement_reviewed: boolean;
+  route: string;
+}
+
 export interface ChatMessageRecord {
   id: string;
   role: "user" | "assistant";
   content: string;
   intent?: string | null;
+  /** Assistant rows of SQL turns only; null for older rows and non-SQL turns. */
+  interpretation?: RequestInterpretation | null;
   sql?: string | null;
   columns?: string[] | null;
   rows?: unknown[][] | null;
@@ -72,6 +94,9 @@ export interface IntentEvent {
   intent: string;
   reason: string;
 }
+
+/** `interpretation` socket event — emitted once the question resolver has decided. */
+export type InterpretationEvent = RequestInterpretation;
 
 export interface TablesEvent {
   tables: string[];

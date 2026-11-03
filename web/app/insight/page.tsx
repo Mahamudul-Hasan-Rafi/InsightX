@@ -18,10 +18,12 @@
  *       rendered as progressive stage indicators, not one static spinner.
  *   4.  Selecting a past conversation from the sidebar replays its history
  *       via GET /chat/conversations/{id}.
- *   5.  Feedback buttons record is_correct via POST /nl-query/{id}/feedback/{qid}.
+ *   5.  Feedback buttons record is_correct via POST /nl-query/{id}/feedback/{qid};
+ *       a thumbs-down then opens FeedbackReasonModal to ask why.
  */
 
 import { useState, useEffect, useRef, useCallback, useMemo, Suspense } from "react";
+import type { SetStateAction } from "react";
 import ReasoningTrace, { ReasoningStep } from "@/app/component/insight/ReasoningTrace";
 import { useSearchParams, useRouter } from "next/navigation";
 import { useDatasources } from "@/lib/hooks/useDatasources";
@@ -42,6 +44,9 @@ import VisualizationRenderer from "@/app/component/visualization/VisualizationRe
 import InsightViewer from "@/app/component/insight/InsightViewer";
 import SaveInsightModal from "@/app/component/insight/SaveInsightModal";
 import ConfirmModal from "@/app/component/modal/ConfirmModal";
+import FeedbackReasonModal, {
+  type FeedbackDetail,
+} from "@/app/component/insight/FeedbackReasonModal";
 import DownloadOrSharePopup from "@/app/component/insight/DownloadOrSharePopup";
 import GlossaryMentionPicker from "@/app/component/glossary/GlossaryMentionPicker";
 import { get, post } from "@/lib/utils/fetch.utils";
@@ -70,6 +75,8 @@ import type {
   CreateConversationPayload,
   StartEvent,
   IntentEvent,
+  InterpretationEvent,
+  RequestInterpretation,
   TablesEvent,
   SqlEvent,
   ResultEvent,
@@ -145,6 +152,8 @@ type StepEvent = ReasoningStep;
 interface Message {
   role: "user" | "assistant";
   text: string;
+  /** How the backend interpreted this turn's request (assistant messages only). */
+  interpretation?: RequestInterpretation | null;
   queryResult?: NLQueryResponse;
   /**
    * A `@schema-exploration` turn: the validated structured answer, rendered
@@ -170,6 +179,8 @@ interface Message {
 interface PendingTurn {
   question: string;
   intent?: string;
+  /** From the `interpretation` socket event, once the question resolver decided. */
+  interpretation?: RequestInterpretation;
   tables?: string[];
   sql?: string;
   result?: ResultEvent;
@@ -203,17 +214,19 @@ const CANCELLED_MARKER = "Cancelled by user";
 /** Converts one persisted ChatMessageRecord into the local Message shape used for rendering. */
 function chatMessageToLocal(m: ChatMessageRecord): Message {
   if (m.role === "user") return { role: "user", text: m.content };
+  const interpretation = m.interpretation ?? null;
   if (m.error_message === CANCELLED_MARKER)
-    return { role: "assistant", text: m.content, cancelled: true };
+    return { role: "assistant", text: m.content, cancelled: true, interpretation };
   if (m.error_message)
-    return { role: "assistant", text: "", error: m.error_message };
+    return { role: "assistant", text: "", error: m.error_message, interpretation };
   // A @schema-exploration turn persists its structured answer in its own
   // column; a reload renders the same cards the live turn did.
   if (m.schema_exploration)
-    return { role: "assistant", text: m.content, schemaExploration: m.schema_exploration };
+    return { role: "assistant", text: m.content, schemaExploration: m.schema_exploration, interpretation };
   return {
     role: "assistant",
     text: m.content,
+    interpretation,
     queryResult: {
       query_id: m.query_id ?? m.id,
       question: "",
@@ -462,6 +475,52 @@ function SourceSelector({ onSelect }: SourceSelectorProps) {
 // ---------------------------------------------------------------------------
 
 /**
+ * "Interpreted as …" under a user's question (2026-10-29).
+ *
+ * A follow-up may be rewritten into a standalone question before SQL is
+ * generated, and a short request ("show me only …") may instead be treated as
+ * a new question. Either way the user could not see WHICH request was
+ * answered, so a dropped earlier restriction was invisible. Shows:
+ *   - the rewritten question, when the backend changed the wording;
+ *   - "Answered as a new question", when a request that read like a
+ *     refinement was rechecked against the conversation and still judged
+ *     standalone — the case where earlier filters are NOT carried over.
+ * Renders nothing otherwise (most turns), and for turns with no record.
+ */
+function InterpretationNote({
+  interpretation,
+}: {
+  interpretation?: RequestInterpretation | null;
+}) {
+  if (!interpretation) return null;
+  let label: string | null = null;
+  let detail: string | null = null;
+  if (interpretation.rewritten && interpretation.effective_question) {
+    label = "Interpreted as";
+    detail = interpretation.effective_question;
+  } else if (interpretation.refinement_reviewed && interpretation.relation === "new_topic") {
+    label = "Answered as a new question";
+    detail = "earlier filters from this conversation were not applied";
+  }
+  if (!label) return null;
+  return (
+    <div
+      className="fade-up"
+      title="How InsightX understood this request before generating SQL"
+      style={{
+        marginTop: 6,
+        fontSize: 12,
+        lineHeight: 1.45,
+        color: "var(--text-faint)",
+        textAlign: "right",
+      }}
+    >
+      <span style={{ fontWeight: 600 }}>{label}:</span> {detail}
+    </div>
+  );
+}
+
+/**
  * Standalone retry affordance for the turns that DON'T render a
  * QueryResultCard — errored and cancelled ones, which are exactly the turns
  * most worth re-running. (The successful case has the same button inline in
@@ -510,7 +569,13 @@ function QueryResultCard({
   datasourceId: string;
   // Returns a promise so the card can await the result before rendering
   // "Marked as correct" — see handleFeedback below.
-  onFeedback: (queryId: string, isCorrect: boolean) => Promise<void>;
+  // `detail` carries the reasons/comment from FeedbackReasonModal; it is only
+  // ever sent with isCorrect=false.
+  onFeedback: (
+    queryId: string,
+    isCorrect: boolean,
+    detail?: FeedbackDetail,
+  ) => Promise<void>;
   /** The NL question that produced this result — used to pre-fill the Save-as-Insight title. */
   question: string;
   conversationId: string | null;
@@ -521,6 +586,10 @@ function QueryResultCard({
   retryDisabled?: boolean;
 }) {
   const [feedbackGiven, setFeedbackGiven] = useState<boolean | null>(null);
+  // Thumbs-down follow-up: the "why?" dialog, and whether a reason was sent
+  // (hides the "Add a reason" link once it has been).
+  const [showReasonModal, setShowReasonModal] = useState(false);
+  const [reasonSent, setReasonSent] = useState(false);
   const [showTablePopup, setShowTablePopup] = useState(false);
   const [showChartPopup, setShowChartPopup] = useState(false);
   // No per-turn "Save as insight" state — versioning applies to REPORTS, not
@@ -547,10 +616,21 @@ function QueryResultCard({
     try {
       await onFeedback(result.query_id, isCorrect);
       setFeedbackGiven(isCorrect);
+      // A thumbs-down is saved FIRST, then the user is asked why — so closing
+      // the dialog never loses the rating itself.
+      if (!isCorrect) setShowReasonModal(true);
     } catch {
       // Leave the buttons active so the user can retry; the page-level handler
       // owns surfacing the failure.
     }
+  };
+
+  // Re-sends the thumbs-down with its reasons; the endpoint overwrites the
+  // bare rating saved above. Rejects on failure so the dialog stays open.
+  const handleReasonSubmit = async (detail: FeedbackDetail) => {
+    await onFeedback(result.query_id, false, detail);
+    setReasonSent(true);
+    toast.success("Thanks — your feedback was recorded.");
   };
 
   async function handleSaveTableToShared() {
@@ -888,9 +968,28 @@ function QueryResultCard({
             }}
           >
             {feedbackGiven ? "✓ Marked as correct" : "✗ Marked as incorrect"}
+            {/* Reopen the dialog if it was skipped. */}
+            {feedbackGiven === false && !reasonSent && (
+              <button
+                type="button"
+                className="btn btn-subtle btn-sm"
+                style={{ marginLeft: 6 }}
+                onClick={() => setShowReasonModal(true)}
+              >
+                Add a reason
+              </button>
+            )}
           </span>
         )}
       </div>
+
+      {showReasonModal && (
+        <FeedbackReasonModal
+          question={question}
+          onSubmit={handleReasonSubmit}
+          onClose={() => setShowReasonModal(false)}
+        />
+      )}
 
       {/* NO per-turn "Save as insight" button here — versioning applies to
           REPORTS, not to individual chat turns. The single Save entry point is
@@ -962,6 +1061,7 @@ interface ChatSocketHandlers {
   isShownChat: (conversationId: string) => boolean;
   onStart: (e: StartEvent) => void;
   onIntent: (e: IntentEvent) => void;
+  onInterpretation: (e: InterpretationEvent) => void;
   onTables: (e: TablesEvent) => void;
   onStep: (e: StepEvent) => void;
   onSql: (e: SqlEvent) => void;
@@ -1013,6 +1113,9 @@ function useChatSocket(
 
     const onStart = forShownChat<StartEvent>((e) => handlersRef.current.onStart(e));
     const onIntent = forShownChat<IntentEvent>((e) => handlersRef.current.onIntent(e));
+    const onInterpretation = forShownChat<InterpretationEvent>((e) =>
+      handlersRef.current.onInterpretation(e),
+    );
     const onTables = forShownChat<TablesEvent>((e) => handlersRef.current.onTables(e));
     const onStep = forShownChat<StepEvent>((e) => handlersRef.current.onStep(e));
     const onSql = forShownChat<SqlEvent>((e) => handlersRef.current.onSql(e));
@@ -1054,6 +1157,7 @@ function useChatSocket(
     socket.on("connect_error", onConnectError);
     socket.on("start", onStart);
     socket.on("intent", onIntent);
+    socket.on("interpretation", onInterpretation);
     socket.on("tables", onTables);
     socket.on("step", onStep);
     socket.on("sql", onSql);
@@ -1073,6 +1177,7 @@ function useChatSocket(
       socket.off("connect_error", onConnectError);
       socket.off("start", onStart);
       socket.off("intent", onIntent);
+      socket.off("interpretation", onInterpretation);
       socket.off("tables", onTables);
       socket.off("step", onStep);
       socket.off("sql", onSql);
@@ -1207,7 +1312,7 @@ function InsightChat() {
   const [pendingTurn, setPendingTurnState] = useState<PendingTurn | null>(null);
   const pendingTurnRef = useRef<PendingTurn | null>(null);
   const setPendingTurn = useCallback(
-    (next: PendingTurn | null | ((prev: PendingTurn | null) => PendingTurn | null)) => {
+    (next: SetStateAction<PendingTurn | null>) => {
       const value = typeof next === "function" ? next(pendingTurnRef.current) : next;
       pendingTurnRef.current = value;
       setPendingTurnState(value);
@@ -1215,12 +1320,14 @@ function InsightChat() {
     [],
   );
   const [indexing, setIndexing] = useState(false);
-  // Same reason: onCancelled reads the streamed text to keep whatever had
-  // already arrived, and a stale copy discarded exactly the text it was keeping.
   const [streamingNarrative, setStreamingNarrativeState] = useState("");
+  // Same write-through mirror as pendingTurnRef above: onCancelled keeps the
+  // text that had already streamed, and onDone falls back to it when the final
+  // `narrative` event never arrived. Always write via setStreamingNarrative.
   const streamingNarrativeRef = useRef("");
-  const setStreamingNarrative = useCallback((next: string | ((prev: string) => string)) => {
-    const value = typeof next === "function" ? next(streamingNarrativeRef.current) : next;
+  const setStreamingNarrative = useCallback((next: SetStateAction<string>) => {
+    const value =
+      typeof next === "function" ? next(streamingNarrativeRef.current) : next;
     streamingNarrativeRef.current = value;
     setStreamingNarrativeState(value);
   }, []);
@@ -1298,10 +1405,23 @@ function InsightChat() {
     "nl-query-feedback",
     (
       _key: string,
-      { arg }: { arg: { dsId: string; queryId: string; isCorrect: boolean } },
+      {
+        arg,
+      }: {
+        arg: {
+          dsId: string;
+          queryId: string;
+          isCorrect: boolean;
+          detail?: FeedbackDetail;
+        };
+      },
     ) =>
       post(postNLQueryFeedback(arg.dsId, arg.queryId), {
         is_correct: arg.isCorrect,
+        // Only a thumbs-down carries a reason; the API refuses them otherwise.
+        ...(arg.detail && !arg.isCorrect
+          ? { reasons: arg.detail.reasons, comment: arg.detail.comment }
+          : {}),
       }),
   );
 
@@ -1337,6 +1457,8 @@ function InsightChat() {
       },
       onIntent: (e) =>
         setPendingTurn((p) => (p ? { ...p, intent: e.intent } : p)),
+      onInterpretation: (e) =>
+        setPendingTurn((p) => (p ? { ...p, interpretation: e } : p)),
       onTables: (e) =>
         setPendingTurn((p) => (p ? { ...p, tables: e.tables } : p)),
       // U1 — append the step, ignoring a replayed seq after a reconnect so the
@@ -1376,9 +1498,16 @@ function InsightChat() {
       },
       onError: (e) => {
         hadErrorRef.current = true;
+        // Snapshot BEFORE any setter — see onDone for why.
+        const turn = pendingTurnRef.current;
         setMessages((m) => [
           ...m,
-          { role: "assistant", text: "", error: e.message },
+          {
+            role: "assistant",
+            text: "",
+            error: e.message,
+            interpretation: turn?.interpretation ?? null,
+          },
         ]);
         setPendingTurn(null);
         setStreamingNarrative("");
@@ -1389,17 +1518,16 @@ function InsightChat() {
         // declaration. Persist whatever partial text had already streamed
         // (matches what run_message_pipeline() saves server-side).
         hadErrorRef.current = true;
-        // Read BEFORE setMessages, never inside its updater — see onDone below.
-        const partialText =
-          streamingNarrativeRef.current ||
-          pendingTurnRef.current?.narrative ||
-          "";
+        // Snapshot BEFORE any setter — see onDone for why.
+        const turn = pendingTurnRef.current;
+        const streamed = streamingNarrativeRef.current;
         setMessages((m) => [
           ...m,
           {
             role: "assistant",
-            text: partialText,
+            text: streamed || turn?.narrative || "",
             cancelled: true,
+            interpretation: turn?.interpretation ?? null,
           },
         ]);
         setPendingTurn(null);
@@ -1431,6 +1559,7 @@ function InsightChat() {
         // the reconnect reconciliation below), so read the persisted message
         // by the id `done` carries — exactly what a page refresh would show.
         const turn = pendingTurnRef.current;
+        const finalNarrative = turn?.narrative || streamingNarrativeRef.current;
         const answerMissing = !turn?.narrative && !turn?.schemaExploration;
         const shownChat = shownConversationRef.current;
         if (answerMissing && shownChat) {
@@ -1461,7 +1590,7 @@ function InsightChat() {
                 ...m,
                 local
                   ? // Keep the live reasoning trace — it is not persisted.
-                    { ...local, steps: liveSteps }
+                    { ...local, steps: liveSteps, interpretation: local.interpretation ?? turn?.interpretation ?? null }
                   : {
                       role: "assistant",
                       text: "",
@@ -1501,7 +1630,8 @@ function InsightChat() {
             ...m,
             {
               role: "assistant",
-              text: turn?.narrative ?? "",
+              text: finalNarrative,
+              interpretation: turn?.interpretation ?? null,
               steps: turn?.steps,
               schemaExploration,
             },
@@ -1516,7 +1646,8 @@ function InsightChat() {
           ...m,
           {
             role: "assistant",
-            text: turn?.narrative ?? "",
+            text: finalNarrative,
+            interpretation: turn?.interpretation ?? null,
             // U1 — keep the trace with the message so it stays inspectable
             // after the turn finishes (audit trail, not just a progress bar).
             steps: turn?.steps,
@@ -1528,7 +1659,7 @@ function InsightChat() {
               rows: turn?.result?.rows ?? [],
               row_count: turn?.result?.row_count ?? 0,
               exec_ms: turn?.result?.exec_ms ?? 0,
-              narrative: turn?.narrative ?? "",
+              narrative: finalNarrative,
               tables_used: turn?.tables ?? [],
               model_used: null,
               visualization: turn?.visualization ?? null,
@@ -1856,7 +1987,11 @@ function InsightChat() {
     e.target.style.height = Math.min(e.target.scrollHeight, 160) + "px";
   };
 
-  const handleFeedback = async (queryId: string, isCorrect: boolean) => {
+  const handleFeedback = async (
+    queryId: string,
+    isCorrect: boolean,
+    detail?: FeedbackDetail,
+  ) => {
     if (!datasource) return;
     // Deliberately RETHROWS. This used to swallow the error into a
     // console.warn, which — combined with the card setting its "Marked as
@@ -1864,7 +1999,7 @@ function InsightChat() {
     // to a successful one. The card now awaits this and only shows the label
     // if it resolves, so the rejection has to reach it.
     try {
-      await triggerFeedback({ dsId: datasource.id, queryId, isCorrect });
+      await triggerFeedback({ dsId: datasource.id, queryId, isCorrect, detail });
     } catch (e) {
       console.warn("[InsightX] Feedback failed:", e);
       toast.error("Could not save your rating. Please try again.");
@@ -1884,6 +2019,16 @@ function InsightChat() {
   const questionForTurn = (i: number, qr?: NLQueryResponse): string =>
     qr?.question ||
     (messages[i - 1]?.role === "user" ? messages[i - 1].text : "");
+
+  // The interpretation of user message i lives on the assistant reply that
+  // follows it — or, for the newest question, on the in-flight turn.
+  const interpretationForUserTurn = (
+    i: number,
+  ): RequestInterpretation | null | undefined => {
+    const next = messages[i + 1];
+    if (next?.role === "assistant") return next.interpretation;
+    return i === messages.length - 1 ? pendingTurn?.interpretation : undefined;
+  };
 
   // M8 — attach/remove a glossary term for the NEXT message being composed.
   const handleAttachGlossaryTerm = (term: GlossaryTerm) => {
@@ -2057,6 +2202,9 @@ function InsightChat() {
                             m.mentions ? mentionRegex(m.mentions) : ANY_MENTION_RE,
                           )}
                         </div>
+                        <InterpretationNote
+                          interpretation={interpretationForUserTurn(i)}
+                        />
                       </div>
                     ) : (
                       <div className="msg-assistant" key={i}>

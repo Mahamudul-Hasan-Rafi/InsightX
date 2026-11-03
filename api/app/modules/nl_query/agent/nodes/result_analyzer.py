@@ -48,6 +48,7 @@ from langgraph.config import get_stream_writer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import langfuse_tracing
+from app.core.config import settings
 from app.core.llm_factory import get_chat
 from app.modules.nl_query.agent.state import NLQueryState
 from app.modules.nl_query.agent.nodes.semantic_critic import render_review_caveat_text
@@ -157,7 +158,14 @@ async def result_analyzer_node(
     # so they inherit its every-exit-path guarantee below. The structured copy
     # stays in state["review_caveats"], as data_quality_caveats does.
     caveat_text = ((state.get('result_judge_warning') or '')+'\n\n' if state.get('result_judge_warning') else '')
-    caveat_text += render_caveat_text(caveats) + render_review_caveat_text(state.get("review_caveats"))
+    # Each banner is written into the answer only when its display setting is
+    # on (both off by default since 2026-11-02 — see config.py). The checks
+    # above still ran: `caveats` is still returned as data_quality_caveats on
+    # every exit path below, and review_caveats stays in state.
+    if settings.narrative_show_data_quality_caveats:
+        caveat_text += render_caveat_text(caveats)
+    if settings.narrative_show_review_caveats:
+        caveat_text += render_review_caveat_text(state.get("review_caveats"))
     writer = get_stream_writer()
     if caveat_text:
         # First chunk, so the warning reaches the user BEFORE any number does.
@@ -199,8 +207,12 @@ async def result_analyzer_node(
         f"Analysis focus: {focus}\n"
         + (
             # Tell the narrative model too, so its prose does not contradict
-            # the caveat shown directly above it.
-            "DATA-QUALITY WARNING (already shown to the user above your text): "
+            # the caveat shown directly above it — or, with the banner hidden,
+            # so it still never states a masked placeholder as a real value.
+            "DATA-QUALITY WARNING"
+            + (" (already shown to the user above your text)"
+               if settings.narrative_show_data_quality_caveats else "")
+            + ": "
             + "; ".join(f"{c['object']} is {c['flag'].replace('_', ' ')}" for c in caveats)
             + ". Do NOT present values from these objects as real facts.\n"
             if caveats else ""

@@ -121,6 +121,7 @@ def test_the_real_reranker_uses_the_requested_purpose(monkeypatch):
     monkeypatch.setattr(table_reranker, "get_chat", get_chat)
     sel = select(cfg=dataclasses.replace(ON, rerank_purpose="narrative"))
     assert seen["purpose"] == "narrative"
+    assert seen["model_stage"] is None  # SQL stage overrides must not hijack this caller.
     assert sel.ordered[:2] == ["T18", "T03"] and sel.picked == ["T18", "T03"]
 
 

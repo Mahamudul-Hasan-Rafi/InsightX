@@ -68,6 +68,9 @@ def test_retry_records_original_output_rejected_output_and_actual_context(record
 
 def test_rewrite_logs_rejected_and_accepted_questions_with_original_and_correlation(monkeypatch, records, caplog):
     from app.modules.nl_query.agent.nodes import question_resolver as node
+    from app.core.config import settings as app_settings
+    # Needs a REJECTED rewrite, which requires enforcement (opt-in since 2026-11-02).
+    monkeypatch.setattr(app_settings, "question_rewrite_validation_enforced", True)
 
     def response(question):
         return json.dumps({"status": "resolved", "question": question,

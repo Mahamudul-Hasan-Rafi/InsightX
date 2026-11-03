@@ -188,6 +188,224 @@ conventions; otherwise a historical summary could be chosen before the raw
 punch table's rules ever trigger. Budget/layout now participate in cache
 identity, and the retrieval policy version advanced.
 
+**Opt-in model-first table selection (2026-10-29).** The source default remains
+the previous 12-table policy. `RETRIEVAL_MODEL_FIRST_ENABLED=true` with
+`RETRIEVAL_TABLE_TOP_K=14` tests a flexible fourteen-table *soft* budget. The
+target can be raised to 32 without changing the policy; verified dependencies
+may extend the final context beyond the target. A pre-rerank graph pass may
+offer authorized bridge candidates to the reranker,
+but its speculative endpoints are not protected. Explicit identifier/retry
+pins and up to six valid model picks form the first selection. Existing value
+grounding and applicable query rules then append permitted, curated lookup
+and required tables. Trusted graph completion connects those selected tables,
+with at most four additional bridge tables per completion pass. Only then
+does the original RRF order fill remaining slots up to the configured target. RRF filler
+may activate new lookup/rule requirements; they are recomputed and newly
+required tables may exceed fourteen. Filler alone does not authorize another
+speculative graph expansion. Model/parse failure retains the existing bounded
+fused fallback. The flag participates in cache identity while its disabled
+setting preserves the prior default fingerprint.
+
+The opt-in policy was exercised through the compiled graph on ERA HR DB
+(10.11.200.37) using real tenant models and read-only Oracle execution. H04
+returned the same sixteen leave rows with the pre-existing short-versus-full
+leave-code reference mismatch. H16 returned four rows with the existing
+designation/leave-label reference disagreement. H21 returned twenty-five
+groups once and sixteen on a repeat: the model switched between the leave
+record's DV dimension and the employee master's GR dimension, so the policy
+is not yet a reliable accuracy improvement. H08 passed its live reference in
+both arms; in the new arm three model choices, four rule-required tables, two
+graph additions and five RRF fillers produced fourteen final tables. These
+selected trials are smoke evidence, not a golden-set accuracy estimate.
+Longer contexts can still dilute model attention or exceed critic context
+targets; broader paired repeated evaluation is required before enabling the
+flag by default.
+
+A subsequent fifteen-case live pair with `openai/gpt-oss-120b` completed all
+cases in both arms. Agent-reviewed core SQL agreement rose from 8/15 to 10/15,
+but actual visible core agreement rose only from 7/15 to 8/15 because output
+masking hides correct aggregates in some cases. One common reference is empty;
+the March-cutoff reference is ambiguous. Three SQL gains and one loss are
+directional evidence only (exact paired p=0.625). The loss is a verified
+weekend-definition join fanout (490 rows for 245 distinct days), which the
+critic passes. The new selection still activates all fifteen query rules even
+for a cutoff lookup through its RRF filler. At the time of that measurement,
+grain checks, narrower rule applicability and masking changes were absent.
+See `api/eval/README.md`
+for the scoring boundary, retries, timings and remaining failures.
+
+**Targeted remediation (2026-10-29).** Rule activation now has a separate
+`rule_trigger_tables` set: actual retained model choices, exact identifiers and
+grounded lookup additions. RRF fillers, speculative graph tables and tables
+added merely to implement another rule supply schema without activating more
+rules. The existing reranker call now sees a bounded catalogue of curated
+rule definitions and returns JSON table names plus rule keys. Rule keys are
+validated against that exact catalogue; unknown, incomplete, unavailable or
+older-format selections preserve the conservative table-trigger fallback.
+No extra model call is added. Always-scoped rules remain. Selected definitions
+can restore a single missed trigger/source table plus their required tables,
+within existing permission and append limits. This prevents an erroneous
+summary-table choice from also suppressing the metric's approved definition.
+The same composed block reaches generator and critic. The table-only rule
+preview uses explicitly requested tables as roots; full SQL preview follows
+question-level selection. A preliminary table-root-only implementation failed
+H13 live and was replaced by this definition-aware selection. Models can still
+select rules incorrectly; this is bounded semantic selection, not proof of
+business relevance. Curated definitions and accurate scopes remain necessary.
+Explicit question thresholds define their requested measure; datasource
+defaults do not silently replace an explicit time while retaining its alias.
+
+For working/scheduled/calendar questions, the executor can build a read-only
+Oracle probe for a narrowly recognized calendar CTE followed by a filter-only
+join and a downstream SUM. A literal LEVEL calendar is sampled over at most
+31 dates; the probe reports only whether duplicate dates exist. A positive
+proof requests regeneration through the existing execution retry budget,
+with instructions to preserve filters and use EXISTS or a deduplicated date
+set. A proven duplicate is not returned after budget exhaustion. Unrecognized
+shapes, non-Oracle engines, later DISTINCT/GROUP BY boundaries and failed
+probes retain existing behavior. This is bounded detection of the measured
+failure, not a general join-cardinality proof or permission bypass.
+
+Masking value lineage now resolves each column in its own SELECT scope, uses
+only sources actually read (not every visible CTE), follows renamed/star
+projections through CTEs, and distinguishes nested query predicates from
+returned values. An exact origin is authoritative; an unresolved projection
+still carries a conservative table-wide origin, while parse/scoping failures
+retain name/table fallback. Direct or computed confidential/PII values remain
+masked, including through aliases and nested scalar projections. Saved-result
+remasking stays one-way. The retrieval/context version advances to
+`hierarchical-v3-context-20261029` so cached old answers are not reused.
+
+Verification: 473 focused regression tests pass. Read-only ERA HR checks prove
+the stored H37 fanout candidate requests regeneration and the correct SQL
+returns 2028; H13/H41 aggregate outputs no longer inherit unrelated sensitivity;
+the fresh H06 selection receives six general rules rather than fifteen.
+Fresh compiled-graph model checks are recorded in `api/eval/README.md`.
+
+**Omitted-rule observability (2026-10-29).** A valid model rule selection is
+authoritative: only always-scoped rules and the selected definitions apply, so
+a scoped rule whose trigger table the model itself picked is suppressed when
+the model omits it. To measure that gap before changing behaviour,
+`_with_query_rules` records `query_rules_omitted` — scoped rules not selected
+although a question-evidence table (retained model pick, exact pin or grounded
+lookup) triggers them — with each matched table's origin (`via`) and whether
+the reranker's catalogue offered the rule (`offered`, from the new
+`reranker_diagnostics.offered_rule_ids`). RRF filler, join bridges and
+rule-required tables are never evidence; their suppression is intended. It is
+empty when the table-trigger fallback ran. Reporting only: the applied rules,
+prompt and cache identity are unchanged. It reaches the `table_selector` span,
+the `retrieval_context` diagnostic event, an INFO log line, the ERA HR
+benchmark's `query_rules` stage and the context audit report.
+
+**Refinement review and request interpretation (2026-10-29).** A captured
+prompt showed "Show me only the details of active employees[name, blood group,
+mobile no]" answered with no conversation history after "active employees with
+excellent English". History is withheld from SQL generation by design for new
+topics and for resolved follow-ups (the rewrite carries the context), so the
+failure was upstream: the turn was treated as a new topic, and nothing recorded
+which request was answered. Four changes:
+
+- `intent/history.refines_earlier_request` recognises refinement wording
+  ("only", "just", "instead", "rather", "of/among them/those/these", a
+  bracketed field list). It is deliberately separate from
+  `has_context_reference`, which also forces relations and rejects unchanged
+  rewrites; widening that would refuse standalone requests such as "show only
+  active employees". When the classifier says `new_topic`/`topic_switch` but the
+  wording is a refinement and an answered SQL turn exists, `question_resolver`
+  still reviews the turn (`_refinement_review_applies`, setting
+  `question_resolver_review_refinements`). A resolution makes the turn a
+  `follow_up` with `previous_filters=keep`; a standalone, unresolvable or failed
+  review keeps the original request as a new topic and never becomes a
+  clarification, because the classifier had already judged it standalone.
+- resolver-v4: one prompt rule — refinement wording narrows the latest request,
+  and repeating the population's head words does not remove restrictions the
+  earlier request attached to it; only explicit widening words do. A refinement
+  answered `standalone`, or `resolved` without carrying a single word from the
+  history (`_carries_history`), is challenged once within the existing
+  two-call budget; a second standalone verdict is accepted. The resolver now
+  uses `question_resolver_purpose` (default `sql`, the tenant's strongest
+  model) at `question_resolver_reasoning_effort=medium`, with
+  `question_rewrite_max_tokens` 2000 and a 45 s budget; the former Gemini Flash
+  setting is the documented rollback. **Side effect found 2026-11-02:** the
+  stronger model writes imperative rewrites ("Rank Ashiqur Rahman Ashik's late
+  days …"), and `rewrite_validation._person_phrases` glued the capitalised
+  opening verb onto the name, so the correct rewrite failed "unsupported person
+  reference" twice and the user was asked "which person do you mean?" for the
+  person in the previous turn. `_name_candidates` now also accepts a
+  sentence-initial phrase minus its first word; the name itself must still be
+  in the history, so an invented name is still refused. The same turn then
+  failed the PRONOUN rule ("… including Ashiqur Rahman Ashik, so his late days
+  count …" — "his" anywhere is refused, even beside its name), so the whole
+  validator was made record-only: `question_rewrite_validation_enforced`
+  (default false) decides in `question_resolver._rewrite_check_failed`; a failed
+  check logs `question_rewrite_validation_advisory` and the rewrite is used as
+  written. Re-enable only with evidence from that log. It reads its own
+  `question_resolver_history_turns` (5) exchanges via `resolver_messages`;
+  chat loads that window once and slices the shared three-exchange `messages`
+  from the same rows, so every other stage is unchanged.
+- `intent/interpretation.request_interpretation` records question, effective
+  question, rewritten, relation, followup_resolved, refinement_reviewed and
+  route. It is attached to the `sql_generation` and critic call labels
+  (Langfuse and the Elasticsearch prompt archive) with `history_withheld`
+  (`no_conversation` / `resolved_question` / `independent_relation`), emitted as
+  the `interpretation` socket event, stored in `chat_messages.interpretation`
+  (Alembic `0029_chat_interpretation`) and shown under the user's message as
+  "Interpreted as: …" or "Answered as a new question".
+- The semantic critic receives the previous user question — text only, never
+  its SQL — appended after the template (byte-identical prompt without one) and
+  may return `context_note`, surfaced as a review caveat and
+  `critic_context_note`. It cannot authorize a revision: review_policy only
+  regenerates on independently verified findings grounded in frozen generation
+  evidence, which the previous question is not. Limitation: deterministic
+  pre-checks that return before the LLM review also skip this note.
+
+Live check (ERA HR DB, real tenant models, `eval.leak_runner --dataset
+eval/datasets/orbhrm_refinement.jsonl`, one pass each; metadata DB untouched):
+10 refinement follow-ups, 2 refinement-worded new topics and 3 existing leak
+cases. First run: 9/10 follow-ups resolved with their restriction, 0 leaks; R01
+(the captured case) dropped "excellent English" by restating the population.
+After the head-words rule and the history-carry challenge: 10/10 effective
+questions carry the earlier restriction (R01 through the new review path), 0
+leaks in 5 must-drop cases. Remaining non-passes are outside the resolver: R01's
+SQL uses `SPEAKFLG = 'E'` but not the rule's `ACTVCODE = 'LG003'` (rule
+application), and R09/R10 were blocked by the answer-requirements contract — an
+output field ("joining date") treated as a filter, and a label literal required
+where the SQL correctly used its code `GR046`; R09 passed in the first run, so
+that check is also nondeterministic. One pass is smoke evidence, not an
+accuracy estimate. Tests: `tests/test_refinement_review.py`.
+
+Resolver-only comparison (`eval.resolver_runner`, dataset
+`eval/datasets/orbhrm_resolver_window.jsonl`, 12 cases × 2 repeats, ERA HR DB,
+result `eval/results/resolver_window-v1_20261029_192502.json`). The real
+deterministic gate, export detector and classifier run once per case and
+repeat with chat's three-exchange `messages`; everything after the resolver is
+stubbed in a private graph build, so no SQL, retrieval or execution is paid
+for. Every arm resolves the same captured classifier state. Arms: `old` is
+the HEAD resolver loaded from git (narrative purpose, conversational-gate
+model, low reasoning, 30 s / 650 tokens, three exchanges, no review); `new` is
+the working tree; `new3` is the working tree limited to three exchanges.
+History is a fixed transcript; scoring is required/forbidden words in the
+effective question.
+
+| Group | old | new | new3 |
+| --- | --- | --- | --- |
+| restriction 4–5 exchanges back, no SQL in between (5 cases) | 0/10 (6 clarify, 4 lost) | **10/10** | 0/10 (6 lost, 4 clarify) |
+| restriction must be dropped: widening, topic switch (4 cases) | 8/8 | 8/8 | 2/2 |
+| restriction one exchange back (3 cases) | 4/6 (the captured case lost twice) | 6/6 | — |
+
+All 60 trials completed. The five 0 s `old` trials are HEAD passing a
+`new_topic` turn through without a model call (no review), which is the
+captured failure itself. Every clarification came from a model reply. What it
+shows: the five-exchange window is what recovers a restriction older than three
+exchanges — the same new resolver limited to three exchanges failed all ten —
+and the longer window did not reintroduce a restriction across a topic switch.
+What it does not show: how often real conversations put a restriction behind
+three non-SQL turns (when intermediate turns ran SQL, the restriction rides
+along in their SQL and three exchanges suffice), or SQL/answer accuracy. The
+deep cases were written for exactly that scenario. Minor observation: rewrites
+sometimes carry presentation wording from an intermediate turn ("as a KPI
+card", "grouped by month").
+
 Column selection scores business descriptions, synonyms and extended prose
 in addition to legacy annotations. Key/join/lookup/rule floors remain. Relevant
 columns receive richer semantic detail; every generation retry restores full
@@ -507,6 +725,10 @@ The verifier now makes one repair retry after empty/invalid output, a rejected c
 
 **New field, added in v5 and kept in v6: `previous_filters: Literal["keep", "drop"] | None`.** A direct question — "would keeping the earlier question's restriction make the new answer wrong?" — instead of inferring the same thing from the `relation` label. This exists because of a real production bug: a user asked for "details of employee 000041", then "distribution of active/resigned employees" — the 3B model labeled `relation=follow_up` (a dependent relation, correctly triggering history reuse) but ALSO said `previous_filters=drop`, i.e. the label was wrong but the model's own concrete judgment about the filter was right. `classifier.py::_rule_filters_dropped` now lets `previous_filters="drop"` override a dependent relation label down to `new_topic` — **one direction only**: `"keep"` never forces a relation the other way, because re-injecting history the model itself called self-contained would recreate the opposite bug. `intent/prompts.py` carries this exact worked example.
 
+**Personal pronoun with history forces `follow_up` (2026-11-02, `_rule_personal_pronoun`, Rank.WORDING).** After two turns about Ashiqur Rahman Ashik (000472), "How many days did he stay after 7:00 PM from Feb 1, 2024, to Dec 31, 2024." was labelled `new_topic` by the lightweight classifier. A new topic gets no history and skips `question_resolver`, so SQL generation saw "he" with nobody to resolve it to, copied the only employee code in its prompt — the example `'000030000000000'` in the `PYACSLOG.EMPLCODE` annotation — and answered for employee 000030. Every existing rule guarded the opposite mistake (a dependency claimed without evidence). The rule now overrides an independent label to `follow_up` for a `sql_query` turn with history when the question contains he/him/his/she/her/hers/himself/herself, so the resolver rewrites the pronoun or asks who is meant. It is skipped when a topic-switch or correction marker is present (same rank) and when the question names its own person (`_names_its_own_person`: an employee code, or a capitalised non-calendar word after the first). it/this/that/they are deliberately excluded — `has_context_reference` is too broad to force anything with. Because it is a normalize rule it also applies to the verifier's output. Checked against the 344 labelled turns in `api/eval`: none would be flipped wrongly. Example codes inside annotations remain a hazard for any prompt with an unresolved person; prefer obvious placeholders there.
+
+**Classifier input enrichment (2026-11-02, intent-v14).** Two additions to `intent/history.build_classifier_input`, both rendered only when present, so other conversations get byte-identical input: (1) `<resolved_request>` under an earlier turn's `<user>` — the resolver's rewrite, read from `chat_messages.interpretation` (alembic 0029) by `chat/service._load_recent_history` into `additional_kwargs["effective_question"]`, shown only for rewritten turns whose text differs; (2) `<reference_words>` in `<current_turn>` — the matches of `_CONTEXT_REFERENCE_RE` (`history.reference_words`, the same pattern as `has_context_reference`), only when there is history. Both prompts (lightweight and verifier) gained one sentence describing the tags; a person pronoun with nobody named is follow_up, other reference words are a signal only. A people/periods summary line was considered and NOT built: name extraction from free text is the heuristic that had just misfired in `rewrite_validation`, and the resolved requests already name the person. **Replay of the live turn** (conversation 3e39bbd2, `gemini-2.5-flash`, 5 runs each): old prompt + history as shown live -> sql_query/new_topic 5/5 (the failure reproduces); old prompt + enriched history -> follow_up 5/5; new prompt + enriched -> follow_up 5/5; new prompt + raw history -> follow_up 5/5. One conversation, not an accuracy result — the 65-case intent gold set has not been re-run on v14. The same conversation also showed the downstream cost of the original error: the next turn, "What's his educational background?", was resolved to employee 000030, because the wrong ID was now in the history.
+
 **`intent/deterministic.py`** — narrow, whole-message-only regex detectors that never spend an LLM call: greetings, acknowledgements, pure references with no history ("do the same again" → clarification), negative feedback with no new info, correction/topic-switch wording markers, vague requests, and `result_cannot_answer()` (see the previous-result guards below).
 
 **`intent/context_policy.py`** decides what conversation history SQL generation sees, keyed on `relation`: `new_topic` gets none; `follow_up` gets only the current topic's turns (segmented at the last topic-boundary AI message via `segment_current_topic`), with SQL included; `correction` gets the same plus `corrected_by_user=True` flagged on the corrected assistant turn, so the model treats that prior SQL as possibly wrong. Nothing is deleted from the DB — this is a per-turn read projection only.
@@ -550,7 +772,8 @@ missing quotes and unsupported audit values are warnings, not rewrite failures.
 `resolved_context_changes` remains a non-authoritative audit with no execution
 consumer; an audit entry cannot authorize an otherwise unsupported fact.
 
-Independent question checks still reject SQL/markup, unresolved personal
+Independent question checks (record-only by default since 2026-11-02 — see
+`question_rewrite_validation_enforced`; when enforced they) reject SQL/markup, unresolved personal
 references, unsupported numeric/alphanumeric code literals, missing explicit
 current numbers/codes and narrowly anchored unsupported names. Capitalization
 alone does not establish that a word is a person's name. A number/code can be
@@ -1778,6 +2001,156 @@ benchmark still describes its original, frozen metadata/rules binding and is
 not a live production evaluation of the newly configured registration. The
 critic's 6,000-character rule truncation remains unresolved.
 
+## Few-shot relevance gate and curated feedback (2026-10-30)
+
+**The incident.** "Tell me about Mahamudul Hasan's educational status?" was
+shown one reference example: "List all bonus payments made to employee 000032,
+with amount and posting status." Three things let it through:
+1. the topic filter needs only ONE shared content word, and the only shared
+   word was "status";
+2. a lone eligible candidate was returned without any similarity check, and
+   `choose_examples` always keeps its first pick;
+3. the table check only requires the example's tables to sit inside the
+   14-table manifest, where `PYBNSDTL` was retrieval filler.
+
+Measured over the 77 held-out ORBHRM questions against the 30 curated
+examples, 114 of 187 examples shown read none of the non-hub tables the
+question's reference answer needs. The relevance proxy is: the example reads a
+table the reference SQL needs, other than the `PYEMPMAS`/`PYCODMAS` hubs.
+
+**The gate** (`knowledge_base/few_shot.py`). An example is dropped only when
+BOTH signals are weak:
+- its question's embedding similarity is below `_MIN_SIMILARITY = 0.40`, AND
+- it shares no non-hub table with the question's own tables.
+
+The question's own tables are `rule_trigger_tables`, passed as
+`anchor_tables`: reranker picks, exact pins and grounded lookups, not
+retrieval filler. When they are absent, the manifest stands in.
+
+Supporting definitions:
+- **Hub:** a table read by at least half of a pool of six or more examples. It
+  is computed per datasource from the pool, so no schema name is in code.
+- **Exact question matches** are always kept.
+- **Embedding outage:** the floor is disabled rather than applied to a
+  lexical score.
+- **No table information at all:** the gate is off.
+
+Generic words ("status", "about", "tell", "details", "current"...) joined the
+shared stop list in `known_mistakes._STOP`.
+
+**Why a conjunction, not a floor.** Every floor applied on its own also
+removed examples that read a table the correct answer needs. The table anchor
+on its own did the same, because the recorded reranker picks were often just
+`PYEMPMAS`. 0.40 was chosen on the dev split, where 0.45 already cost case H29
+a relevant example, and confirmed on test.
+
+Replay of the real old (git HEAD) and new functions, with real embeddings and
+recorded table selections:
+
+| | Before | After |
+|---|---|---|
+| Relevant examples shown | 73 | 73 |
+| Irrelevant examples shown | 114 | 109 |
+| Questions losing a relevant example | — | 0 |
+| Education question | bonus example | none |
+
+This is a selection result, not an accuracy measurement; see
+`api/eval/README.md`, "Few-shot relevance gate (2026-10-30)".
+A paired live run on 2026-11-01 (30 dev cases × 3 repeats per arm) found no
+regression: 37/90 → 42/90 strict, interval [0.00, +11.11]. The examples
+changed in only a few cases, so the gain is not attributed to the gate.
+
+**Examples are shown schema-qualified.** `clean_example_sql(...,
+schema_name=)` adds the schema to every bare physical table
+(`FROM PYBNSDTL` → `FROM ORBHRM.PYBNSDTL`), matching the manifest and the
+"qualify every table" rule in the same prompt. CTE references, Oracle `DUAL`
+and already-qualified tables are untouched. Only the displayed text changes,
+never the stored SQL. This text change was not separately measured.
+
+**Thumbs-down review (Phase 2, `app/modules/feedback_review/`, migration
+`0031_feedback_review`).** Why a review queue:
+- A bare thumbs-down never reached a prompt. The known-mistakes history reader
+  requires an `error_message`, and all 23 thumbs-downs across five datasources
+  lacked one.
+- User comments are not fed to the model: they are unverified, apply to every
+  user of the datasource once in a prompt, and are an injection surface.
+
+A curator resolves each thumbs-down into a store that already has a prompt
+reader:
+- **Known mistake.** The curator's diagnosis goes to `m3_known_mistakes` with
+  `issue_category = 'REVIEWED USER FEEDBACK'`. `_fetch_confirmed_findings`
+  serves it under the same topic/manifest filters, labelled
+  `-- Reviewed diagnosis (...)`; critic findings keep their wording
+  byte-for-byte. An optional corrected SQL becomes a `nl_query_examples` row.
+  It is checked like `/execute` input: one read-only query, documented tables
+  only, no restricted column.
+- **Rule.** Created through the ordinary Query Rules editor, pre-filled with
+  the comment; only its id is linked.
+- **Dismissed.**
+
+Guards at resolve time keep a stored diagnosis reachable:
+- the answer's SQL must parse, because the reader matches by tables;
+- apology-like wording is refused, because `_has_diagnostic` would hide it.
+
+Reopen undoes exactly what was created. A shared finding is decremented and
+deleted only at zero; a linked rule stays.
+
+Each prompt-changing decision invalidates the result cache and bumps the
+context version. With nothing resolved, prompts are unchanged.
+
+**Reviewed feedback is switched off by default (2026-11-01,
+`REVIEWED_FEEDBACK_IN_PROMPTS_ENABLED`, default `false`).** The agreed plan put
+prompt use (Phase 3) behind a flag and a paired evaluation, but resolving a
+review wrote straight into stores the prompts already read, so one bad
+diagnosis would reach every user at once. `knowledge_base/reviewed_feedback.py`
+is now the one switch. While it is off, every reader skips exactly the
+reviewed rows:
+- `known_mistakes._fetch_confirmed_findings` adds
+  `issue_category IS DISTINCT FROM 'REVIEWED USER FEEDBACK'`; critic and
+  curated findings are unaffected.
+- `few_shot` and the column pruner's example floor skip `nl_query_examples`
+  rows whose id appears in a reviewed history row's
+  `feedback_review_refs ->> 'example_id'`.
+
+The example predicate reads the refs through `to_jsonb(row)`, so the same SQL
+is valid before migration 0031 (where the key is simply absent) and after it.
+Naming the missing column directly would be a parse error that would cost an
+unmigrated database all of its few-shot examples. The predicate keeps only
+non-NULL ids, because one NULL makes `NOT IN` exclude everything. It costs
+about 2 ms on the shared metadata DB. Query rules linked from a review are
+ordinary rules and keep their own enable switch. The Feedback tab shows a note
+while the switch is off, and `GET /feedback-review/{ds}` returns `in_prompts`.
+
+Verified live on the shared DB, in a rolled-back transaction with a
+session-local temp `nl_query_history` carrying the 0031 columns:
+- with nothing reviewed, the readers return identical blocks with the switch
+  off and on, for five questions;
+- a real resolve is hidden by every reader while off and shown while on;
+- a full pipeline run with the switch off had neither in its prompt;
+- with the switch on, the same question and a different employee's question
+  both decoded the status through `ST`;
+- reopen removed both.
+
+**Question-specific values in a corrected SQL
+(`feedback_review/specific_values.py`).** A corrected SQL is shown in other
+users' prompts. Written from the rejected answer, the education correction kept
+`UPPER(e.PYEMPNAM) LIKE '%MAHAMUDUL%'`: a real name in other people's prompts,
+and a filter a model may copy for the wrong person. Resolve now flags column
+comparisons with:
+- a LIKE pattern of 4+ letters;
+- a multi-word string literal;
+- an all-digit string of 5+ digits (a record id);
+- any literal compared with a governed column.
+
+Short codes (`'200'`, `'ST'`, `'PCEDN'`, `'LV%'`), thresholds, years and dates
+are not flagged. The first save is refused with a structured 409
+(`code: specific_values`, with the findings) and nothing is written. The dialog
+lists the values; re-sending with `allow_specific_values` keeps them
+deliberately. It is a heuristic warning, not a block.
+
+Migration 0031 also makes `feedback_at` a `TIMESTAMPTZ`; 0030 had stored the
+database session's local time.
+
 ## Table retrieval — hybrid, LLM-reranked, and (as of this pass) one implementation
 
 `context_builder.py::select_relevant_tables()` is the ONLY table-selection code
@@ -2540,6 +2913,7 @@ Session/message CRUD is plain REST; actually _sending_ a message and streaming t
 
 **The reasoning trace's "what's probably next" placeholder used to guess wrong on every conversational turn.** `ReasoningTrace` shows a pending row for the step it expects next while waiting for the real event; the frontend (`ReasoningTrace.tsx`) used a static map keyed on the CURRENT node name to guess it — but the graph forks after `intent_classifier` depending on route, and a static map can only guess one branch (it guessed the SQL branch). Every conversational turn — where `context_loader` never runs — sat showing "Opening the datasource" as a stuck-looking spinner until `chat_node` finished. Fixed by having the backend say what's next itself: `reasoning_steps.py::_next_label()` reads the just-decided `route` and a small per-route table, and is sent as a `"next"` field on every `step` payload; the frontend's old static map survives only as a fallback for replaying turns recorded before this field existed, and is explicitly commented "do NOT extend, it cannot be right."
 
+**`loadConversation` (switching between chats in the sidebar) is guarded against out-of-order responses via a monotonic sequence ref (`loadSeqRef`), not just a null check.** Both `triggerLoadConversation` and `triggerLoadDatasources` are keyed on constant SWR mutation strings, so nothing dedupes or cancels per-conversation — clicking conversation A (slow) then B (fast) used to let A's response land last and overwrite B's messages/datasource/`conversationId`, so the URL and sidebar said B while the transcript was A and the next message posted into A. `loadConversation` now claims a sequence number on entry and drops any response whose sequence no longer matches the latest claim before applying it. The same class of bug existed in the socket handlers that build the FINAL message from `pendingTurn`/`streamingNarrative`: they read those from the closure captured at the last committed render, which goes stale when two socket events (e.g. `narrative` + `done`) arrive in the same batched task — routine on the HTTP long-polling fallback. `pendingTurnRef`/`streamingNarrativeRef` are read instead. They are write-through: `setPendingTurn`/`setStreamingNarrative` write the ref and the state in one call (2026-11-02). Syncing them in a `useEffect` was not enough, because the effect runs only after commit and paint, so a `done` in the next task (e.g. a result-cache replay) still read a ref without the narrative and the finished bubble went blank until a reload. Handlers snapshot the refs into locals before any setter and build the final message from those: a ref read inside `setMessages((m) => …)` runs after the handler's own `setPendingTurn(null)` and lost the SQL, rows and chart.
 **`loadConversation` (switching between chats in the sidebar) is guarded against out-of-order responses via a monotonic sequence ref (`loadSeqRef`), not just a null check.** Both `triggerLoadConversation` and `triggerLoadDatasources` are keyed on constant SWR mutation strings, so nothing dedupes or cancels per-conversation — clicking conversation A (slow) then B (fast) used to let A's response land last and overwrite B's messages/datasource/`conversationId`, so the URL and sidebar said B while the transcript was A and the next message posted into A. `loadConversation` now claims a sequence number on entry and drops any response whose sequence no longer matches the latest claim before applying it. The same class of bug existed in the socket handlers that build the FINAL message from `pendingTurn`/`streamingNarrative`: they read those from the closure captured at the last committed render, which goes stale when two socket events (e.g. `narrative` + `done`) arrive in the same batched task — routine on the HTTP long-polling fallback. `pendingTurnRef`/`streamingNarrativeRef` are read instead. The `useEffect` that first kept them in sync ran after paint and caused an empty-answer bug of its own, so the `setPendingTurn`/`setStreamingNarrative` wrappers now write them synchronously. That makes one more rule necessary: read the refs in the handler body, never inside a `setMessages(m => …)` updater, because React may run the updater during a later render, after the same handler has already cleared the ref. `onDone` did exactly that and showed an empty "0 rows · 0.00s" card on SQL turns until a refresh; driving the real page in headless Chrome against a mock backend reproduced it on 40/40 turns at every event spacing and 0/40 after the fix (2026-11-01).
 
 **One run per conversation holds across backend processes, not only within one (2026-11-01).** `socket_handlers._claim_run` keeps its registry in process memory, so it cannot see a run on another worker or another machine using the same metadata database. Two developers' machines on one Keycloak account did this: each saw the other's new chats, because a conversation belongs to tenant + user, and a chat still answering its first question is listed as an empty "New conversation", since the turn's rows are not committed until it ends. Each machine then ran a turn in the same conversation at once, and a reload showed a question its reader never asked, with the answers out of order (conversations `cc467b5c` and `719b5ac5`). `chat/service.py::_try_claim_conversation_turn` now takes `pg_try_advisory_xact_lock` as the first statement of the turn's own transaction. A second run is refused with the existing "still running" message and writes no rows, and commit, rollback, cancellation or a dead connection all release the lock. Nothing on the pipeline's own session commits mid-turn, so the lock covers the whole run. Limits: every backend must run this code for the lock to bind; it does not stop a question sent to the conversation after the first run has finished; and a shared account still shares its whole chat list. Developers sharing a metadata database need separate Keycloak users.

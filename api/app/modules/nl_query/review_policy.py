@@ -41,6 +41,10 @@ class ReviewResponse(BaseModel):
     verdict: Literal["pass", "fail"]
     issues: list[str] = Field(max_length=8)
     findings: list[Finding] = Field(max_length=8)
+    # Advisory comparison with the PREVIOUS user question (2026-10-29). Never a
+    # finding: the previous question is not frozen generation evidence, so it
+    # can never ground a citation that authorizes regeneration.
+    context_note: str = Field(default="", max_length=400)
 
 
 def requested_limit_issue(question, sql, engine):

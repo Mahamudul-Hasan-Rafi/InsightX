@@ -21,7 +21,7 @@ from app.modules.nl_query import context_builder, table_reranker
 from app.modules.nl_query.column_retrieval import exact_identifiers, retrieve_columns
 from app.modules.nl_query.retrieval_errors import metadata_savepoint, RetrievalIndexUnavailable
 
-VERSION = "hierarchical-v2-context-20261024"
+VERSION = "hierarchical-v3-context-20261029"
 SEMANTIC_DEPTH = 24
 EXPANDED_DEPTH = 36
 
@@ -36,6 +36,7 @@ class RetrievalOptions:
     plan_critic: bool = False
     sufficiency: bool = False
     rerank: bool = True
+    model_first: bool = False
 
     @classmethod
     def current(cls) -> "RetrievalOptions":
@@ -45,7 +46,8 @@ class RetrievalOptions:
                    settings.retrieval_plan_mode,
                    settings.retrieval_plan_critic_enabled,
                    settings.retrieval_sufficiency_enabled,
-                   settings.retrieval_llm_rerank_enabled)
+                   settings.retrieval_llm_rerank_enabled,
+                   settings.retrieval_model_first_enabled)
 
     @classmethod
     def resolve(cls, supplied=None) -> "RetrievalOptions":
@@ -64,7 +66,8 @@ class RetrievalOptions:
 
     @property
     def ranking_experiment(self) -> bool:
-        return self.fusion or self.graph_first or self.plan_mode == "active" or self.sufficiency
+        return (self.fusion or self.graph_first or self.plan_mode == "active" or
+                self.sufficiency or self.model_first)
 
     def state(self) -> dict:
         return asdict(self)
@@ -73,7 +76,12 @@ class RetrievalOptions:
 def configuration_fingerprint(options=None) -> str:
     """Feature/mode switches must not reuse answers cached under another policy."""
     opts = RetrievalOptions.resolve(options)
-    payload = {"version": VERSION, **opts.state(),
+    option_state = opts.state()
+    if not opts.model_first:
+        # Preserve the existing default cache identity. The opt-in policy
+        # contributes its own switch and cannot reuse legacy answers.
+        option_state.pop("model_first")
+    payload = {"version": VERSION, **option_state,
                "hybrid": settings.retrieval_hybrid_enabled,
                "lexical_or": settings.retrieval_lexical_or_enabled,
                "table_identity": settings.retrieval_normalized_table_identity_enabled,
@@ -422,8 +430,9 @@ async def _retrieve_hierarchical(datasource_id, schema_name, tenant_id, question
             (previous.get("retrieval_sufficiency") or {}).get("required_objects", [])
             if r.get("table") in known and r.get("reason") != "required_lookup_missing"})
     required_pins = list(dict.fromkeys(exact + retry_required))
-    if len(required_pins) > 12:
-        return {"selected_tables": [], "error_message": "The explicitly requested schema exceeds the 12-table context budget. Narrow the request.",
+    pin_ceiling = 32 if opts.model_first else 12
+    if len(required_pins) > pin_ceiling:
+        return {"selected_tables": [], "error_message": f"The explicitly requested schema exceeds the {pin_ceiling}-table retrieval limit. Narrow the request.",
                 "retrieval_status": "protected_overflow", "protected_tables": required_pins,
                 "retrieval_options": opts.state(), "retrieval_trace": []}
     semantic = list(dict.fromkeys(required_pins + semantic))[:SEMANTIC_DEPTH]
@@ -455,7 +464,7 @@ async def _retrieve_hierarchical(datasource_id, schema_name, tenant_id, question
                 plan_results = []
                 plan = None
 
-    compact = settings.retrieval_table_top_k < 12
+    compact = settings.retrieval_table_top_k < 12 or opts.model_first
     protected = list(required_pins)
     candidate_tables = list(semantic)
     join_paths = []
@@ -464,7 +473,8 @@ async def _retrieve_hierarchical(datasource_id, schema_name, tenant_id, question
         from app.modules.nl_query.trusted_graph import expand_candidates
         graph = await expand_candidates(datasource_id, schema_name, tenant_id, db,
             semantic_candidates=semantic, protected_tables=protected, allowed_tables=allowed_tables,
-            clearance=clearance, max_hops=3 if retry else 2, top_k=12, max_extra=12)
+            clearance=clearance, max_hops=3 if retry else 2,
+            top_k=settings.retrieval_table_top_k if opts.model_first else 12, max_extra=12)
         candidate_tables = graph["candidate_tables"]
         # Graph expansion proposes candidates before reranking. In compact
         # mode, speculative semantic endpoints must not occupy every protected
@@ -491,7 +501,8 @@ async def _retrieve_hierarchical(datasource_id, schema_name, tenant_id, question
             graph = await expand_candidates(datasource_id, schema_name, tenant_id, db,
                 semantic_candidates=strategy_seeds, protected_tables=protected,
                 allowed_tables=allowed_tables, clearance=clearance,
-                max_hops=3 if retry else 2, top_k=12, max_extra=12)
+                max_hops=3 if retry else 2,
+                top_k=settings.retrieval_table_top_k if opts.model_first else 12, max_extra=12)
             for component in graph["diagnostics"]["admitted_components"]:
                 required = component["tables"]
                 if len(set(candidate_tables) | set(required)) <= EXPANDED_DEPTH:
@@ -539,7 +550,7 @@ async def _retrieve_hierarchical(datasource_id, schema_name, tenant_id, question
         candidate_depth=EXPANDED_DEPTH if opts.ranking_experiment else SEMANTIC_DEPTH,
         enabled=opts.rerank, fill_budget=not compact)
 
-    if compact and opts.graph_first and selected:
+    if compact and opts.graph_first and selected and not opts.model_first:
         # Reconnect only retained endpoints, preserving every selected table.
         # Necessary bridges may exceed the soft ranking budget, up to the
         # established twelve-table structural ceiling. Authorization and
@@ -630,6 +641,7 @@ async def _retrieve_hierarchical(datasource_id, schema_name, tenant_id, question
         grounded = await resolve_semantic_requirements(plan, question, datasource_id, schema_name,
             tenant_id, db, allowed_tables=allowed_tables, clearance=clearance, selected_tables=selected)
     return {"selected_tables": selected, "retrieval_trace": trace,
+            "retrieval_rrf_candidates": semantic if opts.model_first else [],
             "retrieval_options": opts.state(), "retrieval_vectors": vectors,
             "retrieval_embed_model": model, "retrieval_views": results,
             "column_evidence": {"columns": global_hits, "table_columns": support},

@@ -325,7 +325,7 @@ async def browse_data(
         config["schema_name"] = schema_name
         page = await data_browser.browse(
             config=config, schema_name=schema_name, source=service.source_view(src),
-            tenant_id=tenant_id, clearance=get_data_clearance(current_user), db=db,
+            tenant_id=tenant_id, clearance=get_data_clearance(current_user, ds_name), db=db,
             offset=offset, limit=limit, sort=sort, descending=(order == "desc"),
             filter_column=filter_column, filter_text=filter_text, apply_filters=apply_filters,
         )

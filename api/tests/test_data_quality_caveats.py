@@ -23,6 +23,16 @@ from app.modules.nl_query.agent.nodes import result_analyzer as ra
 from app.modules.nl_query.agent.nodes.table_selector import _alpha_trace, _ranked_trace
 from app.modules.nl_query.sql_validator import find_referenced_columns
 
+
+@pytest.fixture(autouse=True)
+def show_banners(monkeypatch):
+    # These tests pin how the banners are SHOWN. Showing them is opt-in since
+    # 2026-11-02 (narrative_show_* settings, default off); the hidden default
+    # is covered at the end of tests/test_review_caveats.py.
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "narrative_show_review_caveats", True)
+    monkeypatch.setattr(settings, "narrative_show_data_quality_caveats", True)
+
 FLAGS = {
     "tables": {"pylatdtl": {"table": "PYLATDTL", "flag": "stale", "note": "no data after 2023-11"}},
     "columns": {("pyempmas", "pybaspay"): {"table": "PYEMPMAS", "column": "PYBASPAY",

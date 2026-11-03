@@ -92,6 +92,40 @@ def _person_phrases(text: str) -> list[str]:
     return result
 
 
+def _contains(known: list[str], identity: list[str]) -> bool:
+    """Whether `identity` occurs as a contiguous run of words in `known`."""
+    return bool(identity) and any(
+        known[i:i + len(identity)] == identity for i in range(len(known)))
+
+
+def _name_candidates(name: str, question: str) -> list[list[str]]:
+    """
+    The word sequences that may stand for `name` in the history.
+
+    The full phrase always. ALSO the phrase without its first word, but only
+    when the phrase starts a sentence: the first word of a sentence is
+    capitalised whatever it is, so the proper-name pattern glues a leading
+    command word onto the name. MEASURED (2026-11-02, ORBHRM): the follow-up
+    "Can you rank his late days count compared to all other employees?" was
+    rewritten correctly, twice, as "Rank Ashiqur Rahman Ashik's late days count
+    …", and both rewrites were rejected because "Rank Ashiqur Rahman Ashik" is
+    not in the history — the user got "which person do you mean?" for a person
+    named in the previous turn. `_person_phrases` strips a fixed list of such
+    words (show, list, tell, …), but no fixed list covers every verb a model
+    may lead with (rank, compare, count, plot, …).
+
+    Fabrication is still refused: the remaining words — the name itself — must
+    still appear in the history, and a one-word phrase has nothing to drop.
+    """
+    identity = words(name)
+    candidates = [identity]
+    starts_sentence = re.search(
+        r"(?:^|[.?!:;]\s+|\(\s*)" + re.escape(name), question.lstrip())
+    if starts_sentence and len(identity) > 1:
+        candidates.append(identity[1:])
+    return candidates
+
+
 def _unresolved_their(question: str) -> bool:
     # Require an explicit plural antecedent in the rewritten question. A fixed
     # list of business nouns rejected valid subjects such as divisions/projects.
@@ -127,9 +161,9 @@ def validate_question(question: str, source: str, current: str) -> None:
     for value in removed:
         if _positive_literal(value, question):
             raise ValueError("removed restriction survived in question")
+    known = words(reference)
     for name in _person_phrases(question):
-        identity, known = words(name), words(reference)
-        if not any(known[i:i+len(identity)] == identity for i in range(len(known))):
+        if not any(_contains(known, identity) for identity in _name_candidates(name, question)):
             raise ValueError("unsupported person reference")
     # A month-only edit has an unambiguous year to retain when exactly one
     # appears in the bounded history. Do not impose a historical period on an

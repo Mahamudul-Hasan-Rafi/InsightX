@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.nl_query import service
 from app.modules.nl_query import llm_client
+from app.modules.nl_query.schema_exploration.service import activity_details as schema_activity_details
 from app.modules.notifications.activity_service import record_request_activity
 from app.modules.nl_query.schemas import (
     ExecuteSQLRequest,
@@ -159,7 +160,7 @@ async def run_nl_query(
             user_id=current_user["id"],
             db=db,
             allowed_tables=get_allowed_tables(current_user, ds_name),
-            clearance=get_data_clearance(current_user),
+            clearance=get_data_clearance(current_user, ds_name),
             # feat:{ds}:read — consumed by the @schema-exploration node.
             allowed_datasources=get_allowed_datasources(current_user),
             # This route records the call itself, just below.
@@ -236,7 +237,7 @@ async def generate_sql_preview(
             user_id=current_user["id"],
             db=db,
             allowed_tables=get_allowed_tables(current_user, ds_name),
-            clearance=get_data_clearance(current_user),
+            clearance=get_data_clearance(current_user, ds_name),
         )
         return GenerateSQLResponse(**result)
     except PermissionError as exc:
@@ -276,7 +277,7 @@ async def execute_sql(
             user_id=current_user["id"],
             db=db,
             allowed_tables=get_allowed_tables(current_user, ds_name),
-            clearance=get_data_clearance(current_user),
+            clearance=get_data_clearance(current_user, ds_name),
         )
         return ExecuteSQLResponse(**result)
     except PermissionError as exc:
@@ -442,6 +443,9 @@ async def record_feedback(
             is_correct=payload.is_correct,
             tenant_id=current_user["tenant_id"],
             db=db,
+            user_id=current_user["id"],
+            reasons=list(payload.reasons),
+            comment=payload.comment,
         )
     except PermissionError as exc:
         # Oracle (and potentially other engines) raise Python's PermissionError

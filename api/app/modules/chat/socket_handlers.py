@@ -217,7 +217,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     tenant_id=user["tenant_id"],
                     user_id=user["id"],
                     allowed_tables=get_allowed_tables(user, ds_name),
-                    clearance=get_data_clearance(user),
+                    clearance=get_data_clearance(user, ds_name),
                     # feat:{ds}:read — consumed by the @schema-exploration node.
                     allowed_datasources=get_allowed_datasources(user),
                     user_name=actor_name(user),

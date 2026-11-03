@@ -46,7 +46,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 
 # Bump whenever prompts.py or this contract changes meaning. Recorded with every
 # decision so shadow logs and benchmark results are attributable to a version.
-PROMPT_VERSION = "intent-v13"  # v13: route/relation-focused model output; v12: Markdown headings
+PROMPT_VERSION = "intent-v14"  # v14: <resolved_request>/<reference_words> input enrichment; v13: route/relation-focused model output; v12: Markdown headings
 
 Route = Literal[
     "sql_query",

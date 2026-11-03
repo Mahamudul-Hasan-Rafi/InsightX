@@ -54,6 +54,7 @@ from app.modules.model_config.router import router as model_config_router
 from app.modules.knowledge_graph.router import router as knowledge_graph_router
 from app.modules.code_domains.router import router as code_domains_router
 from app.modules.query_rules.router import router as query_rules_router
+from app.modules.feedback_review.router import router as feedback_review_router
 from app.modules.public_share.router import router as public_share_router
 from app.modules.notifications.router import router as notifications_router
 from app.modules.notifications.router import activity_router as activity_log_router
@@ -276,6 +277,8 @@ def create_app() -> FastAPI:
     app.include_router(code_domains_router, prefix="/api/v1/code-domains", tags=["M3 — Value Grounding"])
     # Datasource query rules — curated conventions rendered into the SQL prompt.
     app.include_router(query_rules_router, prefix="/api/v1/query-rules", tags=["M3 — Query Rules"])
+    # Curator review of thumbs-down feedback -> known mistakes / rules (0031).
+    app.include_router(feedback_review_router, prefix="/api/v1/feedback-review", tags=["M3 — Feedback Review"])
     # M11 — key management is internal/admin; the external surface it issues
     # credentials for is mounted separately below and authenticates on an
     # X-API-Key header instead of a Keycloak session.

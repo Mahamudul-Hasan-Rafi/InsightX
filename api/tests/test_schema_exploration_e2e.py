@@ -30,6 +30,48 @@ CFG = SchemaExplorationConfig(
 QUESTION = "which tables hold branch information and how do they relate to accounts?"
 
 
+@pytest.mark.parametrize("schema_payload,expected_details", [
+    (None, {}),
+    ({"tables": [{"table_name": "BRANCH"}], "confidence": "high", "stats": {}},
+     {"mode": "schema_exploration", "tables": ["BRANCH"], "confidence": "high"}),
+    ({"tables": [], "confidence": "low", "stats": {"denied": True}},
+     {"mode": "schema_exploration", "tables": [], "confidence": "low", "outcome": "denied"}),
+])
+def test_rest_query_records_activity_for_sql_and_schema_turns(monkeypatch, schema_payload, expected_details):
+    """Exercise the route: a lost helper import broke even ordinary SQL replies."""
+    from unittest.mock import AsyncMock, Mock
+
+    from fastapi import BackgroundTasks, Request
+    from app.modules.nl_query import router as query_router
+    from app.modules.nl_query.schemas import NLQueryRequest
+
+    result = {
+        "query_id": "query-1", "question": QUESTION, "sql": "",
+        "columns": [], "rows": [], "row_count": 0, "exec_ms": 0,
+        "narrative": "Answer", "tables_used": [], "schema_exploration": schema_payload,
+    }
+    monkeypatch.setattr(query_router, "get_datasource_name", AsyncMock(return_value="corebank"))
+    pipeline = AsyncMock(return_value=result)
+    monkeypatch.setattr(query_router.service, "run_query", pipeline)
+    activity = Mock()
+    monkeypatch.setattr(query_router, "record_request_activity", activity)
+
+    response = asyncio.run(query_router.run_nl_query(
+        datasource_id=DS_ID, payload=NLQueryRequest(schema_name=SCHEMA, question=QUESTION),
+        db=object(), background_tasks=BackgroundTasks(),
+        request=Request({"type": "http", "method": "POST", "path": "/query"}),
+        current_user=user_with(admin=True),
+    ))
+
+    assert response.schema_exploration == schema_payload
+    activity.assert_called_once()
+    assert activity.call_args.kwargs["details"] == {
+        "schema_name": SCHEMA, "row_count": 0, "exec_ms": 0,
+        "source": "rest", **expected_details,
+    }
+    assert pipeline.call_args.kwargs["audit_schema_exploration"] is False
+
+
 def run(question=QUESTION, replies=None, user=None, cfg=CFG, embeddings=fake_embeddings, audit=False):
     db = FakeDB()
     get_chat = make_get_chat(replies if replies is not None else [good_reply()])

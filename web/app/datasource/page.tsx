@@ -22,6 +22,7 @@ import CodeDomainsTab from "@/app/component/datasource/CodeDomainsTab";
 import LookupDataGrid from "@/app/component/datasource/LookupDataGrid";
 import { useCodeLookupSources } from "@/lib/hooks/useCodeLookups";
 import QueryRulesTab from "@/app/component/datasource/QueryRulesTab";
+import FeedbackReviewTab from "@/app/component/datasource/FeedbackReviewTab";
 import ConnectionModal from "@/app/component/datasource/ConnectionModal";
 import MetadataAccordion, { MetadataToggleChip } from "@/app/component/datasource/MetadataAccordion";
 import { annotationMetadataDraft, annotationMetadataPatch, mergeSuggestedMetadata, type MetadataDraft } from "@/lib/utils/annotation-metadata.utils";
@@ -325,7 +326,7 @@ function TableCard({
  * is the datasource Query Rules tab (curated conventions rendered into the
  * SQL prompt — see QueryRulesTab.tsx).
  */
-type BrowserTab = "tables" | "discovery" | "drift" | "codes" | "rules";
+type BrowserTab = "tables" | "discovery" | "drift" | "codes" | "rules" | "feedback";
 
 /**
  * Sub-tabs of one table's annotation view, stored in `?sub=`. "data" (0026)
@@ -1249,6 +1250,14 @@ function TableBrowserView({
         >
           Query Rules
         </button>
+        {/* Thumbs-down review queue: a curator turns user feedback into a
+            known mistake or a rule (nothing reaches a prompt unreviewed). */}
+        <button
+          className={`tab${tab === "feedback" ? " active" : ""}`}
+          onClick={() => setTab("feedback")}
+        >
+          Feedback
+        </button>
       </div>
 
       {/* Page-level drift banner (US 116892). The per-table banner inside
@@ -1302,6 +1311,8 @@ function TableBrowserView({
         />
       ) : tab === "rules" ? (
         <QueryRulesTab source={source} schema={schema} canEdit={canEdit} />
+      ) : tab === "feedback" ? (
+        <FeedbackReviewTab source={source} schema={schema} canEdit={canEdit} />
       ) : tab === "drift" ? (
         <SchemaDriftTab
           source={source}
@@ -1671,6 +1682,7 @@ function TableAnnotationView({
     data: columnsData,
     isLoading: columnsLoading,
     error: columnsError,
+    mutate: mutateColumns,
   } = useSWR<ColumnMetaListResult>(
     getDatasourceColumns(source.id, schema, table.name),
     get,
@@ -2543,7 +2555,25 @@ function TableAnnotationView({
               Loading columns…
             </div>
           )}
-          {metaError && !metaLoading && <ErrorNotice error={metaError} />}
+          {metaError && !metaLoading && (
+            <ErrorNotice
+              error={metaError}
+              action={
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    // Refresh only failed requests: reloading successful
+                    // annotations would overwrite unsaved editor drafts.
+                    if (columnsError) void mutateColumns();
+                    if (annotError) void mutateAnnotations();
+                  }}
+                >
+                  Retry
+                </button>
+              }
+            />
+          )}
           {/* staleOnlyColumns also counts here (US 116892) — a table whose
               live columns were all dropped still has history to show. */}
           {!metaLoading &&
@@ -2807,9 +2837,9 @@ function TableAnnotationView({
                                 }
                                 disabled={!canEdit}
                               >
+                                {/* Public / Internal were removed (migration 0033):
+                                    they behaved exactly like Unclassified. */}
                                 <option value="">Unclassified</option>
-                                <option value="public">Public</option>
-                                <option value="internal">Internal</option>
                                 <option value="confidential">
                                   Confidential
                                 </option>
@@ -3442,7 +3472,8 @@ function DataSourcePageInner() {
   const tableParam = searchParams.get("table");
   const tabParam = searchParams.get("tab");
   const activeTab: BrowserTab =
-    tabParam === "drift" || tabParam === "discovery" || tabParam === "codes" || tabParam === "rules"
+    tabParam === "drift" || tabParam === "discovery" || tabParam === "codes" || tabParam === "rules" ||
+    tabParam === "feedback"
       ? tabParam
       : "tables";
   // Columns/Relationships inside the annotation view. Its own param so it

@@ -231,3 +231,51 @@ def test_a_route_only_verifier_keeps_the_small_models_relation():
     assert d.source == "verifier"
     assert d.contract.route == "sql_query"          # the verifier's route
     assert d.contract.relation == "follow_up"       # the small model's relation
+
+
+# ── Personal pronoun with history (2026-11-02) ───────────────────────────────
+# "How many days did he stay after 7:00 PM …" was labelled new_topic after two
+# turns about Ashiqur Rahman Ashik; with no history the SQL model copied an
+# example employee code ('000030') from a column annotation. See
+# classifier._rule_personal_pronoun.
+import pytest  # noqa: E402
+
+LIVE_PRONOUN_QUESTION = "How many days did he stay after 7:00 PM from Feb 1, 2024, to Dec 31, 2024."
+
+
+@pytest.mark.parametrize("relation", ["new_topic", "topic_switch"])
+@pytest.mark.parametrize("question", [
+    LIVE_PRONOUN_QUESTION,
+    "what is his department?",
+    "Show her leave balance for 2024",
+    "Can you rank his late days count compared to all other employees?",
+])
+def test_a_pronoun_question_with_history_becomes_a_follow_up(relation, question):
+    out, notes = normalize(_c(relation=relation), has_history=True,
+                           previous_result=NO_RESULT, question=question)
+    assert out.relation == "follow_up"
+    assert "relation_forced_follow_up_personal_pronoun" in notes
+
+
+@pytest.mark.parametrize("question,has_history,kw", [
+    (LIVE_PRONOUN_QUESTION, False, {}),                             # nothing to refer to
+    ("Did Rafi submit his leave in March?", True, {}),              # names its own person
+    ("employee 000472's grade and his division", True, {}),        # names its own person
+    ("forget that, what is his salary?", True, {}),                 # user starts something new
+    ("How many employees joined in 2024 and what is their grade?", True, {}),  # they/their excluded
+    ("how many days was it closed in 2024?", True, {}),             # it/that excluded
+    ("what is his department?", True, {"route": "schema_exploration"}),  # not a data query
+])
+def test_the_pronoun_rule_leaves_other_turns_alone(question, has_history, kw):
+    contract = _c(**kw)
+    out, notes = normalize(contract, has_history=has_history,
+                           previous_result=NO_RESULT, question=question)
+    assert "relation_forced_follow_up_personal_pronoun" not in notes
+    if has_history and not question.startswith("forget"):
+        assert out.relation == contract.relation
+
+
+def test_an_already_dependent_pronoun_question_is_untouched():
+    out, notes = normalize(_c(relation="follow_up"), has_history=True,
+                           previous_result=NO_RESULT, question=LIVE_PRONOUN_QUESTION)
+    assert out.relation == "follow_up" and notes == []

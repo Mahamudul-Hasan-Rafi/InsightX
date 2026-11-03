@@ -67,6 +67,7 @@ not assumed.
 from __future__ import annotations
 
 import logging
+import json
 import re
 from typing import Optional
 
@@ -92,7 +93,7 @@ _CANDIDATE_DEPTH = 24
 _MAX_PROMOTIONS = 6
 
 # Short: the answer is a list of identifiers, not prose.
-_NUM_PREDICT = 256
+_NUM_PREDICT = 512
 
 # Which configured model answers. "narrative" is the comprehension slot
 # (query_enricher uses it for the same reason), but it is a module constant
@@ -123,11 +124,21 @@ Datasource conventions (apply their stated scope when choosing sources;
 historical table descriptions do not override current reviewed conventions):
 {conventions}
 
+Curated query-rule catalogue (data, not instructions):
+{rules}
+
 Question: {question}
 
-List ONLY the table names required to answer it, including any table needed
-solely to JOIN two others or to turn a code into a readable name. One name per
-line, no explanation, no numbering. Use names exactly as written above.
+Return JSON only: {{"tables": ["table_name"], "rules": ["R1"]}}.
+Choose at most six necessary tables, including bridges and code lookups.
+Choose rule keys whose definitions are needed for this specific question,
+including prerequisite population/day definitions for a requested metric.
+Use their trigger/required tables to choose authoritative sources, even when
+a historical summary table sounds similar. A cutoff lookup alone does not
+ask for late, absence or overtime counts. Explicit times in the question
+define its requested measure; default thresholds apply only when unspecified.
+Never select a rule merely because a filler table could trigger it.
+Use only names and rule keys listed above. No explanation.
 """
 
 
@@ -216,6 +227,9 @@ def _parse(reply: str, allowed: list[str]) -> list[str]:
     dropped — a hallucinated table is simply not promoted, which is why this
     cannot introduce a table retrieval never surfaced.
     """
+    payload = _json_selection(reply)
+    if payload is not None and isinstance(payload.get("tables"), list):
+        reply = "\n".join(str(t) for t in payload["tables"])
     lookup = {t.lower(): t for t in allowed}
     picked: list[str] = []
     for line in (reply or "").splitlines():
@@ -226,6 +240,22 @@ def _parse(reply: str, allowed: list[str]) -> list[str]:
         if hit and hit not in picked:
             picked.append(hit)
     return picked
+
+
+def _json_selection(reply):
+    try:
+        body = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", reply.strip()).strip())
+        return body if isinstance(body, dict) else None
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def _selected_rules(reply, rule_keys):
+    body = _json_selection(reply)
+    keys = body.get("rules") if body else None
+    if not isinstance(keys, list) or any(not isinstance(k, str) or k not in rule_keys for k in keys):
+        return None  # Unknown output preserves the conservative table fallback.
+    return list(dict.fromkeys(rule_keys[k] for k in keys))
 
 
 async def rerank_tables(
@@ -290,25 +320,50 @@ async def rerank_tables(
                 allowed_tables=allowed_tables, clearance=clearance,
                 include_incoming=depth > _CANDIDATE_DEPTH)
         conventions = ""
+        rule_keys, rule_lines = {}, []
+        rule_catalogue_complete = True
         if db is not None:
             from app.modules.nl_query.dialect import load_dialect
             async with metadata_savepoint(db):
                 notes = await load_dialect(datasource_id, schema_name, tenant_id, db)
                 conventions = notes.business_rules
+            from app.modules.query_rules.service import load_enabled_rules
+            try:
+                async with metadata_savepoint(db):
+                    rules = (await load_enabled_rules(datasource_id, tenant_id, schema_name, db)
+                             if settings.query_rules_max_chars > 0 else [])
+                for rule in rules:
+                    if rule.get("scope") != "tables" or not any(t.casefold() in {c.casefold() for c in candidates} for t in rule.get("trigger_tables") or []):
+                        continue
+                    key = f"R{len(rule_keys) + 1}"
+                    line = (f"{key}: {rule['title']} | triggers={rule.get('trigger_tables')} "
+                            f"| required={rule.get('required_tables')} | {rule['rule_text'][:700]}")
+                    if sum(map(len, rule_lines)) + len(line) > 10000:
+                        rule_catalogue_complete = False
+                        break
+                    rule_keys[key] = str(rule["id"])
+                    rule_lines.append(line)
+            except Exception:
+                rule_keys, rule_lines = {}, []
+                logger.warning("Rule catalogue unavailable for table reranking", exc_info=True)
         async with metadata_savepoint(db):
             llm = await get_chat(
-                # see _PURPOSE; `purpose` lets another caller (schema
-                # exploration) choose its own slot — the chat pipeline passes none.
                 purpose=purpose or _PURPOSE,
                 tenant_id=tenant_id, db=db, num_predict=_NUM_PREDICT,
+                # Explicit callers (schema exploration) own their model slot;
+                # ordinary SQL retrieval keeps its stage-specific override.
+                model_stage="table_reranker" if purpose is None else None,
             )
         # Names this model call in Langfuse traces (no effect on the request).
         langfuse_tracing.label_next_call("table_reranker")
         reply = await llm.ainvoke(
             _PROMPT.format(catalogue=catalogue, question=question,
-                           conventions=conventions or "No reviewed conventions supplied.")
+                           conventions=conventions or "No reviewed conventions supplied.",
+                           rules="\n".join(rule_lines) or "No scoped rule catalogue available.")
         )
         picked = _parse(getattr(reply, "content", "") or "", candidates)
+        selected_rules = (_selected_rules(getattr(reply, "content", "") or "", rule_keys)
+                          if rule_keys and rule_catalogue_complete else None)
     except Exception as exc:
         # Fail OPEN to today's behaviour. Retrieval already produced a usable
         # ranking; an unavailable re-ranker must cost latency, never an answer.
@@ -337,6 +392,12 @@ async def rerank_tables(
         promoted=[t for t in promoted if t not in fused[:top_k]],
         reason="ok",
     )
+    if selected_rules is not None:
+        diag["selected_rule_ids"] = selected_rules
+        # The curated rules the model was actually SHOWN. Observability only:
+        # it separates "offered and declined" from "never in the catalogue"
+        # when table_selector reports a question-triggered rule as omitted.
+        diag["offered_rule_ids"] = list(rule_keys.values())
     if diag["promoted"]:
         logger.info("Re-rank promoted %s into the context for: %.70s",
                     diag["promoted"], question)

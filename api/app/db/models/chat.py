@@ -123,6 +123,12 @@ class ChatMessage(Base):
     intent_escalations:    Mapped[Optional[list]] = mapped_column(JSONB,      nullable=True)
     intent_notes:          Mapped[Optional[list]] = mapped_column(JSONB,      nullable=True)
     intent_prompt_version: Mapped[Optional[str]]  = mapped_column(String(20), nullable=True)
+    # ── Request interpretation (alembic 0029) — WHAT request was answered ────
+    # intent/interpretation.request_interpretation(): the user's question, the
+    # standalone question SQL generation received, relation and whether a
+    # follow-up rewrite replaced history. Shown as "Interpreted as …" in chat.
+    # NULL for older rows and turns that never reached the question resolver.
+    interpretation:        Mapped[Optional[dict]] = mapped_column(JSONB,      nullable=True)
     sql:        Mapped[Optional[str]] = mapped_column(Text,        nullable=True)
     columns:      Mapped[Optional[list]] = mapped_column(ARRAY(Text), nullable=True)
     rows:         Mapped[Optional[str]] = mapped_column(Text,         nullable=True)   # JSON-encoded list[list]

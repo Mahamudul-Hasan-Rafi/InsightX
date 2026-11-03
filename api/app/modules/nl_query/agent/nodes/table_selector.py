@@ -367,7 +367,7 @@ async def table_selector_node(
     # adds permission/clearance-aware reranking, graph bridges and column
     # evidence on top, so the former inline select + rerank is not repeated.
     from app.core.clearance import Clearance
-    from app.modules.nl_query.hierarchical_retrieval import retrieve_hierarchical
+    from app.modules.nl_query.hierarchical_retrieval import RetrievalOptions, retrieve_hierarchical
 
     options = config["configurable"].get("retrieval_options", state.get("retrieval_options"))
     result = await retrieve_hierarchical(
@@ -387,6 +387,7 @@ async def table_selector_node(
     if not result.get("retrieval_trace"):
         result["retrieval_trace"] = _hybrid_trace(result["selected_tables"])
     ranked_selection = list(result["selected_tables"])
+    model_first = RetrievalOptions.resolve(result.get("retrieval_options")).model_first
 
     # JOIN-HUB COMPLETION. A referenced hub can fall outside the ranked twelve
     # while multiple selected facts depend on it (leave -> employee master).
@@ -407,7 +408,7 @@ async def table_selector_node(
     # transaction tables and trigger their rule dependencies (13+ tables for
     # a two-table employee list in the live 2026-10-24 pilot).
     graph_completed = "selected_completion" in (result.get("graph_diagnostics") or {})
-    bridges = [] if graph_completed else await _missing_join_hubs(
+    bridges = [] if graph_completed or model_first else await _missing_join_hubs(
         result["selected_tables"], datasource_id, tenant_id, schema_name, allowed, db)
     result["join_context_tables"] = list(bridges)
     if bridges:
@@ -428,6 +429,8 @@ async def table_selector_node(
     # filtered, appended after everything else): measured, a rule whose table
     # was not in the prompt was followed in 1 of 15 cases. Never rewrites SQL.
     result = await _with_query_rules(state, db, result)
+    if model_first:
+        result = await _complete_model_first_context(state, db, result)
     opts = result.get("retrieval_options") or {}
     if result.get("retrieval_plan") and opts.get("plan_mode") == "active" and (
             opts.get("plan_critic") or opts.get("sufficiency")):
@@ -471,7 +474,8 @@ async def table_selector_node(
          topic_question=retrieval_question, enrichment=enrichment, embedding_text=retrieval_text,
          ranked_candidates=ranked_selection, selected_tables=result["selected_tables"],
          reranker=result.get("reranker_diagnostics"), join_context_added=bridges,
-         rule_required_added=result.get("rule_required_tables") or [])
+         rule_required_added=result.get("rule_required_tables") or [],
+         rules_omitted=result.get("query_rules_omitted") or [])
     logger.info("Table selection: %d table(s) via hierarchical retrieval for: %.80s",
                 len(result["selected_tables"]), question)
     return result
@@ -673,7 +677,8 @@ async def _with_query_rules(
     and APPEND the tables an applied rule's conditions need.
 
     Deterministic: every enabled 'always' rule, plus every 'tables' rule whose
-    trigger tables intersect the FINAL `selected_tables` (case-insensitive),
+    trigger tables intersect the question-supported `rule_trigger_tables`
+    (reranker choices, exact pins and grounded lookups; case-insensitive),
     ordered by priority then title, whole rules only under
     settings.query_rules_max_chars. No similarity search, no model call.
 
@@ -694,8 +699,8 @@ async def _with_query_rules(
     (settings.query_rules_max_required_tables, 0 = off) and only adds tables
     the caller may read (state["allowed_tables"], None = unrestricted).
     Rules dropped over the character budget contribute nothing. After the
-    append, the applicable rules are recomputed ONCE on the extended selection
-    (one bounded pass — see query_rules.service.compose_rules_for_selection).
+    append, filler and dependency tables do not activate further rules. The
+    broader fused fallback is retained when no model selection is available.
 
     Fails OPEN: the read runs in one savepoint (so a failure cannot poison the
     request transaction), and any error — including a database that has not
@@ -705,8 +710,9 @@ async def _with_query_rules(
     """
     out = dict(result)
     out.update(query_rules_context="", query_rules_applied=[], query_rules_dropped=[],
-               rule_required_tables=[])
+               rule_required_tables=[], query_rules_omitted=[])
     if db is None:
+        out.setdefault("rule_trigger_tables", list(out.get("selected_tables") or []))
         return out  # pure callers (tests) without a session
     # Lazy imports: query_rules imports nothing from the agent, but keeping the
     # graph's import surface unchanged avoids any future cycle.
@@ -718,14 +724,43 @@ async def _with_query_rules(
                                              state["schema_name"], db)
     except Exception as exc:  # noqa: BLE001 — additive feature, never fatal
         logger.warning("Query rules could not be loaded (%s) — continuing without them.", exc)
+        out.setdefault("rule_trigger_tables", list(out.get("selected_tables") or []))
         return out
     if not rules:
+        out.setdefault("rule_trigger_tables", list(out.get("selected_tables") or []))
         return out  # the common case: a datasource with no rules
 
     selected = list(out.get("selected_tables") or [])
+    reranker = out.get("reranker_diagnostics") or {}
+    selected_rule_ids = reranker.get("selected_rule_ids")
+    if selected_rule_ids is not None and not set(selected_rule_ids) <= {str(r["id"]) for r in rules}:
+        selected_rule_ids = None
+    if "rule_trigger_tables" in out:
+        triggers = list(out["rule_trigger_tables"])
+    else:
+        picked = {str(t).casefold() for t in (reranker.get("picked") or [])[:6]}
+        picked.update(str(t).casefold() for t in out.get("exact_tables") or [])
+        # On model/provider failure the fused fallback is still all we know;
+        # retain its rules rather than guessing that no rule is relevant.
+        triggers = ([t for t in selected if t.casefold() in picked]
+                    if reranker.get("used") and picked and selected_rule_ids is not None else list(selected))
+    triggers = list(dict.fromkeys(triggers + [
+        r["table"] for r in out.get("retrieval_trace") or []
+        if r.get("reason") in ("code_domain_append", "code_row_append")]))
+    out["rule_trigger_tables"] = triggers
+    # OBSERVABILITY ONLY (2026-10-29): with a valid model selection, a scoped
+    # rule triggered by question evidence but not chosen is suppressed. Record
+    # it so evaluations can measure that gap; this never changes the rules.
+    out["query_rules_omitted"] = _omitted_question_rules(rules, selected_rule_ids, triggers, out)
+    if out["query_rules_omitted"]:
+        logger.info("Rule selection omitted %d rule(s) triggered by question tables: %s",
+                    len(out["query_rules_omitted"]),
+                    [(r["title"], r["matched_tables"]) for r in out["query_rules_omitted"]])
     built = compose_rules_for_selection(
         rules, selected, state.get("allowed_tables"),
         settings.query_rules_max_chars, settings.query_rules_max_required_tables,
+        trigger_tables=triggers,
+        selected_rule_ids=selected_rule_ids,
     )
     appended = built["rule_required_tables"]
     if appended:
@@ -753,6 +788,154 @@ async def _with_query_rules(
                     [r["title"] for r in built["applied"]])
     out.update(query_rules_context=built["block"], query_rules_applied=built["applied"],
                query_rules_dropped=built["dropped"], rule_required_tables=appended)
+    return out
+
+
+def _omitted_question_rules(rules: list[dict[str, Any]], selected_rule_ids: list[str] | None,
+                            triggers: list[str], result: dict[str, Any]) -> list[dict[str, Any]]:
+    """
+    Scoped rules a VALID model selection left out although a question-evidence
+    table triggers them. Pure; reports only, never applies a rule.
+
+    Question evidence is `triggers` (rule_trigger_tables): retained model
+    picks, exact identifier pins and grounded lookup appends. RRF filler,
+    join bridges and rule-required tables are deliberately NOT evidence — their
+    suppression is the intended behaviour (filler once activated every rule,
+    e.g. all fifteen for a cutoff-only question), so they are not reported.
+
+    Each entry: {id, title, matched_tables, via, offered}. `via` labels each
+    matched table's origin; `offered` says whether the rule was in the
+    reranker's catalogue (None when that is unknown, e.g. an older trace).
+    No selection (None) means the table-trigger fallback ran: nothing omitted.
+    """
+    if selected_rule_ids is None:
+        return []
+    reranker = result.get("reranker_diagnostics") or {}
+    chosen = {str(i) for i in selected_rule_ids}
+    offered = reranker.get("offered_rule_ids")
+    offered = None if offered is None else {str(i) for i in offered}
+    # Origin labels for the evidence tables, most specific first.
+    picked = {str(t).casefold() for t in (reranker.get("picked") or [])[:6]}
+    exact = {str(t).casefold() for t in result.get("exact_tables") or []}
+    evidence = {str(t).casefold(): t for t in triggers}
+    omitted = []
+    for rule in rules:
+        if rule.get("scope") != "tables" or str(rule["id"]) in chosen:
+            continue  # always-on rules are never omitted; chosen ones applied
+        matched = [evidence[t.casefold()] for t in rule.get("trigger_tables") or []
+                   if t.casefold() in evidence]
+        if not matched:
+            continue  # triggered only by filler / dependencies: intended
+        via = {t: ("model_pick" if t.casefold() in picked else
+                   "exact" if t.casefold() in exact else "lookup") for t in matched}
+        omitted.append({"id": str(rule["id"]), "title": rule.get("title"), "matched_tables": matched,
+                        "via": via, "offered": None if offered is None else str(rule["id"]) in offered})
+    return omitted
+
+
+async def _complete_model_first_context(state: NLQueryState, db: AsyncSession,
+                                        result: dict[str, Any]) -> dict[str, Any]:
+    """Close required paths, then fill the soft table budget from RRF.
+
+    Rules and code lookups have already been applied to the model's choices.
+    RRF filler can activate another rule, so refresh grounding/rules and close
+    paths once more after filling. Mandatory additions may exceed the soft
+    budget; no required table is evicted merely to meet fourteen.
+    """
+    from app.core.clearance import Clearance
+    from app.modules.nl_query.hierarchical_retrieval import RetrievalOptions
+    from app.modules.nl_query.trusted_graph import expand_candidates
+
+    opts = RetrievalOptions.resolve(result.get("retrieval_options"))
+    out = dict(result)
+    trace = list(out.get("retrieval_trace") or [])
+    protected = list(out.get("protected_tables") or [])
+    rule_required = list(out.get("rule_required_tables") or [])
+    completion = []
+
+    def mark(table: str, reason: str) -> None:
+        row = next((r for r in trace if r.get("table", "").casefold() == table.casefold()), None)
+        if row is None:
+            row = {"table": table, "dense_rank": None}
+            trace.append(row)
+        row["reason"] = reason
+
+    async def connect(phase: str, seeds: list[str]) -> None:
+        if not opts.graph_first or not seeds:
+            return
+        if len(seeds) > 32:
+            completion.append({"phase": phase, "reason": "too_many_required_seeds",
+                               "seed_count": len(seeds)})
+            return
+        # Four additional bridge slots are available above the soft budget.
+        # The trusted graph still enforces authorization and validates joins.
+        graph = await expand_candidates(
+            state["datasource_id"], state["schema_name"], state["tenant_id"], db,
+            semantic_candidates=seeds, protected_tables=seeds,
+            allowed_tables=state.get("allowed_tables"), clearance=Clearance.from_state(state),
+            max_hops=3 if state.get("retrieval_retry_count") else 2,
+            top_k=max(settings.retrieval_table_top_k, len(seeds) + 4), max_extra=4,
+        )
+        selected = list(out.get("selected_tables") or [])
+        additions = [t for t in graph["protected_tables"] if t not in selected]
+        for table in additions:
+            mark(table, "trusted_bridge_component")
+        out["selected_tables"] = selected + additions
+        # A later completion pass must not discard the paths established in
+        # the first pass; sufficiency and SQL context consume their union.
+        paths = list(out.get("trusted_join_paths") or [])
+        paths.extend(path for path in graph["join_paths"] if path not in paths)
+        out["trusted_join_paths"] = paths
+        protected.extend(additions)
+        completion.append({"phase": phase, "added": additions,
+                           "diagnostics": graph["diagnostics"]})
+
+    await connect("model_and_required", list(out.get("selected_tables") or []))
+    selected = list(out.get("selected_tables") or [])
+    required_before_fill = list(selected)
+    filler = []
+    for table in out.get("retrieval_rrf_candidates") or []:
+        if len(selected) >= settings.retrieval_table_top_k:
+            break
+        if table not in selected:
+            selected.append(table)
+            filler.append(table)
+            mark(table, "rrf_fill")
+    out["selected_tables"] = selected
+    out["retrieval_trace"] = trace
+    if filler:
+        # Filler tables may introduce a newly applicable rule or lookup.
+        # Recompose those blocks against the real final manifest, then close
+        # paths among the enlarged selection before building SQL context.
+        out = await _with_value_grounding(state, db, out, q_vec_str=out.get("q_vec_str"))
+        out = await _with_query_rules(state, db, out)
+        trace = list(out.get("retrieval_trace") or [])
+        rule_required = list(dict.fromkeys(rule_required + list(out.get("rule_required_tables") or [])))
+        # Filler is context padding, not evidence that its joins are needed.
+        # Connect only newly verified rule/lookup dependencies to the model's
+        # original choices; otherwise the filler can create a speculative hub.
+        new_required = [t for t in out["selected_tables"] if t not in selected]
+        if new_required:
+            await connect("after_rrf_required", list(dict.fromkeys(required_before_fill + new_required)))
+    out["rule_required_tables"] = rule_required
+    out["protected_tables"] = list(dict.fromkeys(protected + rule_required + [
+        row["table"] for row in trace if row.get("reason") in ("code_domain_append", "code_row_append")
+    ]))
+    final_rank = {table.casefold(): rank for rank, table in enumerate(out["selected_tables"], 1)}
+    protected_names = {table.casefold() for table in out["protected_tables"]}
+    for row in trace:
+        rank = final_rank.get(row.get("table", "").casefold())
+        row.update(final_rank=rank, included=rank is not None,
+                   protected=row.get("table", "").casefold() in protected_names)
+    out["retrieval_trace"] = trace
+    # Sufficiency reads admitted_components at the top level. Expose only
+    # components admitted for selected endpoints, not speculative candidates
+    # from the earlier graph proposal pass.
+    admitted = [component for phase in completion
+                for component in phase.get("diagnostics", {}).get("admitted_components", [])]
+    out["graph_diagnostics"] = {"candidate_expansion": result.get("graph_diagnostics") or {},
+                                "selected_completion": completion, "rrf_fill": filler,
+                                "admitted_components": admitted}
     return out
 
 

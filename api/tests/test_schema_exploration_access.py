@@ -121,20 +121,28 @@ def test_inaccessible_tables_never_reach_context_or_response():
 
 
 def test_restricted_column_hidden_without_clearance_and_shown_with_it():
-    # No data:restricted:read: NID never reaches the prompt, even if the model asks for it.
+    # An ordinary reader needs this datasource's column-clearance grant.
+    # Administrators have full clearance under the merged guards contract.
     reply = good_reply(tables=[{"table_name": "CUSTOMER", "purpose": "kyc", "relevance": "primary", "columns": [
         {"column_name": "NID", "why_relevant": "national id"}, {"column_name": "CUST_NAME", "why_relevant": "name"}]}],
         relationships=[], join_paths=[])
-    resp, db, get_chat = explore(user_with(admin=True), replies=[reply], question="where is customer identity stored?")
+    resp, db, get_chat = explore(user_with(["CUSTOMER"]), replies=[reply], question="where is customer identity stored?")
     assert "NID" not in _prompt_text(get_chat)
     cols = {c.column_name for t in resp.tables for c in t.columns}
     assert "NID" not in cols and "CUST_NAME" in cols
     assert all(params.get("hide_restricted") is True for sql, params in db.statements if "hide_restricted" in params)
 
-    resp, _, get_chat = explore(user_with(admin=True, restricted=True), replies=[reply], question="where is customer identity stored?")
+    resp, _, get_chat = explore(user_with(["CUSTOMER"], restricted=True), replies=[reply], question="where is customer identity stored?")
     assert "NID" in _prompt_text(get_chat)
     cols = {c.column_name for t in resp.tables for c in t.columns}
     assert "NID" in cols
+
+
+def test_column_clearance_from_another_datasource_does_not_grant_access():
+    user = user_with(["CUSTOMER"])
+    user["client_roles"].append("another-source:column:restricted:read")
+    assert scope_for(user).hide_restricted is True
+    assert scope_for(user_with(["CUSTOMER"], restricted=True)).hide_restricted is False
 
 
 def test_restricted_table_is_removed_by_the_validator_even_if_the_model_names_it():

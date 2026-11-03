@@ -141,3 +141,12 @@ already-applied migration. The on-disk graph now has one head; `alembic current`
 reported `0027_rule_assertions` on the shared DB during this repair. No upgrade
 was run as part of the merge-conflict fix. Check the target DB's stamp before
 deploying, then let the normal deployment migration apply the missing branch.
+
+## Context refinement and schema exploration merge (2026-11-02)
+
+Merging `main` into `feat/context-refinement` brought two valid heads together:
+`0033_drop_public_internal` and `0029_chat_schema_exploration`. The no-op
+`0034_merge_context_schema` revision joins both without reparenting deployed
+revisions. A deployment on either history applies the missing branch before
+recording the merge head. No database migration was executed during this repair;
+revision-graph tests and `alembic heads` validate the local chain only.

@@ -34,16 +34,14 @@ import textwrap
 import pytest
 
 from app.core.clearance import (
-    DATA_CONFIDENTIAL_ROLE,
-    DATA_RESTRICTED_ROLE,
     Clearance,
+    column_clearance_role,
+    column_clearance_roles,
 )
 from app.core.guards import get_data_clearance
 from app.modules.nl_query.column_governance import (
     MASK_PLACEHOLDER,
     TIER_CONFIDENTIAL,
-    TIER_INTERNAL,
-    TIER_PUBLIC,
     TIER_RESTRICTED,
     build_governance,
     hide_restricted_columns,
@@ -126,21 +124,7 @@ def test_unknown_table_is_never_restricted():
     assert not g.is_restricted_column("name", "")
 
 
-# ── The four tiers ───────────────────────────────────────────────────────────
-
-def test_public_and_internal_are_no_ops():
-    """
-    Documented as deliberate rather than accidental: `internal` means "visible
-    to any authenticated user", and every caller is authenticated.
-    """
-    g = build_governance([
-        _row("t", "a", tag=TIER_PUBLIC),
-        _row("t", "b", tag=TIER_INTERNAL),
-    ])
-    assert g.is_empty
-    assert not g.is_restricted_column("a", "t")
-    assert not g.should_mask("b", "t")
-
+# ── The two levels ───────────────────────────────────────────────────────────
 
 def test_untagged_column_is_ungoverned():
     assert build_governance([_row("t", "a")]).is_empty
@@ -163,13 +147,12 @@ def test_restricted_blocks_and_masks():
 
 
 def test_pii_flag_masks_regardless_of_tier():
-    """Orthogonal axis: personal data with no tag, or a non-sensitive tag."""
-    for tag in (None, TIER_PUBLIC, TIER_INTERNAL):
-        g = build_governance([_row("t", "email", tag=tag, pii=True)])
-        assert g.should_mask("email", "t"), f"pii_flag ignored with tag={tag!r}"
-        assert not g.is_restricted_column("email", "t"), (
-            "pii_flag must mask, never block — counting people is legitimate"
-        )
+    """Orthogonal axis: personal data with no tag is still masked."""
+    g = build_governance([_row("t", "email", pii=True)])
+    assert g.should_mask("email", "t"), "pii_flag ignored on an untagged column"
+    assert not g.is_restricted_column("email", "t"), (
+        "pii_flag must mask, never block — counting people is legitimate"
+    )
 
 
 # ── Clearance ────────────────────────────────────────────────────────────────
@@ -184,33 +167,51 @@ def test_restricted_clearance_unblocks():
     assert not g.is_restricted_column("name", "applicant")
 
 
-def test_restricted_clearance_alone_still_masks_values():
+def test_restricted_clearance_alone_reads_restricted_columns_fully():
     """
-    The combination that surprises people, so it is pinned.
-
-    The two grants are independent: `data:restricted:read` makes the column
-    visible and queryable, `data:confidential:read` makes its VALUES readable.
-    Holding only the first means "you may filter and group on this column, but
-    not read it" — which is usually exactly what is wanted.
+    2026-11-01: each role unlocks its own level completely. The restricted role
+    makes a restricted column visible, queryable AND readable — including
+    applicant.name, which is also PII-flagged: restricted is the higher level.
+    It does not unlock confidential columns, which need their own role.
     """
     g = build_governance(EKYC_ROWS, Clearance(restricted=True))
     assert not g.is_restricted_column("name", "applicant")
+    assert not g.should_mask("name", "applicant")
+    assert not g.should_mask("password", "user")
+    assert g.should_mask("nid", "applicant")
+    assert g.should_mask("dob", "applicant")
+
+
+def test_confidential_clearance_alone_does_not_unlock_restricted():
+    g = build_governance(EKYC_ROWS, Clearance(confidential=True))
+    assert g.is_restricted_column("name", "applicant")
     assert g.should_mask("name", "applicant")
+    assert not g.should_mask("nid", "applicant")
 
 
 def test_both_grants_clear_everything():
     assert build_governance(EKYC_ROWS, Clearance(True, True)).is_empty
 
 
-def test_admin_does_not_bypass_clearance():
-    """
-    guards.py bypasses on `insightx-admin` in three places. get_data_clearance
-    must not: administering the platform is not clearance to read customer
-    data, and an audit cares about the difference.
-    """
+DS = "ERA HR DB"
+
+
+def test_role_names_are_per_datasource_and_exactly_two():
+    """Two roles per datasource, whatever its column count; the datasource is in the name."""
+    assert column_clearance_role(DS, "confidential") == "ERA HR DB:column:confidential:read"
+    assert column_clearance_role(DS, "restricted") == "ERA HR DB:column:restricted:read"
+    assert sorted(column_clearance_roles(DS)) == [
+        "ERA HR DB:column:confidential:read", "ERA HR DB:column:restricted:read",
+    ]
+    with pytest.raises(ValueError):
+        column_clearance_role(DS, "public")
+
+
+def test_admin_has_full_clearance_like_the_table_bypass():
+    """Product decision 2026-11-01: insightx-admin sees everything, on every datasource."""
     admin = {"roles": ["insightx-admin"], "client_roles": []}
-    cl = get_data_clearance(admin)
-    assert not cl.confidential and not cl.restricted
+    assert get_data_clearance(admin, DS) == Clearance.full()
+    assert get_data_clearance(admin, None) == Clearance.full()
 
 
 def test_absent_identity_gets_no_clearance():
@@ -219,15 +220,26 @@ def test_absent_identity_gets_no_clearance():
     means UNRESTRICTED — a missing identity must never widen visibility.
     """
     for caller in (None, {}, {"client_roles": []}):
-        cl = get_data_clearance(caller)
-        assert not cl.confidential and not cl.restricted
+        assert get_data_clearance(caller, DS) == Clearance.none()
 
 
 def test_roles_map_to_the_right_grants():
-    cl = get_data_clearance({"client_roles": [DATA_CONFIDENTIAL_ROLE]})
+    cl = get_data_clearance({"client_roles": [column_clearance_role(DS, "confidential")]}, DS)
     assert cl.confidential and not cl.restricted
-    cl = get_data_clearance({"client_roles": [DATA_RESTRICTED_ROLE]})
+    cl = get_data_clearance({"client_roles": [column_clearance_role(DS, "restricted")]}, DS)
     assert cl.restricted and not cl.confidential
+
+
+def test_a_grant_on_one_datasource_never_unlocks_another():
+    user = {"client_roles": list(column_clearance_roles("EKYC DB"))}
+    assert get_data_clearance(user, DS) == Clearance.none()
+    assert get_data_clearance(user, "EKYC DB") == Clearance.full()
+    assert get_data_clearance(user, None) == Clearance.none()
+
+
+def test_old_global_clearance_roles_are_no_longer_read():
+    user = {"client_roles": ["data:confidential:read", "data:restricted:read"]}
+    assert get_data_clearance(user, DS) == Clearance.none()
 
 
 def test_clearance_survives_the_graph_state_round_trip():
@@ -550,17 +562,22 @@ def test_chat_pipeline_passes_clearance_into_the_cache_key():
 
 # ── Executor wiring ──────────────────────────────────────────────────────────
 
-def test_executor_still_fails_closed_on_an_unreadable_query():
+def test_restricted_check_still_fails_closed_on_an_unreadable_query():
     """
-    find_restricted_columns raises on unparseable SQL, and this caller must
-    turn that into a refusal. A previous version of this file inverted exactly
-    that contract with `except ValueError: refs = []`.
+    find_restricted_columns raises on unparseable SQL, and the shared gate must
+    turn that into a refusal. A previous version of the executor inverted
+    exactly that contract with `except ValueError: refs = []`. The gate moved
+    into column_governance.check_restricted_reference on 2026-11-02, used by
+    syntax_validator, sql_executor and REST /execute.
     """
-    from app.modules.nl_query.agent.nodes import sql_executor
+    from app.modules.nl_query import column_governance
+    from app.modules.nl_query.agent.nodes import sql_executor, syntax_validator
 
-    src = _strip_comments(inspect.getsource(sql_executor.sql_executor_node))
+    src = _strip_comments(inspect.getsource(column_governance.check_restricted_reference))
     assert "except ValueError" in src
     assert "refs = []" not in src
+    for node in (sql_executor.sql_executor_node, syntax_validator.syntax_validator_node):
+        assert "check_restricted_reference(" in inspect.getsource(node)
 
 
 def test_executor_masks_with_ast_bindings():

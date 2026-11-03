@@ -27,6 +27,7 @@ from app.modules.nl_query.result_cache import (
 )
 from app.modules.nl_query.agent.graph import get_graph
 from app.modules.nl_query.intent.contract import legacy_intent_to_route
+from app.modules.nl_query.intent.interpretation import request_interpretation
 from app.modules.nl_query.intent.deterministic import strip_schema_exploration_token
 from app.modules.nl_query.service import _initial_state
 from app.modules.nl_query.execution_errors import turn_error_kind
@@ -117,6 +118,19 @@ def _intent_provenance(final: dict[str, Any]) -> dict[str, Any]:
         "intent_notes":          list(final.get("intent_notes") or []) or None,
         "intent_prompt_version": final.get("intent_prompt_version") or None,
     }
+
+
+def _interpretation_record(question: str, final: dict[str, Any]) -> dict[str, Any] | None:
+    """
+    chat_messages.interpretation (alembic 0029) for one turn, or None.
+
+    `final` holds node outputs only, so the user's question is merged back in.
+    None when the turn never reached question_resolver (no effective_question):
+    a conversational reply or export has no SQL request to interpret.
+    """
+    if "effective_question" not in final:
+        return None
+    return request_interpretation({"question": question, **final})
 
 
 # chat_messages.error_message is TEXT, but a raw driver/ORM exception can
@@ -294,9 +308,10 @@ def _is_user_retry(history_messages: list[BaseMessage], question: str) -> bool:
     return False
 
 
-async def _load_recent_history(conv_uuid: uuid.UUID, db: AsyncSession) -> list[BaseMessage]:
+async def _load_recent_history(conv_uuid: uuid.UUID, db: AsyncSession,
+                               turns: int = _MAX_HISTORY_TURNS) -> list[BaseMessage]:
     """
-    Fetch the last _MAX_HISTORY_TURNS already-completed turns of this
+    Fetch the last `turns` (default _MAX_HISTORY_TURNS) already-completed turns of this
     conversation (NOT the current in-flight question, which hasn't been
     inserted yet when this is called) as LangChain messages.
 
@@ -328,7 +343,7 @@ async def _load_recent_history(conv_uuid: uuid.UUID, db: AsyncSession) -> list[B
         select(ChatMessage)
         .where(ChatMessage.conversation_id == conv_uuid)
         .order_by(*message_order(newest_first=True))
-        .limit(_MAX_HISTORY_TURNS * 2)
+        .limit(turns * 2)
     )
     rows = list(reversed(result.scalars().all()))  # chronological order
 
@@ -374,6 +389,15 @@ async def _load_recent_history(conv_uuid: uuid.UUID, db: AsyncSession) -> list[B
             kwargs["has_result"] = bool(
                 row.sql and not row.error_message and row.rows not in (None, "", "[]")
             )
+            # How that turn's request was UNDERSTOOD, when the resolver rewrote
+            # it (chat_messages.interpretation, alembic 0029). Read by the
+            # intent classifier's compact history (intent/history.py) so an
+            # earlier "Can you rank HIS late days…" shows who "his" was. Only
+            # rewritten turns carry it; an unrewritten one adds nothing.
+            interpretation = getattr(row, "interpretation", None)
+            if (isinstance(interpretation, dict) and interpretation.get("rewritten")
+                    and interpretation.get("effective_question")):
+                kwargs["effective_question"] = str(interpretation["effective_question"])
             history.append(AIMessage(
                 # Preserve the actual question for clarification answers; a
                 # summary like "Asked the user to clarify" loses the detail.
@@ -715,7 +739,13 @@ async def run_message_pipeline(
             # ── 0. Load prior turns BEFORE inserting this turn's rows ──────────
             # Must happen first — once the new user message is inserted below,
             # it would otherwise show up in its own "history."
-            history_messages = await _load_recent_history(conv_uuid, db)
+            # ONE read covers both windows (2026-10-29): the question_resolver
+            # reads up to question_resolver_history_turns exchanges, while
+            # every other stage keeps the last _MAX_HISTORY_TURNS — sliced from
+            # the same chronological rows, so it is byte-identical to before.
+            resolver_history = await _load_recent_history(
+                conv_uuid, db, turns=max(_MAX_HISTORY_TURNS, settings.question_resolver_history_turns))
+            history_messages = resolver_history[-(_MAX_HISTORY_TURNS * 2):]
 
             # ── 1. Persist the user's message ─────────────────────────────────
             user_msg = ChatMessage(
@@ -825,6 +855,8 @@ async def run_message_pipeline(
                 # structured `resolves_to` binding of any attached term.
                 glossary_term_ids=list(glossary_term_ids or []),
             )
+            run_config  = RunnableConfig(configurable={"db": db})
+            state["resolver_messages"] = resolver_history
             # user_name / ip_address ride along for nodes that write their own
             # activity row (schema_exploration_node); every other node ignores them.
             state["retrieval_options"] = retrieval_options.state()
@@ -905,6 +937,12 @@ async def run_message_pipeline(
                     # turn detector (export_detector) or revised by
                     # previous_result (e.g. to sql_query) — emit whenever a node
                     # actually sets one, so the client's stage label stays true.
+                    # How the request was interpreted (2026-10-29): sent once
+                    # the resolver has decided, so the client can show
+                    # "Interpreted as …" under the question before the answer.
+                    if node_name == "question_resolver" and "effective_question" in node_out:
+                        yield ("interpretation", _interpretation_record(question, final))
+
                     if (
                         node_name in ("intent_classifier", "deterministic_gate",
                                       "export_detector", "previous_result")
@@ -1024,6 +1062,8 @@ async def run_message_pipeline(
                 relation=final.get("relation") or None,
                 # WHY this route/relation — see _intent_provenance().
                 **_intent_provenance(final),
+                # WHAT request was answered (alembic 0029) — "Interpreted as …".
+                interpretation=_interpretation_record(question, final),
                 sql=final.get("generated_sql"),
                 columns=final.get("columns") or [],
                 rows=rows_json,
@@ -1184,6 +1224,7 @@ async def run_message_pipeline(
                         route=final.get("route") or legacy_intent_to_route(final.get("intent")),
                         relation=final.get("relation") or None,
                         **_intent_provenance(final),
+                        interpretation=_interpretation_record(question, final),
                         sql=final.get("generated_sql"),
                         columns=final.get("columns") or [],
                         rows=json.dumps(final.get("rows") or [], default=str),

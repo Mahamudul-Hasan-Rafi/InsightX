@@ -493,7 +493,7 @@ def render_attempt(root, directory, meta, manifest):
     content+=detail('Approved/proposed/rejected catalog metadata and values',domains)
     body.append(section('Code domains and value grounding',content,'domains'))
 
-    content=detail('Applied rules, dropped rules and required tables',{k:state.get(k) for k in ('query_rules_applied','query_rules_dropped','rule_required_tables','query_rules_context')},True)
+    content=detail('Applied rules, dropped rules and required tables',{k:state.get(k) for k in ('query_rules_applied','query_rules_dropped','query_rules_omitted','rule_required_tables','query_rules_context')},True)
     for e in dialects:content+=detail('Actual dialect loader output',e)
     content+=detail('Trusted join paths actually available',state.get('join_paths'))
     body.append(section('Datasource dialect, business rules and joins',content,'rules'))

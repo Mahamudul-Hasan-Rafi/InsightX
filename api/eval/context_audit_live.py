@@ -48,7 +48,8 @@ FIELDS = ["intent_classifier_mode", "conversational_gate_enabled", "code_domain_
           "critic_schema_context_chars", "critic_fail_final_action", "critic_persist_mistakes_enabled",
           "query_rules_max_chars", "retrieval_plan_mode", "retrieval_plan_critic_enabled",
           "retrieval_sufficiency_enabled", "retrieval_hierarchical_fusion_enabled",
-          "retrieval_graph_first_enabled", "retrieval_selective_context_enabled", "sql_prompt_layout",
+          "retrieval_graph_first_enabled", "retrieval_selective_context_enabled",
+          "retrieval_model_first_enabled", "sql_prompt_layout",
           "retrieval_table_top_k",
           "nl_query_statement_timeout_seconds", "nl_query_max_result_rows"]
 

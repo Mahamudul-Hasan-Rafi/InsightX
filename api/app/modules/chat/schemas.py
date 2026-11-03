@@ -60,6 +60,11 @@ class MessageResponse(BaseModel):
     # and every thumbs-up/down 404'd against nl_query_history. Live turns were
     # unaffected because they take query_id from the `done` socket event.
     query_id:      Optional[str]          = None
+    # How the request was interpreted (alembic 0029, assistant rows of SQL
+    # turns): {question, effective_question, rewritten, relation,
+    # followup_resolved, refinement_reviewed, route}. Drives the chat UI's
+    # "Interpreted as …" note on a reloaded conversation.
+    interpretation: Optional[dict[str, Any]] = None
     # Structured answer of a `@schema-exploration` turn (see
     # nl_query/schema_exploration/schemas.py). None for every other turn; the
     # frontend then renders `content` exactly as it always has.
@@ -98,6 +103,8 @@ class MessageResponse(BaseModel):
             error_message=msg.error_message,
             visualization=msg.visualization,
             query_id=str(msg.query_id) if msg.query_id else None,
+            # getattr: tolerant of a model object built before alembic 0029.
+            interpretation=getattr(msg, "interpretation", None),
             # getattr, not attribute access: a test double or a row loaded
             # through an older mapping may not carry the column at all.
             schema_exploration=getattr(msg, "schema_exploration", None),

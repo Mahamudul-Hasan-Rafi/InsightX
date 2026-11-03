@@ -349,7 +349,7 @@ is a convenience, not a requirement.
 `api/app/modules/chat/socket_handlers.py` → `send_message`
 
 - Existing: validates the conversation id and ownership, resolves the datasource **name**, and
-  computes `get_allowed_tables(user, ds_name)` and `get_data_clearance(user)`.
+  computes `get_allowed_tables(user, ds_name)` and `get_data_clearance(user, ds_name)`.
 - **New:** also passes `allowed_datasources = get_allowed_datasources(user)`, the
   `feat:{datasource}:read` grants. The SQL pipeline never needed this; schema exploration enforces it.
 
@@ -803,7 +803,7 @@ them still validates against the strict model and renders in the card and PDF re
 | --- | --- | --- |
 | Datasource | `feat:{datasource_name}:read` (`get_allowed_datasources`) | `explore()` refuses before any read. **New** for chat: the SQL pipeline only enforces this indirectly. |
 | Table | `{datasource_name}:table:{table}:read` (`get_allowed_tables`) | `UPPER(table_name) = ANY(:allowed_upper)` **inside** every retrieval, catalog and relationship query, so the top-k fills with permitted rows. Case-insensitive, matching `sql_validator.find_unauthorized_tables`, because Oracle grants are uppercase. |
-| Column | Sensitivity (M2): `restricted` hidden unless `data:restricted:read` (`hide_restricted_columns`) | Same predicate the SQL pipeline uses, in the catalog and in both column-vector sources and the identifier channel (the M3 column index never holds restricted columns, and its live join also catches a column restricted after its last index run). PII and confidential columns are **listed and labelled**. No values exist to mask, because nothing reads values. A lookup declaration names a column only if that column is in the governed catalog. |
+| Column | Sensitivity (M2): `restricted` hidden unless `{datasource_name}:column:restricted:read`, or administrator clearance (`hide_restricted_columns`) | Same predicate the SQL pipeline uses, in the catalog and in both column-vector sources and the identifier channel (the M3 column index never holds restricted columns, and its live join also catches a column restricted after its last index run). PII and confidential columns are **listed and labelled**. No values exist to mask, because nothing reads values. A lookup declaration names a column only if that column is in the governed catalog. |
 | Relationship / join path | Both ends granted and known; **both join columns visible**; a curated condition naming no hidden identifier | Loaded through `trusted_graph.load_trusted_relationships`, the SQL pipeline's join authority. A join on a `restricted` column (without clearance), on a stale column, or with a curated `join_condition` that mentions a hidden column or an unbindable identifier is dropped whole, never shown partially. It is then dropped **before** the BFS if an endpoint is ungranted, so a restricted table is never a node, a hop or a gap in a path. |
 | Final answer | All of the above | `validator.ground()` re-checks every table, relationship and path (defence in depth). |
 

@@ -78,6 +78,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.modules.nl_query.knowledge_base.reviewed_feedback import example_exclusion
 
 logger = logging.getLogger(__name__)
 
@@ -239,10 +240,12 @@ async def select_ddl_columns(
         # example but in no rule and no dialect note, so it was dropped and
         # H45 regressed. Reading the examples is the general fix; adding
         # TIMSTAMP by name would have been a one-case patch.
+        # Examples a curator created from a thumbs-down are skipped while
+        # reviewed feedback is switched off, exactly as few_shot.py skips them.
         ("""SELECT coalesce(example_sql,'')
             FROM nl_query_examples
             WHERE datasource_id = CAST(:ds AS uuid) AND tenant_id = :tid
-              AND schema_name = :schema""",
+              AND schema_name = :schema""" + example_exclusion("ds"),
          {"ds": datasource_id, "tid": tenant_id, "schema": schema_name}),
     ):
         try:

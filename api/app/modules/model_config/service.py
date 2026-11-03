@@ -24,9 +24,11 @@ import logging
 import re
 from typing import Any, Optional
 
+import json
+
 import httpx
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -47,6 +49,9 @@ from app.modules.model_config.schemas import (
     AvailableLocalModelsResponse,
     ModelConfigResponse,
     ModelConfigUpsert,
+    StageDefault,
+    StageInfo,
+    StageModelChoice,
     TestOpenRouterKeyResponse,
 )
 
@@ -118,6 +123,107 @@ async def get_effective_config(*, tenant_id: str, db: AsyncSession) -> TenantMod
 
 
 # ─────────────────────────────────────────────────────────────────────────
+# Per-stage model choices (app/core/llm_stages.py, migration 0032)
+# ─────────────────────────────────────────────────────────────────────────
+#
+# Stored in tenant_model_config.stage_models, which is deliberately NOT mapped
+# on the ORM model: get_effective_config() runs on every LLM call, and a
+# mapped column would make every call fail on a database without 0032.
+# Reads go through to_jsonb(row) — `-> 'stage_models'` is simply NULL when the
+# column does not exist, so the same SQL is valid before and after 0032 and
+# can never abort the caller's transaction. Writes use Core SQL.
+
+
+async def load_stage_models(*, tenant_id: str, db: AsyncSession) -> tuple[dict[str, dict], bool]:
+    """
+    Return ({stage id: {"provider", "model"}}, column_available).
+
+    Only well-formed entries for known stages are returned, so a hand-edited
+    or outdated row can never route a call somewhere unexpected.
+    """
+    from app.core.llm_stages import STAGE_IDS
+    raw = (await db.execute(
+        text("SELECT to_jsonb(t) -> 'stage_models' FROM tenant_model_config t WHERE t.tenant_id = :tid"),
+        {"tid": tenant_id},
+    )).scalar_one_or_none()
+    if raw is None:
+        # No row yet, or no 0032 column (NOT NULL DEFAULT '{}' makes a real
+        # column always yield an object).
+        return {}, await _stage_column_exists(db)
+    if isinstance(raw, str):              # some drivers return JSONB as text
+        raw = json.loads(raw)
+    clean: dict[str, dict] = {}
+    for stage_id, choice in (raw or {}).items():
+        if stage_id not in STAGE_IDS or not isinstance(choice, dict):
+            continue
+        provider, model = choice.get("provider"), (choice.get("model") or "").strip()
+        if provider in ("ollama", "openrouter") and model:
+            clean[stage_id] = {"provider": provider, "model": model}
+    return clean, True
+
+
+async def _stage_column_exists(db: AsyncSession) -> bool:
+    found = (await db.execute(text(
+        "SELECT 1 FROM information_schema.columns "
+        "WHERE table_name = 'tenant_model_config' AND column_name = 'stage_models' LIMIT 1"
+    ))).scalar_one_or_none()
+    return found is not None
+
+
+def usable_stage_pick(choice: Optional[dict], cfg: TenantModelConfig) -> Optional[dict]:
+    """
+    A stored choice that can actually be served right now, else None (the
+    stage then keeps its default). A cloud choice needs cloud enabled and a
+    saved key — the same conditions the four slots need — so turning cloud
+    off sends every stage back to its default rather than failing.
+    """
+    if not choice:
+        return None
+    if choice["provider"] == "openrouter":
+        return choice if (cfg.use_cloud and cfg.openrouter_encrypted_api_key) else None
+    return choice
+
+
+async def stage_pick_for(*, stage_id: str, cfg: TenantModelConfig, tenant_id: str,
+                         db: AsyncSession) -> Optional[dict]:
+    """The choice llm_factory.get_chat(model_stage=...) should apply, or None."""
+    choices, _ = await load_stage_models(tenant_id=tenant_id, db=db)
+    return usable_stage_pick(choices.get(stage_id), cfg)
+
+
+def _stage_infos(cfg: TenantModelConfig) -> list[StageInfo]:
+    from app.core.llm_stages import STAGES, default_for
+    return [StageInfo(id=s.id, label=s.label, description=s.description,
+                      default=StageDefault(**default_for(s, cfg))) for s in STAGES]
+
+
+def _validate_stage_choice(stage_id: str, choice: StageModelChoice, row: TenantModelConfig) -> None:
+    if choice.provider == "openrouter":
+        if not row.use_cloud:
+            raise ValueError(f"Stage '{stage_id}': turn on cloud models before choosing a cloud model.")
+        if not row.openrouter_encrypted_api_key:
+            raise ValueError(f"Stage '{stage_id}': save an OpenRouter API key before choosing a cloud model.")
+        # The factory refuses an Ollama tag sent to OpenRouter; refuse it here
+        # instead of saving a choice that would fail on every call.
+        if ":" in choice.model and "/" not in choice.model:
+            raise ValueError(f"Stage '{stage_id}': {choice.model!r} looks like a local Ollama tag, "
+                             "not an OpenRouter model id.")
+
+
+async def _store_stage_models(*, tenant_id: str, choices: dict[str, dict], db: AsyncSession) -> None:
+    try:
+        async with db.begin_nested():
+            await db.execute(
+                text("UPDATE tenant_model_config SET stage_models = CAST(:v AS jsonb) WHERE tenant_id = :tid"),
+                {"v": json.dumps(choices, sort_keys=True), "tid": tenant_id},
+            )
+    except DBAPIError as exc:
+        logger.warning("Could not store stage models (%s) — is migration 0032 applied?", type(exc).__name__)
+        raise ValueError("Saving per-stage models needs database migration 0032 "
+                         "(alembic upgrade head).") from None
+
+
+# ─────────────────────────────────────────────────────────────────────────
 # GET / — return frontend-safe view
 # ─────────────────────────────────────────────────────────────────────────
 
@@ -141,13 +247,17 @@ async def _response_with_budget(
     """
     from app.modules.model_config.token_usage_service import compute_budget_status
     budget = await compute_budget_status(tenant_id=tenant_id, db=db)
-    return _to_response(row, budget_status=budget)
+    choices, available = await load_stage_models(tenant_id=tenant_id, db=db)
+    return _to_response(row, budget_status=budget, stage_models=choices,
+                        stage_models_available=available)
 
 
 def _to_response(
     row: TenantModelConfig,
     *,
     budget_status: Optional[dict[str, Any]] = None,
+    stage_models: Optional[dict[str, dict]] = None,
+    stage_models_available: bool = True,
 ) -> ModelConfigResponse:
     return ModelConfigResponse(
         ollama_base_url             = row.ollama_base_url,
@@ -172,6 +282,9 @@ def _to_response(
             float(row.monthly_budget_usd) if row.monthly_budget_usd is not None else None
         ),
         budget_status               = budget_status,   # type: ignore[arg-type]
+        stage_models                = {k: StageModelChoice(**v) for k, v in (stage_models or {}).items()},
+        stages                      = _stage_infos(row),
+        stage_models_available      = stage_models_available,
         updated_at                  = row.updated_at.isoformat(),
     )
 
@@ -310,8 +423,35 @@ async def upsert_config(
             )
 
     await db.flush()
+    await _apply_stage_models(payload, row, tenant_id=tenant_id, db=db)
     await db.refresh(row)
     return await _response_with_budget(row, tenant_id=tenant_id, db=db)
+
+
+async def _apply_stage_models(payload: ModelConfigUpsert, row: TenantModelConfig, *,
+                              tenant_id: str, db: AsyncSession) -> None:
+    """
+    Merge the payload's per-stage choices (null = back to Default), validated
+    against the row's FINAL cloud state. With cloud off, cloud choices are
+    dropped — the same reset the four slots get above. Written only when
+    something changed, so a database without 0032 can still save everything
+    else.
+    """
+    from app.core.llm_stages import STAGE_IDS
+    current, _ = await load_stage_models(tenant_id=tenant_id, db=db)
+    merged = dict(current)
+    for stage_id, choice in (payload.stage_models or {}).items():
+        if stage_id not in STAGE_IDS:
+            raise ValueError(f"Unknown pipeline stage {stage_id!r}.")
+        if choice is None:
+            merged.pop(stage_id, None)
+            continue
+        _validate_stage_choice(stage_id, choice, row)
+        merged[stage_id] = {"provider": choice.provider, "model": choice.model}
+    if not row.use_cloud:
+        merged = {k: v for k, v in merged.items() if v["provider"] != "openrouter"}
+    if merged != current:
+        await _store_stage_models(tenant_id=tenant_id, choices=merged, db=db)
 
 
 async def wipe_openrouter_key(*, tenant_id: str, db: AsyncSession) -> ModelConfigResponse:
@@ -327,6 +467,11 @@ async def wipe_openrouter_key(*, tenant_id: str, db: AsyncSession) -> ModelConfi
     row.provider_annotation          = "ollama"
     row.provider_embed               = "ollama"
     await db.flush()
+    # Cloud stage choices go with the key, like the four slots' providers.
+    current, available = await load_stage_models(tenant_id=tenant_id, db=db)
+    local_only = {k: v for k, v in current.items() if v["provider"] != "openrouter"}
+    if available and local_only != current:
+        await _store_stage_models(tenant_id=tenant_id, choices=local_only, db=db)
     await db.refresh(row)
     return await _response_with_budget(row, tenant_id=tenant_id, db=db)
 

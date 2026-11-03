@@ -15,7 +15,6 @@ stages:
             inputs:
               sshKeySecureFile: 'id_rsa'
               hostName: '10.11.200.37'
-              
 
           - script: |
               mkdir -p ~/.ssh

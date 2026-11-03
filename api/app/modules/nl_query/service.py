@@ -49,11 +49,10 @@ from app.core.clearance import Clearance
 from app.modules.nl_query import context_builder
 from app.modules.nl_query.agent.graph import get_graph
 from app.modules.nl_query.executor import execute_sql
-from app.modules.nl_query.column_governance import load_governance, mask_rows
+from app.modules.nl_query.column_governance import check_restricted_reference, load_governance, mask_rows
 from app.modules.nl_query.sql_validator import (
     map_output_columns,
     map_output_origins,
-    find_restricted_columns,
     find_unauthorized_tables,
     qualify_oracle_tables,
     validate_sql,
@@ -178,11 +177,15 @@ def _initial_state(
         "query_rules_context":    "",
         "query_rules_applied":    [],
         "query_rules_dropped":    [],
+        # Question-triggered rules a valid model selection left out (trace only).
+        "query_rules_omitted":    [],
         # Tables an applied rule's required_tables appended (table_selector).
         "rule_required_tables":   [],
+        "rule_trigger_tables":    [],
         # Per-block character counts of the SQL prompt (sql_generator, Part 0).
         "prompt_composition":     {},
         "retrieval_trace":        [],
+        "retrieval_rrf_candidates": [],
         "join_trace":             [],
         "prompt_chars":           0,
         "retrieval_options": RetrievalOptions.current().state(),
@@ -248,6 +251,8 @@ def _initial_state(
         "critic_prior_sql":    "",
         # Unresolved reviewer concerns (critic_fail_final_action="warn").
         "review_caveats":      [],
+        # Previous-question comparison by the critic (advisory only).
+        "critic_context_note": "",
         "visualization":    None,
         "narrative":         "",
         "narrative_summary": "",
@@ -639,22 +644,18 @@ async def execute_confirmed_sql(
     # passed through a prompt and the context filtering that keeps restricted
     # columns away from the model does not apply to it. Without the check
     # below, /execute was a complete bypass of the classification.
+    # Same deterministic gate and wording as the chat pipeline (2026-11-02).
+    refusal = await check_restricted_reference(
+        validation.sql, engine=config.get("engine", "postgresql"),
+        datasource_id=datasource_id, schema_name=schema_name,
+        tenant_id=tenant_id, db=db, clearance=clearance,
+    )
+    if refusal:
+        raise PermissionError(refusal)
     governance = await load_governance(
         datasource_id=datasource_id, schema_name=schema_name,
         tenant_id=tenant_id, db=db, clearance=clearance,
     )
-    if governance.restricted:
-        restricted_refs = find_restricted_columns(
-            validation.sql,
-            governance.is_restricted_column,
-            engine=config.get("engine", "postgresql"),
-        )
-        if restricted_refs:
-            raise PermissionError(
-                f"This query references restricted column(s): "
-                f"{', '.join(restricted_refs)}. Columns classified "
-                f"'restricted' cannot be queried."
-            )
 
     exec_sql = validation.sql
     if config.get("engine") == "oracle" and schema_name:
@@ -747,12 +748,63 @@ async def record_feedback(
     is_correct: bool,
     tenant_id:  str,
     db:         AsyncSession,
+    *,
+    user_id:    str,
+    reasons:    list[str] | None = None,
+    comment:    str | None = None,
 ) -> None:
-    hist = await db.get(NLQueryHistory, uuid.UUID(query_id))
-    if not hist or hist.tenant_id != tenant_id:
+    """
+    Record a thumbs-up/down and, for a thumbs-down, why.
+
+    Ownership is tenant AND user, like a conversation (chat/service.py::_owns):
+    a query result is a personal resource, and once the reasons feed shared
+    curation a peer must not be able to rate someone else's answer. A miss —
+    including a malformed id — reports the same "not found" as a nonexistent
+    row, so a probe cannot confirm that an id exists.
+
+    is_correct is written first and on its own. The reasons/comment columns
+    (migration 0030) are written in a SAVEPOINT: on a database not yet upgraded
+    the rating is still recorded and only the detail is dropped, with a
+    warning, instead of failing the whole request. A later rating overwrites
+    an earlier one, and a thumbs-up clears any reasons left from a thumbs-down.
+    """
+    from sqlalchemy import func, update
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from app.db.models.nl_query import NL_QUERY_FEEDBACK
+
+    try:
+        qid = uuid.UUID(query_id)
+    except (TypeError, ValueError):
+        raise ValueError(f"Query {query_id} not found.") from None
+    hist = await db.get(NLQueryHistory, qid)
+    if not hist or hist.tenant_id != tenant_id or hist.user_id != user_id:
         raise ValueError(f"Query {query_id} not found.")
     hist.is_correct = is_correct
     await db.flush()
+
+    reasons = [] if is_correct else list(reasons or [])
+    comment = None if is_correct else ((comment or "").strip() or None)
+    try:
+        async with db.begin_nested():
+            await db.execute(
+                # Unmapped Core construct — see NL_QUERY_FEEDBACK for why.
+                update(NL_QUERY_FEEDBACK)
+                .where(NL_QUERY_FEEDBACK.c.id == qid)
+                .values(
+                    # NULL rather than an empty array: "no reason given".
+                    feedback_reasons=reasons or None,
+                    feedback_comment=comment,
+                    feedback_at=func.now(),
+                )
+            )
+    except SQLAlchemyError as exc:
+        # Most likely the 0030 columns do not exist yet. The rating itself is
+        # already flushed outside the savepoint and is kept.
+        logger.warning(
+            "Feedback reasons not stored for query %s (%s) — is migration 0030 applied?",
+            query_id, type(exc).__name__,
+        )
 
 
 async def get_query_history(

@@ -20,9 +20,10 @@ from fastapi import Depends, HTTPException, status
 from app.core.security import get_current_user
 
 from app.core.clearance import (
-    DATA_CONFIDENTIAL_ROLE,
-    DATA_RESTRICTED_ROLE,
+    COLUMN_LEVEL_CONFIDENTIAL,
+    COLUMN_LEVEL_RESTRICTED,
     Clearance,
+    column_clearance_role,
 )
 
 
@@ -148,34 +149,38 @@ def get_allowed_tables(current_user: dict, datasource_name: str | None) -> set[s
 # Data clearance (column-level governance)
 # ─────────────────────────────────────────────────────────────────────────────
 #
-# Everything above answers "may this caller REACH this resource" — a datasource,
-# a table, a feature. Clearance answers a different question: "may this caller
-# read the VALUES in a column classified sensitive".
+# Everything above answers "may this caller REACH this resource". Clearance
+# answers "may this caller read the columns classified sensitive" in ONE
+# datasource, from two per-datasource roles (see app/core/clearance.py):
 #
-# The distinction is why insightx-admin does NOT grant these. Administering the
-# platform is not the same as being cleared to read customer national ID
-# numbers, and in a banking deployment an audit will care which of the two a
-# person actually has. Every other helper in this module opens with an
-# insightx-admin bypass; this one deliberately does not, and does not route
-# through _allowed_names() or require_role() for exactly that reason.
+#   {datasource_name}:column:confidential:read  -> confidential/PII values unmasked
+#   {datasource_name}:column:restricted:read    -> restricted columns usable and readable
 #
-# The two roles are not schema-derived, so keycloak_roles.py cannot introspect
-# them into existence the way it does feat:{ds}:read. They are created by hand,
-# like feat:annotation:generate. Until they exist nobody holds them, which fails
-# safe: values are masked, not exposed.
+# insightx-admin gets full clearance, the same bypass the table roles above
+# have (product decision, 2026-11-01). Both roles are created automatically by
+# keycloak_roles.py for every datasource, so an admin only has to assign them.
 
 
-def get_data_clearance(current_user: dict | None) -> Clearance:
+def get_data_clearance(current_user: dict | None, datasource_name: str | None) -> Clearance:
     """
-    Resolve the caller's data-clearance grants.
+    Resolve the caller's data clearance WITHIN ``datasource_name``.
+
+    The datasource is required (not optional) on purpose: clearance is
+    datasource-scoped, and a caller that forgot to pass it would otherwise get
+    whatever a default implied. An unknown datasource name yields no clearance.
 
     A None or role-less caller gets NO clearance. That is the opposite default
     from get_allowed_tables, where None means unrestricted, and the asymmetry is
     intentional: an absent identity — an external API key, which carries no
     Keycloak roles at all — must never widen what is visible.
     """
-    client_roles = (current_user or {}).get("client_roles") or []
+    user = current_user or {}
+    if "insightx-admin" in (user.get("roles") or []):
+        return Clearance.full()
+    if not datasource_name:
+        return Clearance.none()
+    client_roles = set(user.get("client_roles") or [])
     return Clearance(
-        confidential=DATA_CONFIDENTIAL_ROLE in client_roles,
-        restricted=DATA_RESTRICTED_ROLE in client_roles,
+        confidential=column_clearance_role(datasource_name, COLUMN_LEVEL_CONFIDENTIAL) in client_roles,
+        restricted=column_clearance_role(datasource_name, COLUMN_LEVEL_RESTRICTED) in client_roles,
     )

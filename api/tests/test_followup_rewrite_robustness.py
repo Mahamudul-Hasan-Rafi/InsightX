@@ -114,7 +114,38 @@ def test_independent_fact_guards_do_not_depend_on_audit(question, source, curren
         validate_question(question, source, current)
 
 
+# 2026-11-02: a capitalised verb opening the rewrite was glued onto the name
+# ("Rank Ashiqur Rahman Ashik"), so a correct rewrite naming the previous
+# turn's person was refused as an invented one. See _name_candidates.
+@pytest.mark.parametrize("question,source,current", [
+    ("Rank Ashiqur Rahman Ashik's late days count from February 2024 to December 2024 "
+     "compared to all other employees.",
+     "Tell me how many days Ashiqur Rahman Ashik was late from February 2024 to December 2024",
+     "Can you rank his late days count compared to all other employees?"),
+    ("Compare Karim Uddin's leave days with the team average.",
+     "How many leave days did Karim Uddin take?", "Compare his leave days with the team average"),
+    ("Show leave days by month. Plot Karim Uddin's trend.",
+     "How many leave days did Karim Uddin take?", "plot his trend"),
+])
+def test_sentence_initial_verb_is_not_part_of_a_known_name(question, source, current):
+    validate_question(question, source, current)
+
+
+@pytest.mark.parametrize("question,source,current", [
+    # The name itself is still not in the history.
+    ("Rank Karim's late days compared to all other employees.", "Who is Rafi?", "rank his late days"),
+    # An invented first name before a known surname is still refused.
+    ("Rank Karim Rafi's late days compared to all other employees.", "Who is Rafi?", "rank his late days"),
+    # Not at a sentence start: no word is dropped.
+    ("Please rank Karim Rafi's late days.", "Who is Rafi?", "rank his late days"),
+])
+def test_dropping_a_sentence_initial_word_never_admits_an_invented_name(question, source, current):
+    with pytest.raises(ValueError, match="person"):
+        validate_question(question, source, current)
+
+
 def test_hallucinated_removal_entry_cannot_authorize_dropping_current_year(monkeypatch):
+    monkeypatch.setattr(settings, "question_rewrite_validation_enforced", True)  # opt-in since 2026-11-02
     payload = answer("Show Rafi's status", changes=[{"field": "period_year", "action": "remove",
         "previous_value": "2025", "source_quote": "October 2025"}])
     out, _ = run(monkeypatch, "October 2025", "Who is Rafi?", [payload, payload])
@@ -201,3 +232,29 @@ def test_department_division_incident_ignores_invalid_audit_but_preserves_questi
         answer(question, changes=changes))
     assert out["followup_resolved"] and out["effective_question"] == question
     assert llm.ainvoke.await_count == 1
+
+
+# 2026-11-02: rewrite_validation.py is record-only by default
+# (QUESTION_REWRITE_VALIDATION_ENFORCED=false). This is the exact rewrite that
+# was refused live with "unresolved person reference" — its "his" refers to the
+# name in the same sentence — and turned into "which person do you mean?".
+def test_default_mode_uses_a_correct_rewrite_and_only_records_the_check(monkeypatch):
+    rewrite = ("Rank all employees by their number of late days from February 2024 to December 2024, "
+               "including Ashiqur Rahman Ashik, so his late days count can be compared to all other employees.")
+    events = []
+    monkeypatch.setattr(qr, "emit", lambda event, **data: events.append((event, data)))
+    out, llm = run(monkeypatch, "Can you rank his late days count compared to all other employees?",
+                   "Tell me how many days Ashiqur Rahman Ashik was late from February 2024 to December 2024",
+                   answer(rewrite))
+    assert out["effective_question"] == rewrite and out["followup_resolved"] is True
+    assert llm.ainvoke.await_count == 1          # no wasted repair call
+    advisories = [d for e, d in events if e == "question_rewrite_validation_advisory"]
+    assert [d["error"] for d in advisories] == ["unresolved person reference"]
+
+
+def test_enforced_mode_still_refuses_the_same_rewrite(monkeypatch):
+    monkeypatch.setattr(settings, "question_rewrite_validation_enforced", True)
+    rewrite = "Rank all employees by late days in 2024, so his count can be compared."
+    out, _ = run(monkeypatch, "Can you rank his late days?",
+                 "How many days was Ashiqur Rahman Ashik late in 2024?", [answer(rewrite), answer(rewrite)])
+    assert out["route"] == "clarification_required"

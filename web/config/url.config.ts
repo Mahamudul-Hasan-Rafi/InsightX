@@ -840,6 +840,14 @@ export const getModelConfigUsage = (
   period: "today" | "week" | "month" = "month",
 ) => `${baseURL}/api/v1/model-config/usage?period=${period}`;
 
+/**
+ * GET OpenRouter-style activity of the tenant's OpenRouter key over the last
+ * `days` whole days (1 = today), counted in the IANA time zone `tz` —
+ * calculated from the app's own call log. Any authenticated user can read.
+ */
+export const getModelConfigUsageActivity = (days: number, tz: string) =>
+  `${baseURL}/api/v1/model-config/usage/activity?days=${days}&tz=${encodeURIComponent(tz)}`;
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Value grounding — code annotations (ORBHRM accuracy plan, Phase B1)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -952,3 +960,25 @@ export const queryRuleUrl = (datasourceId: string, ruleId: string, schemaName: s
 /** POST which rules would apply to given tables, and the exact rendered block. */
 export const postPreviewQueryRules = (datasourceId: string, schemaName: string) =>
   `${baseURL}/api/v1/query-rules/${datasourceId}/preview?schema_name=${encodeURIComponent(schemaName)}`;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Feedback review (thumbs-down queue)
+// ─────────────────────────────────────────────────────────────────────────────
+// A curator turns each thumbs-down into a known mistake, a query rule, or a
+// dismissal. See api/app/modules/feedback_review/ and the "Feedback" tab.
+
+/** GET the queue: status = pending | reviewed | all. One key per filter. */
+export const getFeedbackReview = (datasourceId: string, schemaName: string, status: string) =>
+  `${baseURL}/api/v1/feedback-review/${datasourceId}?schema_name=${encodeURIComponent(schemaName)}&status=${status}`;
+
+/** Every filter variant of the queue key — for mutate() after a decision. */
+export const matchesFeedbackReview = (datasourceId: string) => (key: unknown) =>
+  typeof key === "string" && key.startsWith(`${baseURL}/api/v1/feedback-review/${datasourceId}?`);
+
+/** POST resolve one thumbs-down. */
+export const postResolveFeedback = (datasourceId: string, queryId: string, schemaName: string) =>
+  `${baseURL}/api/v1/feedback-review/${datasourceId}/${encodeURIComponent(queryId)}/resolve?schema_name=${encodeURIComponent(schemaName)}`;
+
+/** POST undo a resolution (removes the known mistake / example it created). */
+export const postReopenFeedback = (datasourceId: string, queryId: string, schemaName: string) =>
+  `${baseURL}/api/v1/feedback-review/${datasourceId}/${encodeURIComponent(queryId)}/reopen?schema_name=${encodeURIComponent(schemaName)}`;

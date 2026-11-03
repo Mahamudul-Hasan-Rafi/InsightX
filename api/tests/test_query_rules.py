@@ -376,6 +376,96 @@ def test_hook_records_dropped_rules(monkeypatch):
     assert [r["id"] for r in out["query_rules_dropped"]] == ["2"]
 
 
+def test_question_triggers_do_not_expand_through_filler_or_rule_dependencies():
+    rules = [_rule("a", "Scope"),
+             {**_rule("b", "Calendar", scope="tables", triggers=["SCHEDULE"]), "required_tables": ["EMP"]},
+             _rule("c", "Attendance", scope="tables", triggers=["PUNCH"]),
+             _rule("d", "Employee population", scope="tables", triggers=["EMP"])]
+    result = qr_service.compose_rules_for_selection(
+        rules, ["SCHEDULE", "PUNCH"], None, 10000, 6, trigger_tables=["SCHEDULE"])
+    assert [r["id"] for r in result["applied"]] == ["b", "a"]
+    assert result["selected_tables"] == ["SCHEDULE", "PUNCH", "EMP"]
+    assert result["added_in_second_pass"] == []
+
+
+def test_hook_uses_model_choices_and_keeps_the_trigger_set_after_fill(monkeypatch):
+    rules = [_rule("a", "Scope"), _rule("b", "Schedule", scope="tables", triggers=["SCHEDULE"]),
+             _rule("c", "Attendance", scope="tables", triggers=["PUNCH"])]
+    monkeypatch.setattr(qr_service, "load_enabled_rules", AsyncMock(return_value=rules))
+    state = {"datasource_id": "11111111-1111-1111-1111-111111111111", "tenant_id": "t", "schema_name": "S"}
+    initial = {"selected_tables": ["SCHEDULE", "PUNCH"],
+               "reranker_diagnostics": {"used": True, "picked": ["SCHEDULE"], "selected_rule_ids": ["b"]}}
+    out = asyncio.run(ts_mod._with_query_rules(state, _FakeSession(), initial))
+    assert out["rule_trigger_tables"] == ["SCHEDULE"]
+    out = asyncio.run(ts_mod._with_query_rules(state, _FakeSession(), out))
+    assert {r["id"] for r in out["query_rules_applied"]} == {"a", "b"}
+
+
+def test_semantically_selected_definition_can_restore_its_missed_source():
+    rules = [{**_rule("late", "Late days", scope="tables", triggers=["PUNCH"]),
+              "required_tables": ["EMP", "SCHEDULE"]},
+             _rule("other", "Unrelated", scope="tables", triggers=["SUMMARY"])]
+    out = qr_service.compose_rules_for_selection(
+        rules, ["SUMMARY"], None, 10000, 6, trigger_tables=["SUMMARY"], selected_rule_ids=["late"])
+    assert [r["id"] for r in out["applied"]] == ["late"]
+    assert out["selected_tables"] == ["SUMMARY", "EMP", "SCHEDULE", "PUNCH"]
+    denied = qr_service.compose_rules_for_selection(
+        rules, ["SUMMARY"], set(), 10000, 6, trigger_tables=["SUMMARY"], selected_rule_ids=["late"])
+    assert denied["selected_tables"] == ["SUMMARY"]
+
+
+def test_older_model_output_keeps_conservative_rule_fallback(monkeypatch):
+    monkeypatch.setattr(qr_service, "load_enabled_rules", AsyncMock(return_value=[
+        _rule("late", "Late days", scope="tables", triggers=["PUNCH"])]))
+    out = asyncio.run(ts_mod._with_query_rules(
+        {"datasource_id": "11111111-1111-1111-1111-111111111111", "tenant_id": "t", "schema_name": "S"},
+        _FakeSession(), {"selected_tables": ["SUMMARY", "PUNCH"],
+                         "reranker_diagnostics": {"used": True, "picked": ["SUMMARY"]}}))
+    assert [r["id"] for r in out["query_rules_applied"]] == ["late"]
+    assert out["query_rules_omitted"] == []   # fallback ran: nothing suppressed
+
+
+_STATE = {"datasource_id": "11111111-1111-1111-1111-111111111111", "tenant_id": "t", "schema_name": "S"}
+
+
+def test_omitted_rules_report_question_evidence_but_never_filler(monkeypatch):
+    # PUNCH is a model pick, CODES a grounded lookup, FILLER is RRF padding and
+    # HOLIDAY is a rule-required append. Only the first two count as evidence.
+    rules = [_rule("g", "General"),
+             {**_rule("late", "Late days", scope="tables", triggers=["PUNCH"]), "required_tables": ["HOLIDAY"]},
+             _rule("ot", "Overtime", scope="tables", triggers=["PUNCH"]),
+             _rule("code", "Code meaning", scope="tables", triggers=["CODES"]),
+             _rule("pad", "Filler rule", scope="tables", triggers=["FILLER"]),
+             _rule("dep", "Holiday rule", scope="tables", triggers=["HOLIDAY"])]
+    monkeypatch.setattr(qr_service, "load_enabled_rules", AsyncMock(return_value=rules))
+    out = asyncio.run(ts_mod._with_query_rules(_STATE, _FakeSession(), {
+        "selected_tables": ["PUNCH", "FILLER", "CODES"],
+        "retrieval_trace": [{"table": "CODES", "reason": "code_row_append"}],
+        "reranker_diagnostics": {"used": True, "picked": ["PUNCH"], "selected_rule_ids": ["late"],
+                                 "offered_rule_ids": ["late", "ot", "pad"]}}))
+    # Pure observability: the applied set is exactly what it was before.
+    assert {r["id"] for r in out["query_rules_applied"]} == {"g", "late"}
+    assert out["query_rules_omitted"] == [
+        {"id": "ot", "title": "Overtime", "matched_tables": ["PUNCH"],
+         "via": {"PUNCH": "model_pick"}, "offered": True},
+        {"id": "code", "title": "Code meaning", "matched_tables": ["CODES"],
+         "via": {"CODES": "lookup"}, "offered": False}]
+
+
+def test_omitted_rules_follow_the_frozen_trigger_set_after_fill(monkeypatch):
+    rules = [_rule("late", "Late days", scope="tables", triggers=["PUNCH"]),
+             _rule("pad", "Filler rule", scope="tables", triggers=["FILLER"])]
+    monkeypatch.setattr(qr_service, "load_enabled_rules", AsyncMock(return_value=rules))
+    first = asyncio.run(ts_mod._with_query_rules(_STATE, _FakeSession(), {
+        "selected_tables": ["PUNCH"],
+        "reranker_diagnostics": {"used": True, "picked": ["PUNCH"], "selected_rule_ids": []}}))
+    assert [r["id"] for r in first["query_rules_omitted"]] == ["late"]
+    first["selected_tables"] = first["selected_tables"] + ["FILLER"]   # model-first RRF fill
+    second = asyncio.run(ts_mod._with_query_rules(_STATE, _FakeSession(), first))
+    assert [r["id"] for r in second["query_rules_omitted"]] == ["late"]
+    assert second["query_rules_omitted"][0]["offered"] is None          # older trace: unknown
+
+
 def test_default_budget_setting():
     """
     Raised 8000 -> 12000 on 2026-10-22, on request. Verified at the time that

@@ -1654,16 +1654,32 @@ async def search_schema_tables(
         timeout=_SCHEMA_TIMEOUT,
     )
 
+# Ceiling for one table's live column lookup (the annotation view's Columns
+# tab). It used to be _SCHEMA_TIMEOUT (30s), ABOVE the browser's 20s request
+# ceiling (web/lib/utils/auth-fetch.utils.ts, REQUEST_TIMEOUT_MS), so whenever
+# this call was slow the browser gave up first and the user saw only "signal
+# is aborted without reason". The query itself is fast (measured 2026-11-02:
+# PYEMPMAS, 116 columns, 1.7s); when it is slow, it is waiting for a pooled
+# connection. 18s is chosen deliberately:
+#   - above the pool's own acquire timeout (DATASOURCE_POOL_ACQUIRE_TIMEOUT_
+#     SECONDS, 15s), so a busy or unreachable pool fails with the pool's own
+#     message ("every pooled session is busy" / "could not open a connection")
+#     rather than this wait_for cancelling an in-flight acquire — which can
+#     strand a pool slot (see datasource_pool._acquire);
+#   - below the browser's 20s, so the server always answers first.
+_TABLE_COLUMNS_TIMEOUT = 18
+
+
 async def inspect_table_columns(
     config: dict,
     schema_name: str,
     table_name: str,
 ) -> list[dict]:
     driver = _get_driver(config)
-    
+
     return await asyncio.wait_for(
         driver.columns(schema_name, table_name),
-        timeout=_SCHEMA_TIMEOUT,
+        timeout=_TABLE_COLUMNS_TIMEOUT,
     )
 
 

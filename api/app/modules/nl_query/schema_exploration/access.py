@@ -10,7 +10,7 @@ column_governance.py — the same functions the NL-to-SQL pipeline calls:
 
     get_allowed_datasources(user)      feat:{datasource_name}:read
     get_allowed_tables(user, ds_name)  {datasource_name}:table:{table}:read
-    get_data_clearance(user)           data:confidential:read / data:restricted:read
+    get_data_clearance(user, ds_name)  datasource-scoped column clearance
     hide_restricted_columns(clearance) the layer-1 SQL predicate decision
 
 What this module does is package their answers into one frozen object and
@@ -142,7 +142,7 @@ def resolve_scope_for_user(
         datasource_name=datasource_name,
         allowed_datasources=get_allowed_datasources(current_user),
         allowed_tables=get_allowed_tables(current_user, datasource_name),
-        clearance=get_data_clearance(current_user),
+        clearance=get_data_clearance(current_user, datasource_name),
     )
 
 

@@ -40,6 +40,7 @@ from app.modules.model_config.schemas import (
     TestOpenRouterKeyRequest,
     TestOpenRouterKeyResponse,
     UsagePeriod,
+    UsageActivityResponse,
     UsageResponse,
 )
 
@@ -248,6 +249,32 @@ async def get_usage(
     return await token_usage_service.get_usage(
         tenant_id=current_user["tenant_id"], period=period, db=db,
     )
+
+
+@router.get(
+    "/usage/activity",
+    response_model=UsageActivityResponse,
+    summary="Activity of the tenant's OpenRouter key, OpenRouter-style, from the app's own log",
+)
+async def get_usage_activity(
+    current_user: CurrentUser,
+    db:           DB,
+    days: int = Query(30, ge=1, le=token_usage_service.ACTIVITY_MAX_DAYS,
+                      description="Rolling window of whole days ending today (1 = today)."),
+    tz:   str = Query("UTC", max_length=64,
+                      description="IANA time zone the days are counted in, e.g. Asia/Dhaka."),
+) -> UsageActivityResponse:
+    """
+    Spend, requests, tokens, cache-hit rate and blended $/1M for calls made
+    with the tenant's OpenRouter key, with the previous window of the same
+    length for comparison, and daily spend stacked by model. Read access
+    matches GET /usage (any authenticated user).
+    """
+    try:
+        return await token_usage_service.get_activity(
+            tenant_id=current_user["tenant_id"], days=days, tz_name=tz, db=db)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
 
 # The unused `Response` import is kept for parity with other routers'

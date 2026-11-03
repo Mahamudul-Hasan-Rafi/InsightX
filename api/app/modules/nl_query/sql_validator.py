@@ -1051,10 +1051,11 @@ def map_output_origins(
       * qualifier resolves to a base table           -> (table, column);
       * qualifier resolves to a CTE / derived table  -> recurse into that
         scope's projection of the same name;
-      * unqualified -> every source of the scope (over-binds, the safe way);
-      * anything that cannot be resolved (a `*` inside a CTE, an expression
-        sqlglot cannot bind) -> (table, ANY_COLUMN) for every base table the
-        child scope reads: mask if the table has any governed column.
+      * unqualified -> the SELECT's actual sources, excluding unused CTEs;
+      * stars inside a CTE -> trace the requested column through the star;
+      * unresolved projections -> (table, ANY_COLUMN) for every possible base
+        table: mask if any column is governed. Nested-query filter columns
+        control membership; only projected values contribute value lineage.
 
     Returns None when the statement cannot be parsed or scoped — mask_rows then
     falls back to its existing name/table rungs, exactly as before.
@@ -1069,12 +1070,20 @@ def map_output_origins(
     if root is None or not isinstance(root.expression, exp.Select):
         return None   # set operations etc. — keep the existing rungs
 
+    scopes = {id(s.expression): s for s in root.traverse()}
+    all_tables = set(_alias_union(parsed)[1])
+
+    def _selected(scope):
+        # sources also contains visible, unused CTEs. They cannot contribute
+        # a value merely because their name is in scope.
+        return [source for _node, source in scope.selected_sources.values()]
+
     def _base_tables(scope, depth=0) -> set[str]:
         """Every base table a scope reads, through nested CTE/derived scopes."""
         out: set[str] = set()
         if depth > 10:
-            return out
-        for source in scope.sources.values():
+            return all_tables
+        for source in _selected(scope):
             if isinstance(source, exp.Table):
                 if source.name:
                     out.add(source.name)
@@ -1089,37 +1098,56 @@ def map_output_origins(
         for col in expr.find_all(exp.Column):
             if not col.name:
                 continue
+            parent_select = col.find_ancestor(exp.Select)
+            if parent_select is not None and parent_select is not scope.expression:
+                # A nested query's WHERE/ON columns control membership, just
+                # like an ordinary WHERE. Only its projected values flow out.
+                if not any(any(n is col for n in item.walk()) for item in parent_select.expressions):
+                    continue
+            owner = scopes.get(id(parent_select), scope)
             if col.table:
-                sources = [_resolve_in_scope(scope, col.table)]
+                sources = [_resolve_in_scope(owner, col.table)]
             else:
-                sources = list(scope.sources.values())
+                sources = _selected(owner)
             for source in sources:
                 if source is None:
+                    found |= {(t, ANY_COLUMN) for t in _base_tables(owner)}
                     continue
-                if isinstance(source, exp.Table):
-                    if source.name:
-                        found.add((source.name, col.name))
-                    continue
-                child = getattr(source, "expression", None)
-                projection = None
-                if isinstance(child, exp.Select):
-                    for item in child.expressions:
-                        if (getattr(item, "alias_or_name", "") or "").lower() == col.name.lower():
-                            projection = item
-                            break
-                if projection is None:
-                    found |= {(t, ANY_COLUMN) for t in _base_tables(source)}
-                else:
-                    found |= _origins(projection, source, depth + 1)
+                found |= _source_value(source, col.name, depth + 1)
         return found
 
+    def _source_value(source, name, depth):
+        if isinstance(source, exp.Table):
+            return {(source.name, name)} if source.name else set()
+        if depth > 10:
+            return {(t, ANY_COLUMN) for t in _base_tables(source)}
+        child = getattr(source, "expression", None)
+        if isinstance(child, exp.Select):
+            for item in child.expressions:
+                if item.alias_or_name.casefold() == name.casefold():
+                    return _origins(item, source, depth + 1)
+            stars = [item for item in child.expressions if item.is_star]
+            if stars:
+                found = set()
+                for star in stars:
+                    qualifier = star.table if isinstance(star, exp.Column) else ""
+                    bases = [_resolve_in_scope(source, qualifier)] if qualifier else _selected(source)
+                    for base in bases:
+                        found |= (_source_value(base, name, depth + 1) if base is not None else
+                                  {(t, ANY_COLUMN) for t in _base_tables(source)})
+                return found
+        return {(t, ANY_COLUMN) for t in _base_tables(source)}
+
     origins: dict[str, set[tuple[str, str | None]]] = {}
-    for item in root.expression.expressions:
-        if isinstance(item, exp.Star) or (isinstance(item, exp.Column) and isinstance(item.this, exp.Star)):
-            continue   # `*` stays with mask_rows' query_tables rung
-        out_name = (getattr(item, "alias_or_name", "") or "").lower()
-        if out_name:
-            origins.setdefault(out_name, set()).update(_origins(item, root))
+    try:
+        for item in root.expression.expressions:
+            if isinstance(item, exp.Star) or (isinstance(item, exp.Column) and isinstance(item.this, exp.Star)):
+                continue   # `*` stays with mask_rows' query_tables rung
+            out_name = (getattr(item, "alias_or_name", "") or "").lower()
+            if out_name:
+                origins.setdefault(out_name, set()).update(_origins(item, root))
+    except Exception:
+        return None  # Unknown scope shapes retain conservative name/table masking.
     return origins
 
 

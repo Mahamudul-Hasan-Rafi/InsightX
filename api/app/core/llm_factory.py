@@ -325,6 +325,13 @@ async def get_chat(
     # argument 'timeout_seconds' — fatal for EVERY intent classification, which
     # then fell back to clarification_required on every question.
     timeout_seconds: Optional[float] = None,
+    # Which configurable pipeline stage is calling (app/core/llm_stages.py:
+    # "intent_classifier", "semantic_critic", ...). When the tenant has chosen
+    # a model for that stage in the Settings modal, that choice wins over
+    # `purpose`, `prefer_local` and `model_override`. With no usable choice
+    # (none stored, a cloud choice while cloud is off, a database without
+    # migration 0032) the call resolves exactly as it did before.
+    model_stage: Optional[str] = None,
 ) -> BaseChatModel:
     """
     Return the LangChain chat model this tenant has picked for `purpose`.
@@ -358,6 +365,23 @@ async def get_chat(
     # the exact model string — matches what the frontend's per-model
     # breakdown would want to group by.
     use_openrouter = (provider == "openrouter" and cfg.use_cloud and not prefer_local)
+    # The admin's per-stage choice, applied as provider + pinned model. The
+    # rest of this function (metering, tracing, timeouts, builders) already
+    # honours model_override on both paths, so nothing below needs to know
+    # where the model came from.
+    stage_pick = None
+    if model_stage:
+        stage_pick = await model_cfg_service.stage_pick_for(
+            stage_id=model_stage, cfg=cfg, tenant_id=tenant_id, db=db)
+    if stage_pick:
+        use_openrouter = stage_pick["provider"] == "openrouter"
+        model_override = stage_pick["model"]
+        if use_openrouter:
+            # A stage pinned local by .env sends Ollama-only options
+            # (conversational_gate.ollama_only_options); a cloud choice must
+            # not ship them to OpenRouter as unknown request fields.
+            kwargs.pop("keep_alive", None)
+            kwargs.pop("num_ctx", None)
     # A dedicated override can outlive a provider change in .env. Reject a
     # stale Ollama tag before metering/network rather than issuing repeated 400s.
     if use_openrouter and model_override and ":" in model_override and "/" not in model_override:
@@ -439,6 +463,8 @@ async def get_chat(
         "insightx_model": logged_model,
         "insightx_reasoning_effort": reasoning_effort if use_openrouter else None,
         "insightx_prefer_local": prefer_local,
+        "insightx_model_stage": model_stage,
+        "insightx_model_source": "stage_setting" if stage_pick else "default",
     }
 
     if use_openrouter:

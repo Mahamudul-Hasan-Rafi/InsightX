@@ -15,7 +15,16 @@ RelationshipType = Literal["many-to-one", "one-to-one", "many-to-many"]
 # Data-classification levels for a column. Mirrors the CHECK constraint on
 # ColumnAnnotation.sensitivity_tag in app/db/models/annotation.py — keep the
 # two in sync if this list ever changes.
-SensitivityTag = Literal["public", "internal", "confidential", "restricted"]
+#
+# Only the two levels that DO something remain (2026-11-02, migration 0033).
+# 'public' and 'internal' were removed: both behaved exactly like an unset tag
+# (no role needed, nothing masked), so they were labels without behaviour.
+SensitivityTag = Literal["confidential", "restricted"]
+
+# Levels removed in 0033. An annotation export written before then may still
+# carry them; ExportedColumn reads them as "not classified" (None) so such a
+# file keeps importing. Everything else outside SensitivityTag is still a 422.
+RETIRED_SENSITIVITY_TAGS = frozenset({"public", "internal"})
 
 # Data-quality flags (ORBHRM accuracy plan, Phase C1). Mirrors
 # app/db/models/annotation.py::DATA_QUALITY_FLAGS and the CHECK constraints in
@@ -284,6 +293,17 @@ class ExportedColumn(ColumnMetadata):
     # inside the handler's try, reported as a 502, after a `replace` DELETE has
     # already run in the same transaction.
     sensitivity_tag: Optional[SensitivityTag] = None
+
+    @field_validator("sensitivity_tag", mode="before")
+    @classmethod
+    def _retired_tag_means_unclassified(cls, value):
+        # A pre-0033 file may say 'public' or 'internal'. Both meant "no
+        # restriction", which is exactly what an unset tag means now, so the
+        # file imports with the tag cleared instead of failing as a 422.
+        if isinstance(value, str) and value.strip().lower() in RETIRED_SENSITIVITY_TAGS:
+            return None
+        return value
+
     # Format v2 (Phase C1) — human-authored, so portable. Absent in v1 files.
     data_quality_flag: Optional[DataQualityFlag] = None
     coverage_note:     Optional[str] = None

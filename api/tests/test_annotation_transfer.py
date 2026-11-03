@@ -573,6 +573,17 @@ def test_sensitivity_literal_matches_the_db_check():
     )
 
 
+def test_pre_0033_file_with_retired_levels_still_imports():
+    # 'public' / 'internal' were removed in migration 0033; an older export
+    # carrying them imports as "not classified" rather than failing.
+    from app.modules.annotations.schemas import ExportedColumn
+    for old in ("public", "internal", "Internal"):
+        assert ExportedColumn(column_name="C", sensitivity_tag=old).sensitivity_tag is None
+    assert ExportedColumn(column_name="C", sensitivity_tag="restricted").sensitivity_tag == "restricted"
+    with pytest.raises(ValidationError):
+        ExportedColumn(column_name="C", sensitivity_tag="secret")
+
+
 def test_relationship_type_literal_matches_the_db_check():
     assert set(get_args(RelationshipType)) == _check_values(
         TableRelationship, "chk_relationship_type"

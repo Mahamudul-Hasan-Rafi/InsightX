@@ -224,6 +224,9 @@ class Settings(BaseSettings):
     retrieval_hierarchical_fusion_enabled: bool = True
     retrieval_graph_first_enabled: bool = True
     retrieval_selective_context_enabled: bool = True
+    # Opt-in table-selection experiment: keep model choices ahead of graph
+    # components, then close rule/lookup and join dependencies before RRF fill.
+    retrieval_model_first_enabled: bool = False
     retrieval_plan_mode: Literal["off", "shadow", "active"] = "off"
     retrieval_plan_critic_enabled: bool = False
     retrieval_sufficiency_enabled: bool = False
@@ -294,7 +297,7 @@ class Settings(BaseSettings):
     retrieval_llm_rerank_enabled: bool = True
     # Ranked semantic tables, before required lookup/join/rule dependencies.
     # A soft target: required evidence must never be evicted to meet a number.
-    retrieval_table_top_k: int = Field(default=12, ge=1, le=12)
+    retrieval_table_top_k: int = Field(default=12, ge=1, le=32)
 
     # DATASOURCE QUERY RULES (m3_query_rules, migration 0024; module
     # app/modules/query_rules/). Character budget for the "### DATA SOURCE
@@ -336,6 +339,18 @@ class Settings(BaseSettings):
     # block's database and embedding work entirely and renders nothing.
     few_shot_enabled: bool = True
     known_mistakes_enabled: bool = True
+
+    # Curator-reviewed thumbs-down feedback (app/modules/feedback_review) in
+    # SQL prompts. A "known mistake" resolution writes a diagnosis to
+    # m3_known_mistakes and, optionally, a corrected SQL to nl_query_examples;
+    # while this is False the prompt readers (known_mistakes, few_shot and the
+    # column pruner's example floor) skip exactly those rows, so curators can
+    # review the queue without changing any user's prompt. Turn it on only
+    # after a paired before/after evaluation (api/eval/README.md). Query rules
+    # linked from a review are ordinary rules with their own enable switch
+    # and are NOT governed by this flag. Read at request time; restart after
+    # changing it (settings are read once per process).
+    reviewed_feedback_in_prompts_enabled: bool = False
 
     # PHASE 3 — prune COLUMNS out of the DDL, not just tables.
     #
@@ -669,6 +684,21 @@ class Settings(BaseSettings):
     # Critic errors/timeouts stay fail-open under every setting.
     critic_fail_final_action: Literal["execute", "warn", "block"] = "warn"
 
+    # Whether the two warning banners are written INTO the answer text
+    # (2026-11-02, product decision: both hidden). Only the visible prefix is
+    # controlled here — every check still runs, and its structured result is
+    # still returned and logged (`review_caveats`, `data_quality_caveats`), so
+    # nothing is lost for audit or grading.
+    #   narrative_show_review_caveats       "⚠ Unresolved reviewer concern(s)"
+    #       (semantic critic, critic_fail_final_action="warn"). The reviewer's
+    #       unproven objections read as errors to users and were mostly wrong.
+    #   narrative_show_data_quality_caveats "⚠ Data-quality caveat(s)" for
+    #       masked/stale/deprecated columns the SQL touched. The narrative model
+    #       is still told about them either way, so it does not present a masked
+    #       placeholder (e.g. base pay 1) as a real figure.
+    narrative_show_review_caveats: bool = False
+    narrative_show_data_quality_caveats: bool = False
+
     # HTTP timeout for Ollama calls (seconds).
     # Local 7B models on consumer GPUs take ~10-30s.
     # 13B models may need 60-120s on CPU.
@@ -946,8 +976,56 @@ class Settings(BaseSettings):
     intent_history_summary_chars: int = 200
 
     # Restore the context of a dependent SQL turn in one standalone question.
-    question_rewrite_timeout_seconds: float = 30.0
-    question_rewrite_max_tokens: int = 650
+    # 2026-10-29: 650 -> 2000 tokens and 30 -> 45 s because the resolver now
+    # defaults to a reasoning model (below); reasoning tokens count against the
+    # same output budget, and 650 left no room for the JSON after reasoning.
+    question_rewrite_timeout_seconds: float = 45.0
+    question_rewrite_max_tokens: int = 2000
+
+    # WHICH model resolves follow-ups (2026-10-29). The resolver used the
+    # conversational gate's lightweight model; it now defaults to the tenant's
+    # strongest configured purpose ("sql") at medium reasoning, because one
+    # wrong standalone/resolved decision silently drops earlier constraints
+    # for the whole turn. Unmeasured on the leak benchmark: to roll back, set
+    # QUESTION_RESOLVER_PURPOSE=narrative,
+    # QUESTION_RESOLVER_MODEL=google/gemini-2.5-flash and
+    # QUESTION_RESOLVER_REASONING_EFFORT=low.
+    question_resolver_purpose: Literal["sql", "narrative"] = "sql"
+    # "" = the tenant's configured model for question_resolver_purpose.
+    question_resolver_model: str = ""
+    question_resolver_reasoning_effort: Literal["low", "medium", "high"] = "medium"
+    # How many completed exchanges the RESOLVER reads (2026-10-29). Only the
+    # resolver: chat loads this many, but every other stage keeps the existing
+    # three-exchange `messages` window, byte-identical to before.
+    question_resolver_history_turns: int = Field(default=5, ge=1, le=10)
+    # A turn the classifier called new_topic but whose wording narrows an
+    # earlier request ("only", "just", "of them", a bracketed column list) is
+    # still REVIEWED by the resolver against history before it may stand
+    # alone. Off restores the previous independent-turn bypass.
+    question_resolver_review_refinements: bool = True
+
+    # Whether intent/rewrite_validation.py may REJECT a resolver rewrite
+    # (2026-11-02). DEFAULT OFF: its checks still run on every rewrite, but a
+    # failure is only logged (diagnostics event
+    # `question_rewrite_validation_advisory`) and the resolver's question is
+    # used as written.
+    #
+    # WHY OFF. The checks are word patterns over free English, and they turned
+    # correct rewrites into "which person do you mean?" for a person named in
+    # the previous turn — twice in one day, through two different rules, on
+    # ORBHRM ("Can you rank his late days count compared to all other
+    # employees?"): the name rule read the sentence-initial verb as part of the
+    # name ("Rank Ashiqur Rahman Ashik's"), and the pronoun rule refused "…
+    # including Ashiqur Rahman Ashik, so his late days count…", where "his"
+    # plainly refers to the name beside it. The repair attempt cannot help:
+    # the model's question was right, so it returns it unchanged and the turn
+    # fails. The resolver's own output was correct every time.
+    #
+    # The advisory log is the measurement: if it ever records a genuinely
+    # invented number, ID or person, that is the evidence for turning the
+    # rules it fired on back on. Set QUESTION_REWRITE_VALIDATION_ENFORCED=true
+    # to restore rejection exactly as before.
+    question_rewrite_validation_enforced: bool = False
 
     # Run the resolver at all. Off = the pre-resolver behaviour: the raw request
     # and its scoped history go straight to SQL generation, which then resolves

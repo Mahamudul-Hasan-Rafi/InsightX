@@ -104,6 +104,31 @@ async def syntax_validator_node(
 
     if result.is_valid:
         db: AsyncSession = config["configurable"]["db"]
+
+        # ── Restricted columns: checked FIRST, and terminal (2026-11-02) ──
+        # A restricted column is left out of the DDL the model sees, so the
+        # column-existence check below would call it a column the model
+        # INVENTED and send the question back for regeneration. The model then
+        # wrote around it — measured: `... WHERE 1 = 0`, "0 employees" for a
+        # blood-group question. Product decision: when generated SQL names a
+        # restricted column the caller is not cleared for, stop and say so,
+        # naming the data in plain words ("blood group"). No regeneration.
+        # error_message makes route_syntax end the turn without a retry.
+        from app.modules.nl_query.column_governance import check_restricted_reference
+        refusal = await check_restricted_reference(
+            result.sql, engine=engine,
+            datasource_id=state["datasource_id"], schema_name=state["schema_name"],
+            tenant_id=state["tenant_id"], db=db, clearance=Clearance.from_state(state),
+        )
+        if refusal:
+            return {
+                "syntax_passed": False,
+                "syntax_error": refusal,
+                "error_message": refusal,
+                "error_kind": "permission",
+                "columns": [], "rows": [], "row_count": 0,
+            }
+
         from app.modules.nl_query.hierarchical_retrieval import any_generation_retry, generation_context_mode
         context_options = {}
         mode = generation_context_mode(state)

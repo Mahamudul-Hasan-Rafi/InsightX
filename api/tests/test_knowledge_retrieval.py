@@ -238,7 +238,8 @@ async def test_negative_application_status_alone_is_not_a_topic():
 async def test_exact_generic_headcount_precedent_is_preserved(fresh_policy):
     db = DB([], [example("How many employees?", "SELECT COUNT(*) FROM employees")])
     block = await fetch_examples(db, " HOW many employees? ", tables=["employees"])
-    assert "COUNT(*)" in block and "FROM employees" in block
+    # Shown schema-qualified since 2026-10-30, like the DDL (clean_example_sql).
+    assert "COUNT(*)" in block and "FROM ORBHRM.employees" in block
 
 
 @pytest.mark.anyio
@@ -246,3 +247,102 @@ async def test_exact_generic_headcount_diagnostic_is_preserved():
     db = DB([mistake("How many employees?", "SELECT bad FROM employees")])
     block = await fetch_mistakes(db, " HOW many employees? ", tables=["employees"])
     assert "ORA-00904" in block
+
+
+# ── Relevance gate (2026-10-30) ──────────────────────────────────────────────
+# An example is dropped only when its question is dissimilar (< 0.40) AND it
+# shares no non-hub table with the question's own tables. See few_shot.py.
+
+def _embed(monkeypatch, sims):
+    """Embeddings whose cosine with the question equals each value in `sims`."""
+    import math
+    vectors = [[1.0, 0.0]] + [[s, math.sqrt(max(0.0, 1 - s * s))] for s in sims]
+    embed = AsyncMock()
+    embed.aembed_documents.return_value = vectors
+    monkeypatch.setattr(few, "get_embeddings", AsyncMock(return_value=embed))
+    return embed
+
+
+@pytest.mark.anyio
+async def test_generic_status_word_alone_is_not_a_topic(fresh_policy):
+    """The reported case: an education question was shown a bonus example."""
+    db = DB([], [example("List all bonus payments made to employee 000032, with amount and posting status.",
+                         "SELECT PYBNSAMT FROM PYBNSDTL")])
+    block = await fetch_examples(db, "Tell me about Mahamudul Hasan's educational status?",
+                                 tables=["PYEMPMAS", "PYPRFMAS", "PYBNSDTL"])
+    assert block == ""
+
+
+@pytest.mark.anyio
+async def test_lone_dissimilar_example_without_shared_table_is_dropped(fresh_policy, monkeypatch):
+    """A lone eligible example used to be returned with no similarity check."""
+    _embed(monkeypatch, [0.30])
+    db = DB([], [example("Late arrival bonus payments", "SELECT * FROM PYBNSDTL")])
+    block = await few.fetch_few_shot_examples(DS, "ORBHRM", "tenant", "How many late arrivals?", db,
+                                              ["PYATNYER", "PYBNSDTL"], anchor_tables=["PYATNYER"])
+    assert block == ""
+
+
+@pytest.mark.anyio
+async def test_similar_example_is_kept_without_shared_table(fresh_policy, monkeypatch):
+    _embed(monkeypatch, [0.55])
+    db = DB([], [example("Late arrival bonus payments", "SELECT * FROM PYBNSDTL")])
+    block = await few.fetch_few_shot_examples(DS, "ORBHRM", "tenant", "How many late arrivals?", db,
+                                              ["PYATNYER", "PYBNSDTL"], anchor_tables=["PYATNYER"])
+    assert "PYBNSDTL" in block
+
+
+@pytest.mark.anyio
+async def test_shared_question_table_keeps_a_dissimilar_example(fresh_policy, monkeypatch):
+    """Table evidence alone is enough: no embedding call is even needed."""
+    embed = _embed(monkeypatch, [0.10])
+    block = await fetch_examples(DB([], [example("Late arrivals per division")]))
+    assert "PYATNYER" in block
+    embed.aembed_documents.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_hub_table_is_not_table_evidence(fresh_policy, monkeypatch):
+    """A table read by half the pool (an employee master) proves nothing."""
+    pool = [example(f"Late employees pattern {i}", "SELECT * FROM PYEMPMAS JOIN PYATNYER ON 1=1") for i in range(5)]
+    pool.append(example("Late employees bonus", "SELECT * FROM PYEMPMAS JOIN PYBNSDTL ON 1=1"))
+    # Scores: the five attendance examples are similar, the bonus one is not.
+    _embed(monkeypatch, [0.8, 0.8, 0.8, 0.8, 0.8, 0.2])
+    block = await few.fetch_few_shot_examples(
+        DS, "ORBHRM", "tenant", "How many late employees?", DB([], pool),
+        ["PYEMPMAS", "PYATNYER", "PYBNSDTL"], anchor_tables=["PYEMPMAS", "PYATNYER"])
+    assert "PYBNSDTL" not in block and "PYATNYER" in block
+
+
+@pytest.mark.anyio
+async def test_embedding_outage_disables_the_floor(fresh_policy, monkeypatch):
+    """Fail open to the old behaviour rather than dropping on a missing score."""
+    monkeypatch.setattr(few, "get_embeddings", AsyncMock(side_effect=RuntimeError("embed outage")))
+    db = DB([], [example("Late arrival bonus payments", "SELECT * FROM PYBNSDTL")])
+    block = await few.fetch_few_shot_examples(DS, "ORBHRM", "tenant", "How many late arrivals?", db,
+                                              ["PYATNYER", "PYBNSDTL"], anchor_tables=["PYATNYER"])
+    assert "PYBNSDTL" in block
+
+
+@pytest.mark.anyio
+async def test_without_any_table_information_the_gate_is_off(fresh_policy, monkeypatch):
+    embed = _embed(monkeypatch, [0.05])
+    db = DB([], [example("Late arrival bonus payments", "SELECT * FROM PYBNSDTL")])
+    block = await few.fetch_few_shot_examples(DS, "ORBHRM", "tenant", "How many late arrivals?", db, None)
+    assert "PYBNSDTL" in block
+    embed.aembed_documents.assert_not_awaited()
+
+
+@pytest.mark.parametrize("sql,expected", [
+    ("SELECT a FROM PYBNSDTL", "FROM ORBHRM.PYBNSDTL"),
+    ("SELECT a FROM ORBHRM.PYBNSDTL", "FROM ORBHRM.PYBNSDTL"),
+    ("WITH x AS (SELECT a FROM T) SELECT a FROM x", "FROM ORBHRM.T"),
+    ("SELECT SYSDATE FROM DUAL", "FROM DUAL"),
+])
+def test_examples_are_shown_schema_qualified(sql, expected):
+    from app.modules.nl_query.knowledge_base.example_selection import clean_example_sql
+    shown = clean_example_sql(sql, "oracle", schema_name="ORBHRM")
+    assert expected in shown
+    assert "ORBHRM.x" not in shown and "ORBHRM.DUAL" not in shown
+    # Without a schema the text is unchanged apart from formatting.
+    assert "ORBHRM" not in clean_example_sql("SELECT a FROM PYBNSDTL", "oracle")

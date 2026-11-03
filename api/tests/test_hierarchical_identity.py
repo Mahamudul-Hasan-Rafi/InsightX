@@ -107,7 +107,7 @@ async def test_manual_save_preserves_tracking_on_structured_only_patch(monkeypat
         data_quality_flag="stale", coverage_note="table coverage", needs_review=True,
         is_stale=False, **{name: None for name in TABLE_FIELDS})
     column = SimpleNamespace(annotation=" human column prose ", pii_flag=True,
-        sensitivity_tag="internal", data_quality_flag="stale", coverage_note="column coverage",
+        sensitivity_tag="confidential", data_quality_flag="stale", coverage_note="column coverage",
         needs_review=True, is_stale=False, data_type="NUMBER", last_verified_at="unchanged",
         table_annotation_id="parent", **{name: None for name in COLUMN_FIELDS})
     db = SimpleNamespace(execute=AsyncMock(side_effect=[
@@ -123,7 +123,7 @@ async def test_manual_save_preserves_tracking_on_structured_only_patch(monkeypat
     assert table.grain == "one row per employee" and column.unit == "days"
     assert table.description == ("Updated prose" if legacy_edit else " human table prose ")
     assert column.annotation == ("Updated prose" if legacy_edit else " human column prose ")
-    assert column.pii_flag and column.sensitivity_tag == "internal"
+    assert column.pii_flag and column.sensitivity_tag == "confidential"
     assert table.data_quality_flag == column.data_quality_flag == "stale"
     assert table.coverage_note == "table coverage" and column.coverage_note == "column coverage"
     assert not table.is_stale and not column.is_stale

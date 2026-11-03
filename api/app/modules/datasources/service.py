@@ -79,6 +79,25 @@ async def _run_live_schema_op(engine: str, coro):
     """
     try:
         return await coro
+    except TimeoutError as exc:
+        # A timeout here is NOT a connection-attempt timeout, which is all
+        # classify_error knows how to describe ("timed out after 10 seconds"
+        # for any message containing "timeout"). Two kinds reach this point:
+        #   - the pool's own acquire timeout, whose message we wrote ourselves
+        #     in datasource_pool._acquire_message and which already names the
+        #     right cause (busy pool vs. unreachable server) — show it as is;
+        #   - an asyncio.wait_for deadline in schema_inspector, which carries
+        #     an EMPTY message, so the user previously got nothing useful.
+        # (On Python 3.11+ asyncio.TimeoutError IS TimeoutError, so this one
+        # clause covers both.)
+        logger.warning(
+            "Live schema operation timed out (engine=%s): %s", engine, exc or "deadline",
+        )
+        raise DatasourceConnectionError(
+            str(exc)
+            or "The database did not answer in time. It may be busy or slow to "
+               "reach; try again in a moment."
+        ) from exc
     except Exception as exc:
         classified = classify_error(engine, exc)
         logger.exception(

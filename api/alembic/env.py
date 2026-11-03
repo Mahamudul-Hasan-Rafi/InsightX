@@ -69,6 +69,27 @@ _MD_CONSTRAINT_NAMES = {
 }
 
 
+# Columns that exist in the database but are deliberately NOT mapped on their
+# ORM model, so autogenerate must never propose dropping them. The thumbs-down
+# detail (0030) is written through a Core construct only, because a mapped
+# nullable column is named in every ORM INSERT — see NL_QUERY_FEEDBACK in
+# app/db/models/nl_query.py.
+_CORE_ONLY_COLUMNS = {
+    ("nl_query_history", "feedback_reasons"),
+    ("nl_query_history", "feedback_comment"),
+    ("nl_query_history", "feedback_at"),
+    # 0031 — curator review of thumbs-down feedback (app/modules/feedback_review/).
+    ("nl_query_history", "feedback_review_status"),
+    ("nl_query_history", "feedback_reviewed_by"),
+    ("nl_query_history", "feedback_reviewed_at"),
+    ("nl_query_history", "feedback_review_note"),
+    ("nl_query_history", "feedback_review_refs"),
+    # 0032 — per-stage model choices (app/core/llm_stages.py); every LLM call
+    # reads TenantModelConfig, so the column must stay unmapped.
+    ("tenant_model_config", "stage_models"),
+}
+
+
 def include_name(name, type_, parent_names):
     # Reflect only the public schema — keeps Apache AGE's `ag_catalog` out of diffs.
     if type_ == "schema":
@@ -85,6 +106,8 @@ def include_object(obj, name, type_, reflected, compare_to):
     # Never DROP raw objects that exist in the DB but not in the ORM metadata
     # (reflected + no metadata counterpart) — e.g. the pgvector HNSW index.
     if reflected and compare_to is None:
+        if type_ == "column" and (obj.table.name, name) in _CORE_ONLY_COLUMNS:
+            return False
         if type_ == "index" and name not in _MD_INDEX_NAMES:
             return False
         if type_ in ("unique_constraint", "check_constraint") and name not in _MD_CONSTRAINT_NAMES:

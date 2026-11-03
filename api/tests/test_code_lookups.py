@@ -192,6 +192,16 @@ def test_lookup_sql_keeps_null_parents_for_a_hierarchy_and_applies_every_filter(
     assert sql.startswith('SELECT "P", "C", "C"')  # label falls back to the code
 
 
+def test_lookup_sql_is_schema_qualified_on_postgresql_only():
+    # PostgreSQL sets no search_path, so a bare name resolved to public and the
+    # group read failed ("relation code_value_view does not exist").
+    src = {"schema_name": "erp", "table_name": "code_value_view", "discriminator_column": "code_group",
+           "code_column": "code_id", "label_column": "code_label"}
+    assert 'FROM "erp"."code_value_view" WHERE' in build_lookup_sql(src, "postgresql")
+    # Oracle keeps the unqualified name: its executor sets CURRENT_SCHEMA.
+    assert 'FROM "code_value_view" WHERE' in build_lookup_sql({**src, "schema_name": "ERP"}, "oracle")
+
+
 def test_category_lookup_sql_is_unchanged_for_a_legacy_declaration():
     sql = build_lookup_sql({"table_name": "PYCODMAS", "discriminator_column": "PYHDRCDE",
                             "code_column": "PYSOFCDE", "label_column": "PYCODDES",

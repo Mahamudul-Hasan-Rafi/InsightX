@@ -138,6 +138,7 @@ async def make_retrieval_plan(question, tenant_id, db, *, topic_question=None, d
 
     async def invoke():
         llm = await get_chat(purpose="sql", tenant_id=tenant_id, db=db,
+                             model_stage="query_planner",   # Settings modal choice, if any
                              temperature=0, num_predict=2048,
                              format=RetrievalPlan.model_json_schema(),
                              extra_kwargs={"max_retries": 0})

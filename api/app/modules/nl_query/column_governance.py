@@ -13,15 +13,14 @@ generated SQL, returned in result rows, plotted into charts and printed into
 exported PDFs — identically to a column tagged `public`. The classification a
 compliance reviewer saw in the UI corresponded to no behaviour whatsoever.
 
-THE POLICY — FOUR TIERS, PLUS AN ORTHOGONAL PII FLAG
+THE POLICY — TWO LEVELS, PLUS AN ORTHOGONAL PII FLAG
 ────────────────────────────────────────────────────
 `sensitivity_tag` is a ladder; `pii_flag` is a separate axis crossing it.
 
-  unset / 'public' / 'internal'   NO ENFORCEMENT
-      'internal' means "visible to any authenticated user of the platform",
-      which — since every caller is authenticated — is the same as no
-      restriction. It is a deliberate, documented no-op: a label for humans,
-      recorded here so nobody has to wonder whether it does something.
+  unset                           NO ENFORCEMENT
+      'public' and 'internal' used to sit here too. Both behaved exactly like
+      an unset tag, so they were removed on 2026-11-02 (migration 0033 turned
+      every such tag into NULL); a column now either needs a role or does not.
 
   'confidential'                  VALUES REDACTED, COLUMN USABLE
       The model sees it and SQL may reference it — filter, join, GROUP BY,
@@ -43,9 +42,10 @@ would break ordinary analysis to no benefit, since the answer is an aggregate.
 
 CLEARANCE
 ─────────
-Two Keycloak roles lift the two boundaries per caller — see
-app/core/clearance.py, including why `insightx-admin` deliberately does NOT
-grant them.
+Two per-datasource Keycloak roles lift the two boundaries per caller —
+`{ds}:column:confidential:read` and `{ds}:column:restricted:read`. Each unlocks
+its own level completely; `insightx-admin` holds both. See
+app/core/clearance.py.
 
 WHY THREE ENFORCEMENT LAYERS, NOT ONE
 ──────────────────────────────────────
@@ -91,7 +91,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Optional
+from typing import Any, Optional
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -101,11 +101,9 @@ from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-# The four values of the CHECK constraint on column_annotations.sensitivity_tag,
-# now with behaviour attached. Named constants rather than literals so a typo is
+# The two values of the CHECK constraint on column_annotations.sensitivity_tag,
+# with behaviour attached. Named constants rather than literals so a typo is
 # an ImportError instead of a silently ungoverned column.
-TIER_PUBLIC = "public"
-TIER_INTERNAL = "internal"
 TIER_CONFIDENTIAL = "confidential"
 TIER_RESTRICTED = "restricted"
 
@@ -238,16 +236,20 @@ def build_governance(
         is_restricted = tag == TIER_RESTRICTED
         is_confidential = tag == TIER_CONFIDENTIAL
 
-        # data:restricted:read makes the column visible and nameable. It does
-        # NOT make its values readable — that needs the confidential grant too,
-        # which is why the mask branch below still considers it.
-        blocks = is_restricted and not cl.restricted
-        if blocks:
-            restricted.setdefault(table, set()).add(col)
+        if is_restricted:
+            # A restricted column is governed by the restricted role ALONE
+            # (2026-11-01): without it the column is hidden and refused, and
+            # also masked as a backstop for `SELECT *`; with it the column is
+            # fully readable — including when it is PII-flagged as well, since
+            # restricted is the higher level.
+            if not cl.restricted:
+                restricted.setdefault(table, set()).add(col)
+                masked.setdefault(table, set()).add(col)
+            continue
 
         # pii_flag is orthogonal to the tier and forces at-least-confidential
         # treatment whatever the tag says — including no tag at all.
-        if (is_confidential or pii or is_restricted) and not cl.confidential:
+        if (is_confidential or pii) and not cl.confidential:
             masked.setdefault(table, set()).add(col)
 
     return ColumnGovernance(
@@ -271,6 +273,136 @@ def hide_restricted_columns(clearance: Optional[Clearance] = None) -> bool:
         return False
     return not (clearance and clearance.restricted)
 
+
+
+def restricted_refusal_message(labels: list[str]) -> str:
+    """
+    The one message a caller sees when a query names a restricted column they
+    are not cleared for. Product wording (2026-11-02), e.g.:
+      "This question needs data you aren't cleared to see (blood group).
+       Ask your administrator for access."
+    """
+    shown = ", ".join(labels) if labels else "restricted data"
+    return (
+        f"This question needs data you aren't cleared to see ({shown}). "
+        f"Ask your administrator for access."
+    )
+
+
+def _label_from_synonyms(synonyms: Any) -> str:
+    """First curated synonym, e.g. ["blood group, blood type"] -> "blood group"."""
+    if isinstance(synonyms, str):
+        synonyms = [synonyms]
+    for entry in synonyms or []:
+        # Stewards sometimes type several synonyms into one chip, comma-separated.
+        first = str(entry).split(",")[0].strip()
+        if first:
+            return first
+    return ""
+
+
+async def restricted_column_labels(
+    refs: list[str],
+    governance: ColumnGovernance,
+    *,
+    datasource_id: str,
+    schema_name: str,
+    tenant_id: str,
+    db: AsyncSession,
+) -> list[str]:
+    """
+    Human labels for the restricted columns a query named, for the refusal
+    message: the column's first curated synonym ("blood group"), else the
+    column name itself. One indexed read. Never raises — on any failure the
+    raw column names are used, because the refusal itself must still happen.
+
+    `refs` are bare column names as find_restricted_columns returns them; the
+    governance object says which tables they are restricted on, so a
+    same-named public column elsewhere is not looked up.
+    """
+    wanted = {r.lower() for r in refs}
+    pairs = sorted(
+        (table, col) for table, cols in governance.restricted.items()
+        for col in cols if col in wanted
+    )
+    labels: dict[str, str] = {}
+    if pairs and db is not None:
+        try:
+            async with db.begin_nested():
+                rows = (await db.execute(
+                    text("""
+                        SELECT lower(table_name) AS t, lower(column_name) AS c, synonyms
+                        FROM column_annotations
+                        WHERE datasource_id = :ds_id AND tenant_id = :tid
+                          AND schema_name = :schema
+                          AND lower(column_name) = ANY(:cols)
+                    """),
+                    {"ds_id": str(uuid.UUID(datasource_id)), "tid": tenant_id,
+                     "schema": schema_name, "cols": sorted({c for _, c in pairs})},
+                )).mappings().all()
+            for row in rows:
+                if (row["t"], row["c"]) in pairs and row["c"] not in labels:
+                    label = _label_from_synonyms(row["synonyms"])
+                    if label:
+                        labels[row["c"]] = label
+        except Exception:
+            logger.warning("Could not read labels for restricted columns", exc_info=True)
+    # One label per column, in the order the query named them; duplicates
+    # (two columns sharing a synonym) collapse.
+    out: list[str] = []
+    for ref in refs:
+        label = labels.get(ref.lower(), ref)
+        if label not in out:
+            out.append(label)
+    return out
+
+
+async def check_restricted_reference(
+    sql: str,
+    *,
+    engine: str,
+    datasource_id: str,
+    schema_name: str,
+    tenant_id: str,
+    db: AsyncSession,
+    clearance: Optional[Clearance],
+) -> Optional[str]:
+    """
+    The deterministic restricted-column gate on generated or typed SQL.
+
+    Returns the refusal message when `sql` names a restricted column the caller
+    is not cleared for, else None. Terminal by design (2026-11-02 product
+    decision): the caller stops the turn and shows the message; it never asks
+    the model to regenerate around the column.
+
+    SQL that cannot be parsed for this check is refused too (fails closed, see
+    sql_validator.find_restricted_columns).
+    """
+    from app.modules.nl_query.sql_validator import find_restricted_columns
+
+    governance = await load_governance(
+        datasource_id=datasource_id, schema_name=schema_name,
+        tenant_id=tenant_id, db=db, clearance=clearance,
+    )
+    if not governance.restricted:
+        return None
+    try:
+        refs = find_restricted_columns(sql, governance.is_restricted_column, engine=engine)
+    except ValueError:
+        logger.warning("Could not parse SQL for the restricted-column check; refusing.")
+        return (
+            "The generated query could not be verified against this data "
+            "source's column access rules and was not run. Please rephrase "
+            "your question."
+        )
+    if not refs:
+        return None
+    logger.warning("Blocked restricted-column query: %s", refs)
+    labels = await restricted_column_labels(
+        refs, governance, datasource_id=datasource_id, schema_name=schema_name,
+        tenant_id=tenant_id, db=db,
+    )
+    return restricted_refusal_message(labels)
 
 
 async def load_governance(
@@ -400,11 +532,14 @@ def mask_rows(
         # column renamed inside a CTE and selected again outside it — escaped
         # masking (governance holds `name`, the result says `x`). The origins
         # (sql_validator.map_output_origins) name the SOURCE column. This only
-        # ever ADDS masking: if the origins say mask, mask; otherwise the
-        # existing name-based rungs still decide, unchanged.
-        origins = (column_origins or {}).get((name or "").lower())
-        if origins and any(governance.origin_should_mask(t, c) for t, c in origins):
-            return True
+        # originally only ADDED masking. Precise scope-aware origins are now
+        # authoritative; unresolved origins retain the conservative fallback.
+        key = (name or "").lower()
+        if column_origins is not None and key in column_origins:
+            # A resolved origin is authoritative, including a constant/count
+            # with no value column. Unknown lineage carries ANY_COLUMN and
+            # remains conservative; parse failures retain the fallback below.
+            return any(governance.origin_should_mask(t, c) for t, c in column_origins[key])
         sources = (column_sources or {}).get((name or "").lower())
         if sources:
             return any(governance.should_mask(name, t) for t in sources)

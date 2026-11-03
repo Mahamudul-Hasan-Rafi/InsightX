@@ -89,9 +89,14 @@ def build_lookup_sql(source: dict[str, Any], engine: str) -> str:
     Row filters (0026: a list, AND-ed; the legacy single pair still read) are
     a quoted identifier plus a validated literal — never raw SQL.
     """
-    from app.modules.code_domains.data_browser import effective_row_filters
+    from app.modules.code_domains.data_browser import effective_row_filters, table_ref
 
-    tbl = quote_ident(source["table_name"], engine)
+    # Same FROM target as the data browser: PostgreSQL/MSSQL are schema-
+    # qualified (their executors set no search_path / default schema, so a
+    # bare name resolved to public / dbo and every group read on a non-default
+    # schema failed with "relation does not exist" — measured on ERP Benchmark,
+    # schema erp, 2026-11-02). Oracle stays unqualified, byte-identical to before.
+    tbl = table_ref(engine, source.get("schema_name"), source["table_name"])
     code = quote_ident(source["code_column"], engine)
     hierarchy = bool(source.get("parent_column")) and not source.get("discriminator_column")
     group = quote_ident(source["parent_column"] if hierarchy else source["discriminator_column"], engine)

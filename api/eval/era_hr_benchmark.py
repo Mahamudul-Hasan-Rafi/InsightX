@@ -306,7 +306,9 @@ def stage_records(state: dict, latency_ms: float) -> list[dict]:
          "trace_rows": len(state.get("retrieval_trace") or [])},
         {"stage": "query_rules",
          "applied": [r.get("title") for r in (state.get("query_rules_applied") or [])],
-         "dropped": [r.get("title") for r in (state.get("query_rules_dropped") or [])]},
+         "dropped": [r.get("title") for r in (state.get("query_rules_dropped") or [])],
+         # Question-triggered rules the model's rule selection left out.
+         "omitted": state.get("query_rules_omitted") or []},
         {"stage": "sql_generation", "model": state.get("sql_model"),
          "prompt_chars": comp.get("total"), "composition": comp,
          "extracted_sql": (state.get("generated_sql") or "").strip()},
@@ -421,6 +423,17 @@ async def one_case(case, cfg, db, out_dir: Path):
 # them. `query_rules_max_chars = 0` drops every rule because the renderer keeps
 # whole rules only, never a partial one.
 _ARMS: dict[str, dict] = {
+    # Paired table-selection comparison: all other tenant configuration,
+    # metadata, models and SQL/critic behavior remain identical.
+    "table_control_12": {"retrieval_model_first_enabled": False,
+                         "retrieval_table_top_k": 12},
+    "table_model_first_14": {"retrieval_model_first_enabled": True,
+                             "retrieval_table_top_k": 14},
+    # Same policy with two fewer RRF filler slots (2026-10-29). Required
+    # tables are never cut; H13 is the case whose needed tables arrived only
+    # as filler at positions 13-14 in the pre-rule-selection 14-table run.
+    "table_model_first_12": {"retrieval_model_first_enabled": True,
+                             "retrieval_table_top_k": 12},
     # ── query-requirements planner A/B (2026-10-26) ────────────────────────
     #
     # The ONLY difference is whether query_requirements calls the LLM to

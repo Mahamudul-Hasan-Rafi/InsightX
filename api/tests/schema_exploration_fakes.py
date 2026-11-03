@@ -351,9 +351,9 @@ def user_with(tables: Optional[list[str]] = None, *, admin=False, ds=True, restr
     for t in tables or []:
         client_roles.append(f"{DS_NAME}:table:{t}:read")
     if restricted:
-        client_roles.append("data:restricted:read")
+        client_roles.append(f"{DS_NAME}:column:restricted:read")
     if confidential:
-        client_roles.append("data:confidential:read")
+        client_roles.append(f"{DS_NAME}:column:confidential:read")
     return {"id": "u1", "tenant_id": TENANT, "roles": ["insightx-admin"] if admin else [], "client_roles": client_roles}
 
 

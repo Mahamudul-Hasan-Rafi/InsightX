@@ -237,7 +237,8 @@ def test_lookup_declaration_names_only_visible_columns():
                # Label column is restricted: a declaration must not reveal it.
                {"table_name": "CUSTOMER", "code_column": "CUST_ID", "label_column": "NID",
                 "discriminator_column": None, "parent_column": None}]
-    resp, _, get_chat = _explore(question="what does REGION contain and where are customers?",
+    resp, _, get_chat = _explore(user=user_with(["REGION", "CUSTOMER"]),
+                                 question="what does REGION contain and where are customers?",
                                  db=_world(lookups=lookups), replies=[good_reply(
         tables=[{"table_name": "REGION", "purpose": "", "relevance": "supporting", "columns": []},
                 {"table_name": "CUSTOMER", "purpose": "", "relevance": "primary", "columns": []}],
@@ -288,7 +289,7 @@ def test_a_join_on_a_restricted_column_is_hidden_without_clearance():
         {"from_table": "ACCOUNTS", "from_column": "CUST_ID", "to_table": "CUSTOMER", "to_column": "NID",
          "relationship_type": "many-to-one", "discovery_method": "manual", "join_condition": None},
     ]
-    keys = {(e.to_table, e.to_column) for e in _edges(user_with(admin=True), _world(relationships=rels))}
+    keys = {(e.to_table, e.to_column) for e in _edges(user_with(list(TABLES)), _world(relationships=rels))}
     assert ("CUSTOMER", "NID") not in keys
     keys = {(e.to_table, e.to_column) for e in _edges(user_with(admin=True, restricted=True), _world(relationships=rels))}
     assert ("CUSTOMER", "NID") in keys
@@ -331,7 +332,7 @@ def test_a_curated_condition_naming_a_hidden_column_drops_the_whole_edge():
          "relationship_type": "many-to-one", "discovery_method": "manual",
          "join_condition": "ACCOUNTS.CUST_ID = CUSTOMER.CUST_ID AND CUSTOMER.NID IS NOT NULL"},
     ]
-    assert not any(e.to_table == "CUSTOMER" for e in _edges(user_with(admin=True), _world(relationships=rels)))
+    assert not any(e.to_table == "CUSTOMER" for e in _edges(user_with(list(TABLES)), _world(relationships=rels)))
     assert any(e.to_table == "CUSTOMER"
                for e in _edges(user_with(admin=True, restricted=True), _world(relationships=rels)))
 

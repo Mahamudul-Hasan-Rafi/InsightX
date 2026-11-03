@@ -29,12 +29,20 @@ interface Props {
   ariaLabel?: string;
 }
 
-/** Newline-separated draft text -> chips (blank lines dropped). */
+/** Normalize stored or pasted values before using their text as React keys. */
+function uniqueChips(values: string[]): string[] {
+  const seen = new Set<string>();
+  return values.map((value) => value.trim()).filter((value) => {
+    const key = value.toLowerCase();
+    if (!value || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/** Newline-separated draft text -> chips (blank and duplicate lines dropped). */
 export function linesToChips(text: string): string[] {
-  return (text || "")
-    .split("\n")
-    .map((s) => s.trim())
-    .filter(Boolean);
+  return uniqueChips((text || "").split("\n"));
 }
 
 /** Chips -> newline-separated draft text. */
@@ -52,6 +60,7 @@ export default function ChipInput({
   ariaLabel,
 }: Props) {
   const [draft, setDraft] = useState("");
+  const visibleChips = uniqueChips(value);
 
   /** Add one or more raw entries, skipping blanks and case-insensitive duplicates. */
   function add(raw: string) {
@@ -60,7 +69,7 @@ export default function ChipInput({
       .map((s) => s.trim().slice(0, maxLength))
       .filter(Boolean);
     if (!parts.length) return;
-    const next = [...value];
+    const next = [...visibleChips];
     for (const p of parts) {
       if (next.length >= maxItems) break;
       if (!next.some((v) => v.toLowerCase() === p.toLowerCase())) next.push(p);
@@ -75,21 +84,21 @@ export default function ChipInput({
       e.preventDefault();
       e.stopPropagation();
       add(draft);
-    } else if (e.key === "Backspace" && !draft && value.length) {
-      onChange(value.slice(0, -1));
+    } else if (e.key === "Backspace" && !draft && visibleChips.length) {
+      onChange(visibleChips.slice(0, -1));
     }
   }
 
   return (
     <div className={`chip-input${disabled ? " disabled" : ""}`}>
-      {value.map((chip) => (
+      {visibleChips.map((chip) => (
         <span key={chip} className="chip">
           {chip}
           {!disabled && (
             <button
               type="button"
               className="chip-x"
-              onClick={() => onChange(value.filter((v) => v !== chip))}
+              onClick={() => onChange(visibleChips.filter((v) => v !== chip))}
               aria-label={`Remove ${chip}`}
             >
               <Icon name="x" size={10} />
@@ -97,10 +106,10 @@ export default function ChipInput({
           )}
         </span>
       ))}
-      {!disabled && value.length < maxItems && (
+      {!disabled && visibleChips.length < maxItems && (
         <input
           value={draft}
-          placeholder={value.length ? "" : placeholder}
+          placeholder={visibleChips.length ? "" : placeholder}
           aria-label={ariaLabel}
           onChange={(e) => {
             // A pasted list arrives in one change event — split it straight away.

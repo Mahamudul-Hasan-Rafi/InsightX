@@ -36,6 +36,41 @@ from pydantic import BaseModel, Field, field_validator
 Provider = Literal["ollama", "openrouter"]
 
 
+# ── Per-stage model choices (2026-11-01, migration 0032) ──────────────────
+# Stage ids and their defaults live in app/core/llm_stages.py.
+
+class StageModelChoice(BaseModel):
+    """An admin's choice for one pipeline stage."""
+    provider: Provider
+    model:    str = Field(..., min_length=1, max_length=200)
+
+    @field_validator("model")
+    @classmethod
+    def _strip(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("A model name is required.")
+        return v
+
+
+class StageDefault(BaseModel):
+    """What a stage uses when no choice is stored (the Settings modal preselects it)."""
+    provider:      Provider
+    model:         str
+    follows:       str          # the borrowed slot: sql | narrative | annotation
+    follows_label: str
+    # "server_setting" = a model name in the server's .env decides;
+    # "slot" = the borrowed Settings slot decides (and changes with it).
+    source:        Literal["server_setting", "slot"]
+
+
+class StageInfo(BaseModel):
+    id:          str
+    label:       str
+    description: str
+    default:     StageDefault
+
+
 class ModelConfigResponse(BaseModel):
     """Effective model config for the caller's tenant."""
 
@@ -71,6 +106,15 @@ class ModelConfigResponse(BaseModel):
     # Settings modal can render its banner without a second round trip.
     monthly_budget_usd: Optional[float] = None
     budget_status:      Optional["BudgetStatus"] = None
+
+    # ── Per-stage model choices (migration 0032) ──
+    # `stage_models` holds only stages with a stored choice; `stages` lists
+    # every configurable stage with its current default. False
+    # `stage_models_available` means the database lacks 0032: choices can be
+    # shown as defaults but not saved.
+    stage_models:           dict[str, StageModelChoice] = Field(default_factory=dict)
+    stages:                 list[StageInfo] = Field(default_factory=list)
+    stage_models_available: bool = True
 
     updated_at: str
 
@@ -111,6 +155,11 @@ class ModelConfigUpsert(BaseModel):
     # can't send "None" from a plain <input type=number> without extra
     # wiring, and 0 is a semantically obvious "no budget" value here.
     monthly_budget_usd: Optional[float] = Field(None, ge=0)
+
+    # Per-stage choices, partial like everything else here: a stage id
+    # absent = leave it; mapped to null = back to Default; mapped to a
+    # choice = set it. Unknown ids are refused by the service.
+    stage_models: Optional[dict[str, Optional[StageModelChoice]]] = None
 
     @field_validator("openrouter_endpoint")
     @classmethod
@@ -280,3 +329,60 @@ class UsageResponse(BaseModel):
     totals:       UsageTotals
     by_provider:  list[UsageProviderRow]
     daily:        list[UsageDailyRow]
+
+
+# ── GET /usage/activity — OpenRouter-style activity from the app's log ──────
+
+class ActivityTotals(BaseModel):
+    spend_usd:              float
+    requests:               int
+    tokens:                 int
+    prompt_tokens:          int
+    completion_tokens:      int
+    cached_tokens:          int
+    cache_hit_rate:         Optional[float] = None   # cached / prompt tokens
+    usd_per_million_tokens: Optional[float] = None   # blended $ / 1M tokens
+    estimated_spend_share:  float = 0.0              # share of spend that is estimated
+
+
+class ActivityDay(BaseModel):
+    date:           str          # local YYYY-MM-DD in `time_zone`
+    spend_usd:      float
+    requests:       int
+    tokens:         int
+    spend_by_model: list[float]  # aligned with UsageActivityResponse.chart_models
+
+
+class ActivityModel(BaseModel):
+    model:     str
+    spend_usd: float
+    requests:  int
+    tokens:    int
+
+
+class ActivityLocal(BaseModel):
+    """Local (Ollama) calls in the same window — free and not on the key."""
+    requests: int
+    tokens:   int
+
+
+class UsageActivityResponse(BaseModel):
+    """
+    GET /api/v1/model-config/usage/activity?days=1|7|30&tz=<IANA zone>.
+
+    Calls made with the tenant's OpenRouter key (token_usage_log rows with
+    provider 'openrouter'), over the last `days` whole days in `time_zone`,
+    with the previous window of the same length for comparison. Calculated
+    from the app's own log; no OpenRouter API call.
+    """
+    days:                  int
+    time_zone:             str
+    window_start:          str
+    previous_window_start: str
+    provider:              str
+    totals:                ActivityTotals
+    previous_totals:       ActivityTotals
+    chart_models:          list[str]
+    daily:                 list[ActivityDay]
+    models:                list[ActivityModel]
+    local:                 ActivityLocal

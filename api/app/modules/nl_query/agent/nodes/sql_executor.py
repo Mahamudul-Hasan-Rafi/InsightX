@@ -39,7 +39,6 @@ from app.modules.nl_query.column_governance import (
 from app.core.clearance import Clearance
 from app.modules.nl_query.execution_errors import classify_execution_error
 from app.modules.nl_query.sql_validator import (
-    find_restricted_columns,
     map_output_columns,
     map_output_origins,
     qualify_oracle_tables,
@@ -156,51 +155,44 @@ async def sql_executor_node(
             db=db,
             clearance=Clearance.from_state(state),
         )
-        if governance.restricted:
-            try:
-                refs = find_restricted_columns(
-                    sql, governance.is_restricted_column, engine=engine,
-                )
-            except ValueError:
-                # find_restricted_columns FAILS CLOSED by contract: it raises
-                # ValueError when it cannot parse the SQL, precisely so an
-                # unreadable statement is not waved through. Swallowing that
-                # into `refs = []` inverted it — "we could not read this SQL"
-                # became "this SQL references nothing restricted", which is the
-                # exact failure its own docstring warns against.
-                #
-                # Treat an unparseable statement as a refusal instead. Terminal,
-                # for the same reason the refusal below is: retrying cannot help
-                # when the parser could not read the query at all.
-                logger.warning(
-                    "Could not parse SQL for restricted-column check — refusing "
-                    "rather than assuming it is clean.",
-                )
-                return {
-                    "error_message": (
-                        "The generated query could not be verified against this "
-                        "schema's column governance rules and was not run. "
-                        "Please rephrase your question."
-                    ),
-                }
-            if refs:
-                msg = (
-                    f"The generated query references restricted column(s): "
-                    f"{', '.join(refs)}. Columns classified 'restricted' "
-                    f"cannot be queried."
-                )
-                logger.warning("Blocked restricted-column query: %s", refs)
-                # NOT an execution_error: that would send this back around the
-                # sql_generator retry loop, and the model would keep producing
-                # the same column because nothing in its context explains the
-                # refusal. A governance refusal is terminal.
-                return {
-                    "error_message": msg,
-                    "columns": [], "rows": [], "row_count": 0, "exec_ms": 0,
-                }
+        # Backstop only: syntax_validator already runs this same check and
+        # ends the turn (2026-11-02). Kept because the SQL changes after that
+        # point (critic revision, Oracle qualification), and this is the last
+        # gate before data leaves the database. Terminal, never a retry.
+        from app.modules.nl_query.column_governance import check_restricted_reference
+        refusal = await check_restricted_reference(
+            sql, engine=engine,
+            datasource_id=state.get("datasource_id", ""), schema_name=schema_name,
+            tenant_id=state.get("tenant_id", ""), db=db,
+            clearance=Clearance.from_state(state),
+        )
+        if refusal:
+            # NOT an execution_error: that would send the turn back around the
+            # sql_generator retry loop.
+            return {
+                "error_message": refusal, "error_kind": "permission",
+                "columns": [], "rows": [], "row_count": 0, "exec_ms": 0,
+            }
 
     try:
         executor = get_executor(engine)
+        from app.modules.nl_query.calendar_grain import calendar_join_probe, duplication_feedback
+        probe_sql = calendar_join_probe(sql, engine, state.get("effective_question") or state.get("question", ""))
+        if probe_sql:
+            try:
+                probe = await executor.execute(config=db_config, sql=probe_sql, max_rows=1)
+            except Exception:
+                # This optional semantic proof is not the user's query. A
+                # probe outage must not be reported as a datasource SQL error.
+                logger.warning("Calendar grain probe unavailable", exc_info=True)
+            else:
+                if probe.rows and probe.rows[0][0]:
+                    retries = state.get("exec_retry_count", 0) + 1
+                    return {"generated_sql": sql, "execution_error": duplication_feedback(),
+                            "execution_error_kind": "", "exec_retry_count": retries,
+                            "columns": [], "rows": [], "row_count": 0, "exec_ms": probe.exec_ms,
+                            **({"error_message": "The query duplicates working dates and could not be corrected safely."}
+                               if retries >= MAX_EXECUTION_RETRIES else {})}
         # Span name follows the OTel db.* convention: "<operation> <target>".
         with _TRACER.start_as_current_span(f"db.query {engine}") as span:
             safe_set_attributes(span, {

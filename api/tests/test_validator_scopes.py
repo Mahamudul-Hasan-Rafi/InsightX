@@ -149,8 +149,36 @@ def test_renamed_column_in_a_plain_select_is_masked():
     assert _mask("SELECT ssn AS x FROM applicant", ["x"]) == ["x"]
 
 
-def test_star_inside_a_cte_masks_table_wide():
-    assert _mask("WITH c AS (SELECT * FROM applicant) SELECT c.y FROM c", ["y"]) == ["y"]
+def test_star_inside_a_single_source_cte_preserves_exact_column_origins():
+    assert _mask("WITH c AS (SELECT * FROM applicant) SELECT c.y FROM c", ["y"]) == []
+    assert _mask("WITH c AS (SELECT * FROM applicant) SELECT c.ssn AS y FROM c", ["y"]) == ["y"]
+    assert _mask("WITH a AS (SELECT ssn AS x FROM applicant), b AS (SELECT * FROM a) SELECT x FROM b", ["x"]) == ["x"]
+    assert _mask("WITH a AS (SELECT y FROM applicant), b AS (SELECT * FROM a) SELECT y FROM b", ["y"]) == []
+
+
+def test_unused_cte_does_not_taint_a_public_aggregate():
+    sql = ("WITH secret AS (SELECT * FROM applicant), daily AS "
+           "(SELECT MAX(created_at) AS last_time FROM events) "
+           "SELECT SUM(CASE WHEN last_time IS NOT NULL THEN 1 ELSE 0 END) AS total FROM daily")
+    assert _mask(sql, ["total"]) == []
+    assert map_output_origins(sql)["total"] == {("events", "created_at")}
+
+
+def test_filter_in_nested_exists_is_not_a_returned_confidential_value():
+    sql = ("SELECT SUM(CASE WHEN EXISTS(SELECT 1 FROM applicant a WHERE a.ssn = e.id) "
+           "THEN 1 ELSE 0 END) AS total FROM events e")
+    assert _mask(sql, ["total"]) == []
+    # A projected scalar or a direct computed value still carries sensitivity.
+    assert _mask("SELECT (SELECT MAX(ssn) FROM applicant) AS x FROM events", ["x"]) == ["x"]
+    assert _mask("SELECT CASE WHEN ssn IS NULL THEN 0 ELSE 1 END AS x FROM applicant", ["x"]) == ["x"]
+
+
+def test_resolved_public_alias_does_not_inherit_an_unrelated_secret_name():
+    assert _mask("SELECT name AS ssn FROM country", ["ssn"]) == []
+
+
+def test_unresolved_cte_projection_keeps_conservative_masking():
+    assert _mask("WITH c AS (SELECT ssn AS x FROM applicant) SELECT c.unknown FROM c", ["unknown"]) == ["unknown"]
 
 
 def test_ungoverned_rename_is_not_masked():

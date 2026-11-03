@@ -118,6 +118,7 @@ from app.modules.nl_query.review_policy import evaluate as evaluate_review, OUTP
 from app.modules.nl_query.intent.diagnostics import emit
 from app.modules.nl_query.agent.state import MAX_CRITIC_RETRIES, NLQueryState
 from app.modules.nl_query.intent.contract import DEPENDENT_RELATIONS
+from app.modules.nl_query.intent.interpretation import request_interpretation
 from app.modules.nl_query.context_builder import primary_keys_from_schema_context
 from app.modules.nl_query.result_shape import check_cartesian_join
 from app.modules.nl_query.value_checks import check_resolved_codes, resolved_codes_feedback
@@ -368,10 +369,12 @@ have completed steps A-G (C2 included) and found nothing you can cite."""
 
 
 class ReviewOutcome(tuple):
-    """Preserve the three-value internal API while carrying gate diagnostics."""
-    def __new__(cls, verdict, issues, feedback, gate):
+    """Preserve the three-value internal API while carrying gate diagnostics
+    and the advisory previous-question note (never part of the verdict)."""
+    def __new__(cls, verdict, issues, feedback, gate, context_note=""):
         result = super().__new__(cls, (verdict, issues, feedback))
         result.gate = gate
+        result.context_note = context_note
         return result
 
 
@@ -457,6 +460,69 @@ def _sql_dialect(state: NLQueryState) -> str:
     """sqlglot dialect for this datasource; Oracle quoting differs enough to matter."""
     engine = (state.get("db_config") or {}).get("engine", "postgresql")
     return "oracle" if engine == "oracle" else "postgres"
+
+
+# ── Previous-question comparison (2026-10-29) ────────────────────────────────
+#
+# A turn wrongly treated as a new topic loses an earlier restriction silently:
+# the generator and this reviewer both see only the current request. The
+# reviewer is therefore shown the PREVIOUS USER QUESTION — its text only, never
+# its SQL or answer — and may return one advisory sentence in `context_note`.
+#
+# It can never cause a regeneration: review_policy authorizes a revision only
+# for findings whose citations are grounded in the frozen generation evidence,
+# and the previous question is not part of that evidence. The note reaches the
+# user as a review caveat, the same channel as other unverified observations.
+_PREVIOUS_REQUEST_CHARS = 500
+
+_PREVIOUS_REQUEST_SECTION = """
+
+PREVIOUS REQUEST IN THIS CONVERSATION (context only — it is NOT part of the QUESTION above):
+{previous}
+Do NOT use it to judge the SQL and NEVER report it under issues or findings: the
+user may have started a new question on purpose. Separately, if the QUESTION reads
+as a narrowing or continuation of this previous request ("only", "just", "of them",
+a list of output fields) and drops a restriction the previous request stated (a
+population, status, skill, period or named entity), put ONE short sentence naming
+that restriction in "context_note". Otherwise return "context_note": ""."""
+
+
+def previous_user_request(state: NLQueryState) -> str:
+    """The previous user question (text only, clipped), or "" when there is none."""
+    current = " ".join(str(state.get("question") or "").split()).casefold()
+    for msg in reversed(list(state.get("messages") or [])):
+        if isinstance(msg, HumanMessage):
+            text = " ".join(str(msg.content or "").split())[:_PREVIOUS_REQUEST_CHARS]
+            return "" if text.casefold() == current else text
+    return ""
+
+
+def _parse_context_note(raw: str) -> str:
+    """The reply's context_note, or "". Tolerant like _parse_verdict; never raises."""
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", (raw or "").strip(), flags=re.MULTILINE).strip()
+    try:
+        obj = json.loads(text)
+    except json.JSONDecodeError:
+        match = re.search(r"\{.*\}", text, re.DOTALL)
+        try:
+            obj = json.loads(match.group(0)) if match else None
+        except json.JSONDecodeError:
+            obj = None
+    note = obj.get("context_note") if isinstance(obj, dict) else None
+    return " ".join(note.split())[:400] if isinstance(note, str) else ""
+
+
+def _with_context_note(state: NLQueryState, out: dict[str, Any], note: str) -> dict[str, Any]:
+    """Attach an advisory previous-question note to a critic result as a caveat."""
+    if not note:
+        return out
+    caveats = list(out.get("review_caveats") or state.get("review_caveats") or [])
+    caveats.append({
+        "issue": f"Possible earlier restriction not applied: {note}",
+        "why": "The reviewer compared this request with your previous question. This is "
+               "advisory and may be wrong; if you meant to keep it, ask again including it.",
+    })
+    return {**out, "critic_context_note": note, "review_caveats": caveats}
 
 
 def _previous_turn_sql(state: NLQueryState) -> str:
@@ -865,9 +931,18 @@ async def semantic_critic_node(
                                why="The SQL did not change after the reviewer requested a revision, so the concern was not rechecked.")
         return await _verification_pass(state, db, sql, verified)
 
-    # Names this model call in Langfuse traces (no effect on the request).
-    langfuse_tracing.label_next_call("critic_review")
+    # Names this model call in Langfuse traces (no effect on the request); the
+    # interpretation record says which request the reviewer judged (2026-10-29).
+    langfuse_tracing.label_next_call(
+        "critic_review", request_interpretation=request_interpretation(state),
+        previous_request_supplied=bool(previous_user_request(state)))
     review = await _review(state, db, sql)
+    return _with_context_note(state, _first_pass_result(review, retries, sql),
+                              getattr(review, "context_note", ""))
+
+
+def _first_pass_result(review: "ReviewOutcome", retries: int, sql: str) -> dict[str, Any]:
+    """Map the first review's outcome to state (unchanged decision logic)."""
     verdict, issues, feedback = review
     gate = getattr(review, "gate", {})
     if verdict == "advisory":
@@ -901,8 +976,17 @@ async def semantic_critic_node(
 async def _verification_pass(state: NLQueryState, db: AsyncSession, sql: str, verified: int) -> dict[str, Any]:
     """B3 — exactly one review of the regenerated SQL. Never requests a revision."""
     # Names this model call in Langfuse traces (no effect on the request).
-    langfuse_tracing.label_next_call("critic_recheck")
+    langfuse_tracing.label_next_call(
+        "critic_recheck", request_interpretation=request_interpretation(state),
+        previous_request_supplied=bool(previous_user_request(state)))
     review = await _review(state, db, sql)
+    return _with_context_note(state, await _verification_result(state, review, sql, verified),
+                              getattr(review, "context_note", ""))
+
+
+async def _verification_result(state: NLQueryState, review: "ReviewOutcome", sql: str,
+                               verified: int) -> dict[str, Any]:
+    """Map the re-check's outcome to state (unchanged decision logic)."""
     verdict, issues, _feedback = review
     gate = getattr(review, "gate", {})
     base = {"critic_verify_count": verified + 1, **({"critic_review_gate": gate} if gate else {})}
@@ -1259,6 +1343,11 @@ async def _review(state: NLQueryState, db: AsyncSession, sql: str) -> tuple[str,
     )
     prompt = _CRITIC_PROMPT.format(question=question, sql=sql,
                                    schema_context=schema_text, **prompt_blocks)
+    # Previous user question, text only (2026-10-29). Appended AFTER the
+    # template so a turn with no history keeps a byte-identical prompt.
+    previous = previous_user_request(state)
+    if previous:
+        prompt += _PREVIOUS_REQUEST_SECTION.format(previous=previous)
     recovery_prompt = _RECOVERY_PROMPT.format(
         question=question, sql=sql,
         evidence=schema_text + "".join(prompt_blocks.values()),
@@ -1286,6 +1375,9 @@ async def _review(state: NLQueryState, db: AsyncSession, sql: str) -> tuple[str,
         async with asyncio.timeout(budget):
             llm = await get_chat(
                 purpose=settings.semantic_critic_llm_purpose,
+                # Settings modal "Semantic critic" choice wins over the
+                # purpose and SEMANTIC_CRITIC_MODEL_OVERRIDE when set.
+                model_stage="semantic_critic",
                 tenant_id=state["tenant_id"],
                 db=db,
                 temperature=0,
@@ -1357,15 +1449,20 @@ async def _review(state: NLQueryState, db: AsyncSession, sql: str) -> tuple[str,
                        type(exc).__name__, exc)
         return "skipped_error", [], ""
 
+    # Read only when a previous question was supplied; a separate field that
+    # never enters the verdict, issues or regeneration gate (2026-10-29).
+    context_note = _parse_context_note(content) if previous else ""
+
     if verdict == "pass":
         logger.info("Semantic critic: pass.")
         return ReviewOutcome("pass", [], "", {"snapshot_status":snapshot_status,
-            "snapshot_digest":snapshot.get("digest") if snapshot else None,"actionable":[]})
+            "snapshot_digest":snapshot.get("digest") if snapshot else None,"actionable":[]},
+            context_note)
 
     gate = evaluate_review(content, state)
     emit("critic_regeneration_gate", **gate)
     if not gate["actionable"]:
-        return ReviewOutcome("advisory", gate["advisory"] or issues, "", gate)
+        return ReviewOutcome("advisory", gate["advisory"] or issues, "", gate, context_note)
     issues = gate["actionable"]
 
     # 4d — the reviewer is advisory and can be wrong, so its findings reach the
@@ -1384,7 +1481,7 @@ async def _review(state: NLQueryState, db: AsyncSession, sql: str) -> tuple[str,
           "-- wrong, keep your SQL unchanged in that respect. Never drop a condition\n"
           "-- that a documented table rule requires.\n"
     )
-    return ReviewOutcome("fail", issues, feedback, gate)
+    return ReviewOutcome("fail", issues, feedback, gate, context_note)
 
 
 async def _persist_confirmed_findings(state: NLQueryState, issues: list[str]) -> None:

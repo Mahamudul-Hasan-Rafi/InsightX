@@ -86,6 +86,60 @@ def test_compact_policy_changes_cache_identity(monkeypatch):
     assert hr.configuration_fingerprint() != before
 
 
+def test_model_first_policy_changes_cache_identity(monkeypatch):
+    monkeypatch.setattr(hr.settings, "retrieval_model_first_enabled", False)
+    before = hr.configuration_fingerprint()
+    monkeypatch.setattr(hr.settings, "retrieval_model_first_enabled", True)
+    assert hr.configuration_fingerprint() != before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", [14, 18])
+async def test_model_first_completes_rules_and_bridges_before_rrf_fill(monkeypatch, target):
+    from app.modules.nl_query.agent.nodes import table_selector as selector
+    from app.modules.nl_query import trusted_graph
+
+    monkeypatch.setattr(hr.settings, "retrieval_table_top_k", target)
+    calls = []
+
+    async def expand(*args, **kwargs):
+        seeds = list(kwargs["semantic_candidates"])
+        calls.append(seeds)
+        bridge = "BRIDGE" if len(calls) == 1 else "SECOND_BRIDGE"
+        edge = {"id": str(len(calls)), "from_table": seeds[0],
+                "to_table": bridge, "from_column": "ID", "to_column": "ID"}
+        return {"protected_tables": sorted(set(seeds + [bridge])),
+                "join_paths": [edge], "diagnostics": {"admitted_components": [
+                    {"tables": [seeds[0], bridge], "relationship_ids": [edge["id"]]}]}}
+
+    async def grounding(state, db, result, q_vec_str):
+        return result
+
+    async def rules(state, db, result):
+        return {**result, "selected_tables": [*result["selected_tables"], "NEW_RULE_DEP"],
+                "rule_required_tables": ["NEW_RULE_DEP"]}
+
+    monkeypatch.setattr(trusted_graph, "expand_candidates", expand)
+    monkeypatch.setattr(selector, "_with_value_grounding", grounding)
+    monkeypatch.setattr(selector, "_with_query_rules", rules)
+    result = await selector._complete_model_first_context(
+        {"datasource_id": "11111111-1111-1111-1111-111111111111",
+         "schema_name": "S", "tenant_id": "tenant", "allowed_tables": None}, None,
+        {"selected_tables": ["EXACT", "MODEL", "RULE"], "protected_tables": ["EXACT"],
+         "rule_required_tables": ["RULE"], "retrieval_rrf_candidates": [f"R{i}" for i in range(20)],
+         "retrieval_trace": [], "retrieval_options": hr.RetrievalOptions(
+             graph_first=True, model_first=True).state()})
+    assert calls[0] == ["EXACT", "MODEL", "RULE"]
+    assert calls[1] == ["EXACT", "MODEL", "RULE", "BRIDGE", "NEW_RULE_DEP"]
+    assert result["selected_tables"][:4] == ["EXACT", "MODEL", "RULE", "BRIDGE"]
+    assert result["selected_tables"][4:target] == [f"R{i}" for i in range(target - 4)]
+    assert result["selected_tables"][target:] == ["NEW_RULE_DEP", "SECOND_BRIDGE"]
+    assert {"EXACT", "RULE", "NEW_RULE_DEP", "BRIDGE", "SECOND_BRIDGE"} <= set(result["protected_tables"])
+    assert result["graph_diagnostics"]["rrf_fill"] == [f"R{i}" for i in range(target - 4)]
+    assert len(result["graph_diagnostics"]["admitted_components"]) == 2
+    assert {path["id"] for path in result["trusted_join_paths"]} == {"1", "2"}
+
+
 def test_best_facet_channel_preserves_baseline_window_and_pool():
     baseline = [f"T{i:02}" for i in range(24)] + ["BRIDGE"]
     order = hr.supplemental_order(baseline, {"EXTRA": 1, "T20": 2})

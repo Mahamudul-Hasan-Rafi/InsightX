@@ -251,6 +251,13 @@ async def run_case(case: dict[str, Any], ds_id: str, verbose: bool) -> dict[str,
         "turn2_source": out2.get("intent_source"), "turn2_notes": out2.get("intent_notes") or [],
         "turn2_escalations": out2.get("intent_escalations") or [],
         "turn2_critic": out2.get("critic_issues") or [],
+        # How turn 2 was interpreted (2026-10-29): without it a LOST outcome
+        # cannot say whether the resolver or SQL generation dropped the filter.
+        "turn2_effective_question": out2.get("effective_question") or "",
+        "turn2_followup_resolved": bool(out2.get("followup_resolved")),
+        "turn2_requirements_feedback": out2.get("requirements_feedback") or "",
+        "turn2_requirements_issues": out2.get("requirements_issues") or [],
+        "turn2_context_note": out2.get("critic_context_note") or "",
         "turn2_sql": sql2, "turn2_error": err2,
         "turn2_result_operation": out2.get("result_operation") or "",
         "turn2_narrative": (out2.get("narrative") or "")[:300],
@@ -302,7 +309,8 @@ async def _amain(a: argparse.Namespace) -> int:
     if hr_override.install():
         print("note: HR Database connection overridden from HR_DB_* environment variables")
     _preload()
-    cases = [json.loads(l) for l in DATASET.read_text(encoding="utf-8").splitlines() if l.strip()]
+    dataset = Path(a.dataset) if a.dataset else DATASET
+    cases = [json.loads(l) for l in dataset.read_text(encoding="utf-8").splitlines() if l.strip()]
     if a.case:
         cases = [c for c in cases if c["id"] in set(a.case)]
     records: list[dict[str, Any]] = []
@@ -337,6 +345,9 @@ def main() -> int:
     p.add_argument("--label", default="run")
     p.add_argument("--datasource", default=DS_NAME, help="Registered datasource name; schema is read from it.")
     p.add_argument("--case", nargs="*")
+    # A different case file in the same format (2026-10-29: the refinement
+    # follow-up set, eval/datasets/orbhrm_refinement.jsonl).
+    p.add_argument("--dataset", default="", help="JSONL case file; default orbhrm_leak.jsonl")
     p.add_argument("-v", "--verbose", action="store_true")
     return asyncio.run(_amain(p.parse_args()))
 

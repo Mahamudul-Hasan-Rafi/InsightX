@@ -22,6 +22,10 @@ Plan and verify internally before returning SQL:
 5. Check date semantics, aggregation, null handling, canonical labels and result
    columns against the question. Never substitute applications for people or
    counts for durations. Never add an unrequested current-status filter.
+   Use explicitly requested numeric/time bounds for that measure; datasource
+   default thresholds apply only when unspecified. Mandatory tenant/security
+   constraints still apply. Do not replace an explicit time with a default
+   while keeping the user's time in the output alias.
 6. Check dialect syntax and all referenced identifiers before answering. On a
    retry, evaluate the feedback against current evidence and repair valid issues
    without dropping required conditions or silently broadening the request.

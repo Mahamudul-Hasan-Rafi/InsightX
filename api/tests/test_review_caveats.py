@@ -16,7 +16,19 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from app.modules.nl_query.agent.nodes import result_analyzer as ra
+
+
+@pytest.fixture(autouse=True)
+def show_banners(monkeypatch):
+    # These tests pin how the banners are SHOWN. Showing them is opt-in since
+    # 2026-11-02 (narrative_show_* settings, default off); the hidden default
+    # is covered at the end of tests/test_review_caveats.py.
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "narrative_show_review_caveats", True)
+    monkeypatch.setattr(settings, "narrative_show_data_quality_caveats", True)
 
 REVIEW = [{"issue": "UNREQUESTED FILTER - WHERE x = 1 (question: no mention)"}]
 DQ = [{"object": "T.C", "flag": "masked_constant", "note": "constant 1"}]
@@ -114,3 +126,24 @@ def test_data_quality_caveat_stays_first(monkeypatch):
 def test_no_review_caveats_means_no_note(monkeypatch):
     out, _ = _analyze(monkeypatch, rows=[[5]], llm=_LLM(TEXT), review=[])
     assert out["narrative"] == TEXT
+
+
+# ── Default (2026-11-02): both banners hidden, structured data kept ──────────
+def test_by_default_neither_banner_is_shown_but_both_are_kept(monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "narrative_show_review_caveats", False)
+    monkeypatch.setattr(settings, "narrative_show_data_quality_caveats", False)
+    out, chunks = _analyze(monkeypatch, rows=[[5]], llm=_LLM(TEXT), dq=DQ)
+    assert out["narrative"] == TEXT                       # the answer only
+    assert NOTE not in "".join(chunks) and "Data-quality" not in "".join(chunks)
+    assert out["data_quality_caveats"] == DQ              # still returned for audit
+
+
+def test_hidden_banners_still_keep_the_empty_and_failure_paths_clean(monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "narrative_show_review_caveats", False)
+    monkeypatch.setattr(settings, "narrative_show_data_quality_caveats", False)
+    empty, _ = _analyze(monkeypatch, rows=[], llm=_LLM(TEXT), dq=DQ)
+    assert empty["narrative"] == "No results for that question."
+    failed, _ = _analyze(monkeypatch, rows=[[5]], llm=_LLM(fail=True), dq=DQ)
+    assert NOTE not in failed["narrative"] and "Data-quality" not in failed["narrative"]

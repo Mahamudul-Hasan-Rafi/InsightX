@@ -65,6 +65,8 @@ class _Turn:
     summary: Optional[str] = None
     route: Optional[str] = None
     outcome: Optional[str] = None
+    # The resolver's rewrite of `user`, when it changed it (2026-11-02).
+    resolved: Optional[str] = None
 
 
 def _clip(text: str, limit: int) -> str:
@@ -97,6 +99,11 @@ def _pair_turns(messages: Sequence[BaseMessage]) -> list[_Turn]:
         turn = turns[-1]
         turn.summary = str(msg.content or "")
         turn.route = kw.get("route") or legacy_intent_to_route(kw.get("intent"))
+        # chat/service.py attaches the resolver's rewrite to the ASSISTANT row
+        # (that is where chat_messages.interpretation lives); it describes the
+        # user message of this same turn.
+        if kw.get("effective_question"):
+            turn.resolved = str(kw["effective_question"])
         if _legacy_data_clarification(msg, messages):
             # Read projection only: represent what the legacy reply did, without
             # rewriting the persisted conversational route or shared messages.
@@ -224,6 +231,51 @@ def has_context_reference(question: str) -> bool:
     return bool(_CONTEXT_REFERENCE_RE.search(question or ""))
 
 
+_MAX_REFERENCE_WORDS = 6
+
+
+def reference_words(question: str) -> list[str]:
+    """
+    The back-reference wording in `question`, as the classifier is shown it.
+
+    The SAME pattern as has_context_reference, listed instead of tested, so the
+    two can never disagree about what counts. Shown to the model as an
+    observation (2026-11-02), not a verdict: "how many did …" or "that" can
+    still belong to a complete new question, and the model decides.
+    Lower-cased, de-duplicated, in order of appearance, capped.
+    """
+    found: list[str] = []
+    for match in _CONTEXT_REFERENCE_RE.finditer(question or ""):
+        word = " ".join(match.group(0).casefold().split())
+        if word not in found:
+            found.append(word)
+        if len(found) >= _MAX_REFERENCE_WORDS:
+            break
+    return found
+
+
+# Refinement wording (2026-10-29): words that usually NARROW or RESHAPE the
+# previous request rather than open a new one — "show me ONLY the details of
+# active employees [name, blood group, mobile no]" after "active employees with
+# excellent English". Deliberately SEPARATE from _CONTEXT_REFERENCE_RE: that
+# predicate also forces the classifier away from new_topic and makes the
+# resolver reject an unchanged rewrite, so adding a bare "only" there would
+# refuse genuinely standalone requests ("show only active employees"). This
+# signal is weaker: it only obliges the resolver to REVIEW history before a
+# standalone verdict, and a standalone verdict still wins after that review.
+_REFINEMENT_CUE_RE = re.compile(
+    r"\b(?:only|just|instead|rather)\b|"
+    r"\b(?:of|among|from|for)\s+(?:them|those|these)\b|"
+    # A bracketed list of two or more output fields: "[name, blood group]".
+    r"[\[(][^\])]*,[^\])]*[\])]", re.I,
+)
+
+
+def refines_earlier_request(question: str) -> bool:
+    """Wording that commonly narrows the previous request. A review trigger, not proof."""
+    return bool(_REFINEMENT_CUE_RE.search(question or ""))
+
+
 def clarification_reply_history(messages: Sequence[BaseMessage], question: str) -> list[BaseMessage]:
     """Focus a slot answer on its pending standalone request, even in old chats.
 
@@ -285,6 +337,17 @@ def build_classifier_input(
             lines.append(f'  <turn index="{i}">')
             if t.user is not None:
                 lines.append(f"    <user>{_x(_clip(t.user, user_chars))}</user>")
+            # ENRICHMENT (2026-11-02): how that message was understood once its
+            # references were filled in. MEASURED: "How many days did he stay
+            # after 7:00 PM …" was labelled new_topic when the history showed
+            # turn 2 only as the raw "Can you rank HIS late days…" and its
+            # summary named a different person (the ranking's leader) — the
+            # model could not see who the conversation was about. The resolver
+            # had already rewritten turn 2 as "Rank Ashiqur Rahman Ashik's …".
+            # Shown only when it differs from the user's own words, so turns
+            # the resolver did not change render exactly as before.
+            if t.resolved and (t.user is None or not _same_text(t.resolved, t.user)):
+                lines.append(f"    <resolved_request>{_x(_clip(t.resolved, user_chars))}</resolved_request>")
             if t.summary is not None:
                 lines.append(f"    <assistant_summary>{_x(_clip(t.summary, summary_chars))}</assistant_summary>")
             if t.route:
@@ -310,8 +373,22 @@ def build_classifier_input(
 
     lines.append("<current_turn>")
     lines.append(f"  <user>{_x(_clip(question, user_chars))}</user>")
+    # ENRICHMENT (2026-11-02): the current message's back-reference wording,
+    # spelled out so it cannot be overlooked ("he" in a long period sentence
+    # was). Only with history: on a first turn there is nothing to point back
+    # to, and listing "that" could only nudge a complete question towards a
+    # clarification. An observation, not a verdict — see reference_words().
+    words = reference_words(question) if turns else []
+    if words:
+        lines.append(f"  <reference_words>{_x(', '.join(words))}</reference_words>")
     lines.append("</current_turn>")
     return "\n".join(lines)
+
+
+def _same_text(left: str, right: str) -> bool:
+    """Equal ignoring case, spacing and trailing punctuation."""
+    key = lambda text: " ".join((text or "").casefold().split()).rstrip(".?!")
+    return key(left) == key(right)
 
 
 def has_history(messages: Sequence[BaseMessage]) -> bool:

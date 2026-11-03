@@ -1879,6 +1879,243 @@ integration modules. Existing baseline failures remain visible; a failed broad
 suite is never described as passing. See `NL_QUERY_PIPELINE.md`'s 2026-10-24
 repair rationale and the artifact overview for measured results and limitations.
 
+### Opt-in model-first table budget smoke (2026-10-29)
+
+`RETRIEVAL_MODEL_FIRST_ENABLED=true` and `RETRIEVAL_TABLE_TOP_K=14` are an
+opt-in policy, with the source defaults still off/12. The soft target is
+configurable up to 32; 14 was used for this smoke run. Four ORBHRM development
+cases were exercised through the compiled graph on the **ERA HR DB**
+registration at `10.11.200.37`, with real tenant models and read-only Oracle
+references. Calls were paced 15 seconds apart; the result judge was disabled
+in the loaded local configuration. The experiment was process-local and made
+no metadata or source-data edits. A focused unit test verifies model choices,
+rule and graph dependencies, then RRF fill, including a required table beyond
+the soft fourteen-table budget.
+
+| Case | Current 12 | Model-first 14 | Interpretation |
+| --- | --- | --- | --- |
+| H04 leave entitlement | 16 rows | 16 rows | Both return the same names/entitlements; both output full leave codes while the reference uses short codes. |
+| H16 current designation and leave balance | 4 rows | 4 rows | Both differ from the reference's designation and leave-code columns; this is not a retrieval win. |
+| H21 approved leave per division | 16 groups | 25 groups on one run, 16 on a repeat | The reference has 25; the model alternated between the leave table's DV division and employee master's GR dimension. Improvement is unstable. |
+| H08 late arrivals in 2023 | reference match | reference match | The new arm retained three model choices, four rule-required tables, two graph additions and five RRF fillers: fourteen final tables. |
+
+Strict golden matching still fails H04 and H16 in both arms; H21's 25-group
+run also fails because it returns division **names** where the reference
+returns **codes**. Report these separately from changed group counts. The
+sample is selected and too small to estimate an accuracy rate. A broader,
+paired and repeated run must precede any default change; long contexts may
+also exceed the critic's schema-context target. `eval.context_audit_live`
+includes the new setting in its manifest when used for a later reproducible
+trace; choose the ERA HR DB registration explicitly because the older
+`HR Database` registration points to another listener.
+
+The subsequent **15-case paired live check** used the first fifteen IDs in
+the existing `selected_30.json` list after the user reduced the run size.
+The control had already completed twenty cases when stopped; only the fixed
+fifteen enter this comparison. Both arms returned SQL/results for 15/15.
+Both used `openai/gpt-oss-120b` for generation, with the result judge off.
+`eval.era_hr_benchmark` now provides `table_control_12` and
+`table_model_first_14` arms; only the selection switch and soft target differ.
+Calls were sequential, paced by fifteen seconds, with the harness's existing
+operational retry policy. There was one full retry in the control (H29) and
+two in the new arm (H43). Accepted mismatches were not regenerated for grading.
+
+| Result on the same fifteen questions | Control 12 | Model-first 14 |
+| --- | --- | --- |
+| Existing automatic displayed-result comparator | 4/15 | 3/15 |
+| Agent-reviewed core SQL result agreement | 8/15 | 10/15 |
+| Core agreement after actual output masking | 7/15 | 8/15 |
+| Core SQL agreement excluding the common empty reference H62 | 7/14 | 9/14 |
+| Visible core agreement excluding H62 | 6/14 | 7/14 |
+
+Core review projects onto the values actually requested, preserves associated
+rows, accepts an equivalent complete date list, normalizes HHMM presentation,
+and allows ranking ties when descending counts remain correct. It does not
+change the reference SQL. Accepted SQL/reference re-execution establishes the
+values for fourteen cases; the independent replay of the new H43 SQL times
+out at the ordinary 150-second budget. Its completed benchmark output remains
+a nonmatch, with no verified raw-match upgrade. Recorded visible-result
+digests establish masking differences. H06
+remains ambiguous: March contains two schedule versions, and both arms select
+09:41 for March 1 while the reference chooses 09:11. Retaining that common
+nonmatch makes these reference-agreement counts conservative, rather than an
+absolute production-accuracy estimate. Review was not blinded or independent.
+
+There were three SQL gains (H17, H47, H44) and one loss (H37), net two. H17/H47
+correctly keep movement-without-punch days in absence counts, as the current
+"Absent day" rule explicitly requires. H44 joins the schedule by each punch
+day; the control incorrectly first restricts it to the January 1 schedule.
+H37 introduces a direct effective-period join to weekend definitions: a live
+cardinality probe finds 490 rows for 245 working dates, doubling 2028 hours to
+4056. The critic passes this candidate. H29 still counts raw punches instead
+of first punches per employee/day; its critic identifies this but stays
+advisory. All fifteen datasource rules are applied even for the cutoff-only
+question, because the final filler selection activates attendance rules.
+
+Masking explains the extra gap between raw SQL and visible answers: H13's
+requested numbers are masked in both arms; the new H41 also masks both
+requested aggregates despite correct raw SQL. No authorization or masking
+policy was bypassed in the application. The raw SQL comparison uses the
+benchmark's independent read-only executor. Median final-attempt pipeline
+time rises from 43.0s to 47.7s and median final table count falls from 17 to 14;
+these medians exclude earlier full-run attempts. H43 takes 884s overall in the
+new arm versus 134s in the control and still has wrong report measures.
+
+This is a small directional gain, with exact paired p=0.625 for raw core
+agreement (three gains, one loss). It is one sequential pass on exposed,
+attendance-heavy development cases, with no statistical evidence of a broad
+accuracy increase. Keep the opt-in default off while addressing join grain,
+rule applicability and masking attribution. Minimal per-case records and
+read-only comparison evidence are in
+`artifacts/table-selection-pair-2026-10-29/`; no new presentation report was
+generated.
+
+### Targeted remediation validation (2026-10-29)
+
+After the fifteen-case comparison, code changes add precise output lineage,
+definition-aware rule selection in the existing reranker call, and a bounded
+read-only Oracle calendar-duplication probe. No golden SQL or shared datasource
+metadata was edited. The generation contract also preserves explicitly
+requested times instead of substituting a datasource default.
+
+The initial table-root-only rule narrowing completed H37 correctly but failed
+H13 (summary-table source) and H41 (19:00 substituted for 18:30). Those failures
+were retained as implementation findings. The final reranker receives a bounded
+curated-rule catalogue, returns validated table names and rule keys in the same
+call, and selected definitions can restore their required source tables under
+the existing permissions/caps. Missing, invalid, truncated or legacy selections
+retain conservative table-trigger rules. No rule-selector model call is added.
+
+Final fresh compiled-graph runs used real tenant models on ERA HR DB, SQL
+generation `openai/gpt-oss-120b`, model-first/14, fifteen-second pauses and the
+loaded result-judge-off policy. These bypass HTTP/UI and use the benchmark's
+unrestricted table scope without sensitive clearance. They are targeted
+validation, not a repeat of the fifteen-case accuracy estimate:
+
+| Case | Final observation |
+| --- | --- |
+| H13 late/absent days | Visible values 33 and 1 match; nine rules, fourteen tables; 91.2s. |
+| H41 requested overtime thresholds | Visible values 174 and 18 match; seven rules, fourteen tables; 85.4s. |
+| H37 scheduled hours | Visible 2028 matches; nine rules, fourteen tables; 35.2s. |
+| H06 March cutoff | Completes in 22.3s with six general rules and no scoped rule selection; March 1 yields 09:41, while the ambiguous golden chooses the later 09:11 version. No accuracy-pass upgrade. |
+
+No final run needed an execution retry. Separately, the exact stored H37
+fanout SQL was passed to the real executor node: the bounded calendar probe
+proved duplicate dates and returned regeneration feedback before the wrong
+aggregate was executed. Known-correct SQL returned 2028. Actual governance
+metadata confirms that stored H13/H41 aggregate lineage no longer includes
+unrelated sensitive columns; direct/renamed sensitive values, unresolved
+lineage and one-way saved-result masking remain covered by regressions.
+
+The final focused suite has **473 passing tests**, covering rule selection,
+permission/cap behavior, legacy/provider fallback, calendar proof/retry limits,
+governance, CTE scopes, saved results, cache identity, generation retries and
+critic evidence. The calendar probe recognizes a narrow Oracle literal-LEVEL
+calendar path and samples at most 31 dates; an unavailable/negative probe does
+not prove a query correct. Semantic rule selection can still be wrong, and
+older response formats retain broader rules. Those limits remain explicit.
+No new presentation artifacts were generated; existing diagnostic logging and
+ordinary model usage accounting remain enabled by their loaded settings.
+
+### Few-shot relevance gate (2026-10-30)
+
+**Question.** Does the new few-shot relevance gate (`knowledge_base/few_shot.py`;
+design in `NL_QUERY_PIPELINE.md`, "Few-shot relevance gate and curated
+feedback") stop showing irrelevant examples without removing relevant ones?
+
+**Method.** Read-only and LLM-free:
+- **Questions:** the 77 held-out ORBHRM questions from
+  `benchmark/2026-10-23/splits.jsonl` (dev 30, test 35, spare 12), plus the
+  reported education question.
+- **Examples:** the 30 curated examples on ERA HR DB, which were themselves
+  drawn from the separate `few_shot` split.
+- **Retrieval:** the selected tables and reranker picks recorded in
+  `traces_baseline.jsonl` and `traces_TEST-final.jsonl`, so both arms see
+  identical retrieval.
+- **Embeddings:** the tenant's own embedding model.
+- **Arms:** the real old function (git HEAD) and the real new one.
+- **Relevance proxy:** an example counts as relevant when it reads a table,
+  other than the `PYEMPMAS`/`PYCODMAS` hubs, that the question's reference SQL
+  needs.
+
+**Calibration (pairs, before final selection).** Of 358 question/example pairs
+the old topic filter admitted, 107 were relevant and 251 irrelevant.
+- Relevant pairs: similarity deciles 0.435 to 0.756.
+- Irrelevant pairs: similarity deciles 0.310 to 0.594.
+- The old topic filter already rejected 180 relevant pairs.
+
+Neither signal alone separates the two groups: every floor applied on its own,
+and the table anchor on its own, cost some questions a relevant example. A
+conjunction rule (drop only if similarity < floor AND no shared non-hub table)
+at floor 0.40 lost none. On dev, 0.45 already cost H29 one example, so 0.40 was
+fixed on dev and then confirmed on test.
+
+**Result (real functions).**
+
+| | Before | After |
+|---|---|---|
+| Relevant examples shown | 73 | 73 |
+| Irrelevant examples shown | 114 | 109 |
+| Questions losing a relevant example | — | 0 |
+| Education question | bonus example | none |
+
+- 10 questions changed their example set.
+- 4 of them filled a freed slot with the next-best candidate.
+
+**Limits.**
+- This is a selection measurement, not an accuracy one: the proxy says an
+  example shares the needed tables, not that it helps.
+- The traces date from 2026-10-23 retrieval. Current selections differ, but
+  both arms saw the same ones.
+- Showing examples schema-qualified is a prompt-text change that this replay
+  does not measure.
+- The reduction in irrelevant examples is modest by design: it is the most the
+  gate removes without touching a relevant example.
+
+**Paired live run (2026-11-01).** Evidence: `artifacts/fewshot-gate-pair-2026-11-01/`
+(`summary.txt`, `analyze.py`, per-arm `examples.jsonl` and `run.log`,
+`arm_difference.diff`, per-arm source hashes).
+
+Setup:
+- `eval.era_hr_benchmark` on the existing 30-case `selected_30.json`, 3 repeats
+  per arm (180 pipelines), gap 15 s, the tenant's live models and metadata.
+- **Control:** the working tree with HEAD's `knowledge_base/few_shot.py`,
+  `example_selection.py` and `known_mistakes.py`. That is the pre-gate
+  selection, unqualified example SQL and the old stop words; `few_shot` was
+  patched only to accept and ignore `anchor_tables`.
+- **Current:** the working tree as is, with the reviewed-feedback switch off
+  and no reviews stored.
+- Source hashes confirm the two trees differ only in those three files.
+- The arms ran concurrently; the current arm's last ~13 trials ran alone after
+  the control finished. The local `.env` had model-first table selection on
+  (`RETRIEVAL_TABLE_TOP_K=14`) in both arms.
+
+| Strict comparator (EXACT or EQUIVALENT) | Control | Current |
+|---|---|---|
+| All 90 paired trials | 37/90 (41.1%) | 42/90 (46.7%) |
+| Excluding the H03-r2 pair (current reference query lost its Oracle connection, `DPY-4011`) | 36/89 | 42/89 |
+| Per repeat (all trials) | 11 / 15 / 11 | 14 / 13 / 15 |
+
+- **All 90 trials:** +5.56 points; case-clustered 95% interval [0.00, +11.11];
+  6 cases better and 1 worse (H03, the reference failure); exact sign test
+  p = 0.125.
+- **Excluding the reference failure:** +6.74 points, interval
+  [+2.25, +11.63], 6 cases better and 0 worse, p = 0.031.
+- Median pipeline time 37.2 s versus 37.0 s; p90 89.0 s versus 97.8 s;
+  full-pipeline reruns 3 versus 5.
+
+**Reading.** No regression was observed. The gain cannot be attributed to the
+gate:
+- The few-shot block was the same set of examples in both arms for most
+  cases. Its size differs by about 2%, which is the schema qualification.
+- Example sets genuinely changed only for H36 and H40 (correct 3/3 in both
+  arms), H38, and single repeats of H06 and H29.
+- H45 had no few-shot block in either arm and an identical known-mistakes
+  block, yet still moved 1 → 2. Movement of that size is run-to-run noise.
+
+These are exposed development cases, not a held-out set. Grading is the
+harness's automatic comparator, with no adjudication.
+
 ### Current context-assembly audit (2026-10-23)
 
 `eval.context_audit_live` captures the current compiled graph against the live

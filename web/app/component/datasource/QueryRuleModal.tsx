@@ -84,6 +84,11 @@ interface Props {
   canEdit: boolean;
   onClose: () => void;
   onSaved: () => void;
+  /** Pre-fill for a NEW rule (ignored when editing) — the feedback review
+   *  queue seeds the rule text from a user's comment. */
+  seed?: Partial<Pick<FormState, "title" | "rule_text" | "trigger_tables" | "scope">>;
+  /** Called with the created rule, so a caller can link its id. */
+  onCreated?: (rule: QueryRule) => void;
 }
 
 export default function QueryRuleModal({
@@ -95,10 +100,12 @@ export default function QueryRuleModal({
   canEdit,
   onClose,
   onSaved,
+  seed,
+  onCreated,
 }: Props) {
   // Seeded once from the rule — the modal is keyed by rule id, so a different
   // rule mounts a fresh instance rather than an effect copying props in.
-  const [initial] = useState<FormState>(() => (rule ? formFromRule(rule) : EMPTY_FORM));
+  const [initial] = useState<FormState>(() => (rule ? formFromRule(rule) : { ...EMPTY_FORM, ...seed }));
   const [form, setForm] = useState<FormState>(initial);
   const [saving, setSaving] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
@@ -146,8 +153,9 @@ export default function QueryRuleModal({
         await patch<QueryRule, QueryRulePayload>(queryRuleUrl(datasourceId, rule.id, schema), payload);
         toast.success(`Rule “${payload.title}” saved.`);
       } else {
-        await post<QueryRule, QueryRulePayload>(listUrl, payload);
+        const created = await post<QueryRule, QueryRulePayload>(listUrl, payload);
         toast.success(`Rule “${payload.title}” created.`);
+        onCreated?.(created);
       }
       onSaved();
       onClose();

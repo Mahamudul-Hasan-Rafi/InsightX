@@ -29,6 +29,14 @@ Role formats
                                    datasource (matches this app's existing
                                    feat:<resource>:<action> convention — see
                                    app/core/guards.py)
+  {datasource_name}:column:confidential:read
+  {datasource_name}:column:restricted:read
+                                — exactly two per datasource, whatever its
+                                   column count (2026-11-01). They unlock
+                                   confidential/PII and restricted columns —
+                                   see app/core/clearance.py. Created up front
+                                   so a sensitivity tag set later never has to
+                                   wait for, or depend on, a Keycloak call.
 
 Three call sites share this module so the logic never drifts between them:
   - app/main.py's lifespan()                    — full sync, automatic,
@@ -56,6 +64,7 @@ from urllib.parse import quote
 import httpx
 from sqlalchemy import select
 
+from app.core.clearance import column_clearance_roles
 from app.core.config import settings
 from app.db.models.datasource import Datasource
 from app.db.session import AsyncSessionLocal
@@ -282,6 +291,7 @@ async def purge_generated_roles(*, apply: bool = False) -> PurgeResult:
             if name.startswith("table:")                              # legacy flat  table:{t}:read
             or (":table:" in name and name.endswith(":read"))         # current       {ds}:table:{t}:read
             or (name.startswith("feat:") and name.endswith(":read"))  # datasource    feat:{ds}:read
+            or (":column:" in name and name.endswith(":read"))        # column        {ds}:column:{level}:read
         )
         result = PurgeResult(matched=matched)
 
@@ -303,6 +313,7 @@ async def delete_datasource_roles(datasource_name: str, *, apply: bool = True) -
       - {datasource_name}:table:{table_name}:read  — every per-table role for
                                                       this datasource's schema.
       - feat:{datasource_name}:read                — the datasource-access role.
+      - {datasource_name}:column:{level}:read      — its two column roles.
 
     This is the inverse of the `sync_keycloak_roles(only_datasource_id=...)`
     hook that create_datasource() fires — together they keep Keycloak's role
@@ -347,6 +358,7 @@ async def delete_datasource_roles(datasource_name: str, *, apply: bool = True) -
 
     feat_role    = f"feat:{datasource_name}:read"
     table_prefix = f"{datasource_name}:table:"
+    column_roles = set(column_clearance_roles(datasource_name))
 
     async with httpx.AsyncClient(timeout=30.0) as client:
         token = await _get_admin_token(client)
@@ -357,6 +369,7 @@ async def delete_datasource_roles(datasource_name: str, *, apply: bool = True) -
             name for name in existing
             if name == feat_role                                           # feat:{ds}:read
             or (name.startswith(table_prefix) and name.endswith(":read"))  # {ds}:table:{t}:read
+            or name in column_roles                                        # {ds}:column:{level}:read
         )
         result = PurgeResult(matched=matched)
 
@@ -416,6 +429,8 @@ async def sync_keycloak_roles(
             )
     for ds_name in ds_names:
         wanted[f"feat:{ds_name}:read"] = f"Read access to datasource '{ds_name}'"
+        # The two column-clearance roles — per datasource, not per column.
+        wanted.update(column_clearance_roles(ds_name))
 
     # Cross-datasource table-name "collisions" are no longer meaningful now that
     # table roles are datasource-scoped — kept as an (always-empty) field purely

@@ -22,7 +22,7 @@ from app.modules.nl_query.agent.state import NLQueryState
 from app.modules.nl_query.intent.analytical import analytical_label
 from app.modules.nl_query.intent.clarification import is_usable_question
 from app.modules.nl_query.intent.context_policy import sql_history_for
-from app.modules.nl_query.intent.contract import DEPENDENT_RELATIONS
+from app.modules.nl_query.intent.contract import DEPENDENT_RELATIONS, INDEPENDENT_RELATIONS
 from app.modules.nl_query.intent.diagnostics import (
     emit, error_details, invoke_model, resolve_model, _is_transient,
 )
@@ -32,6 +32,7 @@ from app.modules.nl_query.intent.rewrite_validation import (
 )
 from app.modules.nl_query.intent.history import (
     has_context_reference, awaiting_clarification, looks_like_an_answer, clarification_reply_history,
+    refines_earlier_request,
 )
 
 # THE DECISION TEST ABOVE IS THE GENERAL RULE, and it was added because this
@@ -71,7 +72,14 @@ from app.modules.nl_query.intent.history import (
 # overlaps"). They are kept because each repaired a real failure and removing
 # them is a behaviour change; they are SEPARATED so the debt is visible and can
 # be retired one at a time against the general rules above them.
-RESOLVER_PROMPT_VERSION = "resolver-v3"
+#
+# resolver-v4 (2026-10-29) adds ONE general rule to STEP 1 — refinement
+# wording ("only", "just", "instead", "of them", a bracketed field list)
+# narrows the latest data request — after a captured turn, "Show me only the
+# details of active employees[name, blood group, mobile no]", lost the earlier
+# "excellent English" restriction. The node pairs it with a one-time standalone
+# challenge (_REFINEMENT_CHALLENGE). Not yet re-measured on the leak benchmark.
+RESOLVER_PROMPT_VERSION = "resolver-v4"
 
 _SYSTEM = """\
 Restore the missing context of the CURRENT request for a database assistant, as ONE standalone question.
@@ -91,6 +99,8 @@ Decide this FIRST.
 - Being about the same business area is NOT a dependency.
 - Do not inherit earlier grouping or filters unless the current request refers to them or lacks a necessary detail.
 - A grouping in an earlier result is not itself a population filter.
+- Refinement wording — "only", "just", "instead", "of them"/"of those", or a bracketed list of output fields — usually NARROWS or RESHAPES the latest data request. Keep that request's population, restrictions and period (a status, a skill, a year) and change only what the current request changes. It stands alone only when it restates its own complete population and restrictions.
+- Repeating the population's head words in a refinement (the same noun phrase the earlier request restricted) does NOT remove the restrictions the earlier request attached to it — a skill, proficiency, division, period or person. Carry them. Only explicit widening words ("all", "every", "any", "regardless of", "including") remove an earlier restriction.
 - If it stands alone: status=standalone, question=the exact CURRENT request, clarification_question="", carried_context=[]. It starts a new topic.
 
 ## STEP 2 — DECIDE EACH FIELD SEPARATELY
@@ -237,8 +247,10 @@ def _analysis_update(state: NLQueryState, question: str) -> dict:
 
 
 def _reference(messages):
-    # Preserve the opener/result and recent details with a bounded model input.
-    retained = sorted({*range(min(2, len(messages))), *range(max(0, len(messages) - 10), len(messages))})
+    # Preserve the opener/result and recent details with a bounded model input:
+    # the topic opener plus the last question_resolver_history_turns exchanges.
+    recent = 2 * settings.question_resolver_history_turns
+    retained = sorted({*range(min(2, len(messages))), *range(max(0, len(messages) - recent), len(messages))})
     source, blocks = [], []
     for i in retained:
         message = messages[i]
@@ -254,9 +266,119 @@ def _reference(messages):
     return "\n".join(blocks), "\n".join(source)
 
 
+# One reconsideration when the model calls a refinement standalone (resolver-v4).
+# Shares the existing two-call and wall-clock budgets, like the clarification
+# challenge. A second standalone verdict is accepted: the cue is wording, not
+# proof, and "show only active employees" can genuinely start a new topic.
+_REFINEMENT_CHALLENGE = (
+    "The current request contains refinement wording (such as \"only\", \"just\", "
+    "\"instead\", \"of them\" or a bracketed list of fields), which usually narrows the "
+    "latest data request in the history. Recheck the ORIGINAL history. If the user is "
+    "narrowing or reshaping that request — the same population with different or fewer "
+    "output fields, or one extra restriction — return status=resolved with a complete "
+    "question that keeps its population, restrictions and period. Return standalone "
+    "only if the current request states its own complete population and restrictions."
+)
+
+
+def _same_request(left: str, right: str) -> bool:
+    """Equal ignoring case, spacing and trailing punctuation."""
+    key = lambda text: " ".join((text or "").casefold().split()).rstrip(".?!")
+    return key(left) == key(right)
+
+
+_WORD_RE = re.compile(r"[a-z0-9][a-z0-9+\-]{2,}")
+
+
+def _carries_history(question: str, current: str, source: str) -> bool:
+    """
+    Whether a rewrite adds ANY word that came from the history.
+
+    A "resolved" rewrite that only rephrases the current request is a
+    standalone verdict in disguise. MEASURED (live, 2026-10-29): "Show me only
+    the details of active employees[name, blood group, mobile no]" came back
+    "resolved" as "Show the details of active employees [name, blood group,
+    mobile no]" — two words shorter, so an exact-match test missed it, and the
+    earlier "excellent English" restriction was silently dropped.
+    """
+    added = set(_WORD_RE.findall(question.casefold())) - set(_WORD_RE.findall(current.casefold()))
+    history = set(_WORD_RE.findall(source.casefold()))
+    return bool(added & history)
+
+
+def _resolver_history(state: NLQueryState) -> list:
+    """The resolver's own longer window (chat), else the shared `messages`."""
+    return list(state.get("resolver_messages") or state.get("messages") or [])
+
+
+def _refinement_review_applies(state: NLQueryState, current: str) -> bool:
+    """
+    Whether an INDEPENDENT turn must still be reviewed against history.
+
+    Only when the classifier explicitly called it independent, its wording
+    reads as a refinement, and there is an earlier answered data request to
+    refine — a refinement of a greeting or a failed turn has nothing to keep.
+    """
+    if not settings.question_resolver_review_refinements:
+        return False
+    if state.get("relation") not in INDEPENDENT_RELATIONS or not refines_earlier_request(current):
+        return False
+    return any(isinstance(m, AIMessage) and (m.additional_kwargs or {}).get("sql")
+               for m in _resolver_history(state))
+
+
+def _finish_review(state: NLQueryState, current: str, out: dict) -> dict:
+    """
+    Map a reviewed independent turn's resolver outcome back onto the pipeline.
+
+    The classifier had already judged this turn standalone, so a resolver that
+    cannot decide never turns it into a clarification: unresolved, failed and
+    standalone outcomes all keep the original request as a new topic. Only a
+    validated rewrite changes the turn, and then it becomes a follow-up whose
+    resolved question replaces history exactly as for any other follow-up.
+    """
+    notes = list(state.get("intent_notes") or [])
+    if out.get("followup_resolved"):
+        emit("question_relation_reconciled", question=current, effective_question=out.get("effective_question"),
+             previous_relation=state.get("relation"), relation="follow_up", reason="refinement_review_resolved")
+        contract = out.get("intent_contract") or state.get("intent_contract") or {}
+        return {**out, "relation": "follow_up",
+                "intent_contract": {**contract, "relation": "follow_up", "previous_filters": "keep"},
+                "intent_notes": [*(out.get("intent_notes") or notes), "rewrite:refinement_review_resolved"]}
+    emit("question_relation_reconciled", question=current, effective_question=current,
+         previous_relation=state.get("relation"), relation=state.get("relation"),
+         reason="refinement_review_standalone")
+    reason = ("refinement_review_unresolved" if out.get("route") == "clarification_required"
+              else "refinement_review_standalone")
+    return {"effective_question": current, "followup_resolved": False,
+            **_analysis_update(state, current),
+            "intent_notes": [*notes, f"rewrite:{reason}"]}
+
+
+def _rewrite_check_failed(error: str, current: str, question: str) -> None:
+    """
+    A rewrite_validation.py check failed: reject the rewrite, or only record it.
+
+    The ONE place that decides, so the two call sites below cannot disagree.
+    Default is record-only (settings.question_rewrite_validation_enforced,
+    2026-11-02): the checks' word patterns refused correct rewrites, and the
+    resolver's own output was right each time. The advisory event keeps every
+    verdict visible, so a genuinely invented fact would still show up in the
+    diagnostics log. With enforcement on this raises exactly as before, which
+    feeds the existing one-repair-then-clarify path.
+    """
+    if settings.question_rewrite_validation_enforced:
+        raise ValueError(error)
+    emit("question_rewrite_validation_advisory", question=current,
+         generated_question=question, error=error)
+
+
 def _validate(result: ResolvedQuestion, source: str, current: str):
     question = result.question.strip()
-    validate_question(question, source, current)
+    try:
+        validate_question(question, source, current)
+    except ValueError as exc:
+        _rewrite_check_failed(str(exc), current, question)
     # A dependent turn must become a standalone execution question. Without
     # this check, a model can label "and in April?" resolved while returning it
     # verbatim; the later no-op reconciliation then turns it into new_topic and
@@ -295,7 +417,10 @@ def _validate_changes(result: ResolvedQuestion, source: str, current: str) -> li
             warnings.append({"index": index, "reason": "quote_not_grounded"})
         if change.action == "remove":
             if removal_survived(change.model_dump(), result.question, source, current):
-                raise ValueError("removed restriction survived in question")
+                # Raises only when enforcement is on; otherwise recorded.
+                _rewrite_check_failed("removed restriction survived in question",
+                                      current, result.question)
+                warnings.append({"index": index, "reason": "removed_restriction_survived"})
         elif not supported(change.value, result.question) or not supported(change.value, change.source_quote):
             warnings.append({"index": index, "reason": "value_not_grounded_in_audit"})
     return warnings
@@ -366,15 +491,33 @@ async def question_resolver_node(state: NLQueryState, config) -> dict:
         # An explicit subset that could not use the saved-result route must
         # never silently turn into a query of the entire datasource.
         return _clarify(state, "result_unavailable")
-    if state.get("relation") not in DEPENDENT_RELATIONS:
+    # A turn the classifier called independent is still REVIEWED when its
+    # wording narrows an earlier answered request (2026-10-29); see
+    # _refinement_review_applies. Everything else independent bypasses as before.
+    review = (state.get("relation") not in DEPENDENT_RELATIONS
+              and _refinement_review_applies(state, current))
+    if state.get("relation") not in DEPENDENT_RELATIONS and not review:
         return {"effective_question": current, "followup_resolved": False,
                 **_analysis_update(state, current)}
-    # Keeps schema turns: a follow-up may refer to what one was about, and the
-    # standalone question written here is what the SQL stages then rely on.
-    scoped = sql_history_for(state.get("messages") or [], state.get("relation", ""), schema_turns=True)
+    # The resolver reads its own longer window (question_resolver_history_turns).
+    # A review turn is read as a POTENTIAL follow-up of the current topic.
+    scoped = sql_history_for(_resolver_history(state), "follow_up" if review else state.get("relation", ""))
     scoped = clarification_reply_history(scoped, current)
+    if review:
+        emit("question_rewrite_refinement_review", question=current, relation=state.get("relation"),
+             history_messages=len(scoped))
+        if not scoped:
+            return _finish_review(state, current, {})
+        # Run the ordinary rewrite as a follow-up, then map its outcome back.
+        return _finish_review(state, current, await _rewrite(
+            {**state, "relation": "follow_up"}, config, current, scoped))
     if not scoped:
         return _clarify(state, "unresolved_reference")
+    return await _rewrite(state, config, current, scoped)
+
+
+async def _rewrite(state: NLQueryState, config, current: str, scoped: list) -> dict:
+    """The model rewrite and its validation, shared by follow-ups and reviews."""
     reference, source = _reference(scoped)
     prompt = f"<history>{reference}</history>\n<current_request>{escape(current)}</current_request>"
     emit("question_rewrite_context", question=current, assembled_input=prompt,
@@ -384,13 +527,19 @@ async def question_resolver_node(state: NLQueryState, config) -> dict:
     generated_question = None
     failure_reason = ""
     try:
+        # Model selection (2026-10-29): see settings.question_resolver_* — the
+        # tenant's strongest purpose by default; an explicit model override
+        # (the rollback path) keeps the gate's local/cloud preference.
+        override = settings.question_resolver_model or None
         llm = await asyncio.wait_for(resolve_model(
-            get_chat, stage="question_rewrite", purpose="narrative",
+            get_chat, stage="question_rewrite", model_stage="question_resolver",
+            purpose=settings.question_resolver_purpose,
             tenant_id=state["tenant_id"], db=config["configurable"]["db"],
-            temperature=0, prefer_local=settings.conversational_gate_prefer_local,
-            model_override=settings.conversational_gate_model,
+            temperature=0,
+            prefer_local=settings.conversational_gate_prefer_local if override else False,
+            model_override=override,
             num_predict=settings.question_rewrite_max_tokens,
-            format=resolver_output_schema(), reasoning_effort="low",
+            format=resolver_output_schema(), reasoning_effort=settings.question_resolver_reasoning_effort,
             timeout_seconds=budget,
         ), timeout=budget)
         messages = [SystemMessage(content=_SYSTEM), HumanMessage(content=prompt)]
@@ -416,6 +565,20 @@ async def question_resolver_node(state: NLQueryState, config) -> dict:
                  relation=state.get("relation"), attempt=attempt, validation="candidate")
             try:
                 result, audit_warnings = _parse_result(response.content)
+                # resolver-v4: a refinement called standalone — or "resolved"
+                # without carrying a single word from the history — is
+                # challenged ONCE. Explicit references keep their stricter
+                # handling below (they may never stand alone at all).
+                if (attempt == 1 and refines_earlier_request(current)
+                        and not has_context_reference(current)
+                        and (result.status == "standalone"
+                             or (result.status == "resolved"
+                                 and (_same_request(result.question, current)
+                                      or not _carries_history(result.question, current, source))))):
+                    emit("question_rewrite_refinement_challenge", question=current,
+                         generated_question=generated_question, status=result.status, attempt=attempt)
+                    messages.append(HumanMessage(content=_REFINEMENT_CHALLENGE))
+                    continue
                 if result.status == "clarification_required":
                     question = result.clarification_question if is_usable_question(result.clarification_question) else ""
                     if attempt == 1:

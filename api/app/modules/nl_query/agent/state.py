@@ -298,6 +298,12 @@ class NLQueryState(TypedDict):
     query_rules_context: str
     query_rules_applied: list[dict[str, Any]]
     query_rules_dropped: list[dict[str, Any]]
+    # query_rules_omitted  [{id, title, matched_tables, via, offered}] scoped
+    #                      rules a VALID model rule selection left out although
+    #                      question-evidence tables (model picks, exact pins,
+    #                      lookups — never filler) trigger them. Observability
+    #                      only; see table_selector._omitted_question_rules.
+    query_rules_omitted: list[dict[str, Any]]
     # rule_required_tables  tables APPENDED to selected_tables because an
     #                       applied rule declares them in required_tables
     #                       (2026-10-18; bounded by
@@ -325,6 +331,11 @@ class NLQueryState(TypedDict):
     #                  has_join_rule}] for every edge that reached the prompt.
     # prompt_chars     length of the final SQL-generation prompt.
     retrieval_trace: list[dict[str, Any]]
+    # Original fused order for optional RRF fill after model-first rule and
+    # trusted-join completion. Never interpreted as an authorization grant.
+    retrieval_rrf_candidates: list[str]
+    # Question-supported tables that can activate rules; excludes RRF filler.
+    rule_trigger_tables: list[str]
     join_trace:      list[dict[str, Any]]
     prompt_chars:    int
 
@@ -483,6 +494,15 @@ class NLQueryState(TypedDict):
 
     # ── Conversation history (append-only via add_messages) ───────────────────
     messages: Annotated[list[BaseMessage], add_messages]
+    # The question_resolver's own, longer window (2026-10-29): the last
+    # settings.question_resolver_history_turns exchanges, loaded by chat. Read
+    # ONLY by question_resolver; every other stage keeps `messages`. Absent on
+    # stateless paths, where the resolver falls back to `messages`.
+    resolver_messages: list[BaseMessage]
+    # Advisory reviewer note comparing this request with the PREVIOUS user
+    # question (2026-10-29): "" or one sentence on an earlier constraint that
+    # may have been dropped. Never a finding; shown as a review caveat only.
+    critic_context_note: str
 
     # ── Report export (agent tool-calling loop) ───────────────────────────────
     # "" for the stateless one-shot /nl-query/{id}/query endpoint (which has

@@ -115,7 +115,8 @@ signed-in user can use the mode and sees exactly what M10 already lets them see.
   rather than retrieval's exact-case match — Oracle roles are uppercase.
 * **Columns**: there is no per-column grant in InsightX; column governance is the M2 sensitivity
   rule. `restricted` columns are excluded with the same predicate `context_builder` uses unless the
-  caller holds `data:restricted:read`. PII and confidential columns are *listed* (names, types,
+  caller holds `{datasource_name}:column:restricted:read` (administrators have full clearance).
+  PII and confidential columns are *listed* (names, types,
   descriptions — the same information the SQL pipeline's prompt already carries) and labelled;
   no values exist to mask because nothing here reads values.
 * **Relationships and paths**: loaded through the SQL pipeline's own join authority,

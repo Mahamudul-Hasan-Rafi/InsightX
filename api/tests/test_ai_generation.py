@@ -30,7 +30,7 @@ ANNOTATIONS = [
     {"column_name": "NID", "pii_flag": True, "sensitivity_tag": None},
     {"column_name": "SALARY", "pii_flag": False, "sensitivity_tag": "confidential"},
     {"column_name": "TAX_ID", "pii_flag": False, "sensitivity_tag": "restricted"},
-    {"column_name": "STATUS", "pii_flag": False, "sensitivity_tag": "public"},
+    {"column_name": "STATUS", "pii_flag": False, "sensitivity_tag": None},
 ]
 
 

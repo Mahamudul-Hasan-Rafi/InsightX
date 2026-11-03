@@ -61,7 +61,39 @@ export interface ModelConfig {
    */
   budget_status:       BudgetStatus | null;
 
+  /** Per-stage choices that are stored; a stage absent here uses its Default. */
+  stage_models:           Record<string, StageModelChoice>;
+  /** Every configurable pipeline stage, with what its Default resolves to now. */
+  stages:                 StageInfo[];
+  /** false = the database lacks migration 0032; choices cannot be saved yet. */
+  stage_models_available: boolean;
+
   updated_at: string;
+}
+
+// ── Per-stage model choices (backend app/core/llm_stages.py) ─────────────
+
+export interface StageModelChoice {
+  provider: ModelProvider;
+  model:    string;
+}
+
+export interface StageDefault {
+  provider:      ModelProvider;
+  model:         string;
+  /** The Settings slot the stage borrows: "sql" | "narrative" | "annotation". */
+  follows:       string;
+  follows_label: string;
+  /** "server_setting" = a model named in the server's .env decides;
+   *  "slot" = the borrowed slot decides (and changes with it). */
+  source:        "server_setting" | "slot";
+}
+
+export interface StageInfo {
+  id:          string;
+  label:       string;
+  description: string;
+  default:     StageDefault;
 }
 
 /** Tier drives the Settings-modal budget banner colour + visibility. */
@@ -121,6 +153,9 @@ export interface ModelConfigUpsert {
    *   positive  → set / replace
    */
   monthly_budget_usd?:  number;
+
+  /** Partial: a stage id absent = unchanged; null = back to Default. */
+  stage_models?: Record<string, StageModelChoice | null>;
 }
 
 // ── Available-models catalogs ────────────────────────────────────────────
@@ -230,4 +265,53 @@ export interface UsageResponse {
   totals:       UsageTotals;
   by_provider:  UsageProviderRow[];
   daily:        UsageDailyRow[];
+}
+
+// ── GET /usage/activity — OpenRouter-style activity from the app's log ────
+
+export interface ActivityTotals {
+  spend_usd:              number;
+  requests:               number;
+  tokens:                 number;
+  prompt_tokens:          number;
+  completion_tokens:      number;
+  cached_tokens:          number;
+  /** cached / prompt tokens; null when no prompt tokens were recorded. */
+  cache_hit_rate:         number | null;
+  /** Blended USD per 1M tokens; null when no tokens. */
+  usd_per_million_tokens: number | null;
+  /** Share of spend estimated from list prices rather than billed by OpenRouter. */
+  estimated_spend_share:  number;
+}
+
+export interface ActivityDay {
+  date:           string;   // local YYYY-MM-DD
+  spend_usd:      number;
+  requests:       number;
+  tokens:         number;
+  /** Aligned with UsageActivityResponse.chart_models. */
+  spend_by_model: number[];
+}
+
+export interface ActivityModel {
+  model:     string;
+  spend_usd: number;
+  requests:  number;
+  tokens:    number;
+}
+
+export interface UsageActivityResponse {
+  days:                  number;
+  time_zone:             string;
+  window_start:          string;
+  previous_window_start: string;
+  provider:              string;
+  totals:                ActivityTotals;
+  previous_totals:       ActivityTotals;
+  /** Series of the stacked chart; may end with "Other". */
+  chart_models:          string[];
+  daily:                 ActivityDay[];
+  models:                ActivityModel[];
+  /** Local (Ollama) calls in the same window — free and not on the key. */
+  local:                 { requests: number; tokens: number };
 }

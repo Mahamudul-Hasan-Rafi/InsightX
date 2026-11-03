@@ -211,6 +211,10 @@ async def classify_conversational(
     started = time.perf_counter()
     try:
         llm = await resolve_model(get_chat, stage="conversational_gate",
+            # One Settings modal choice covers all three gate calls (this,
+            # the value-request guard and the domain gate), as the single
+            # CONVERSATIONAL_GATE_MODEL setting already did.
+            model_stage="conversational_gate",
             purpose="narrative",
             tenant_id=tenant_id,
             db=db,
@@ -310,6 +314,7 @@ async def asks_for_a_value(
         get_chat = factory_get_chat
     try:
         llm = await resolve_model(get_chat, stage="value_request_guard",
+            model_stage="conversational_gate",
             purpose="narrative", tenant_id=tenant_id, db=db, temperature=0,
             num_predict=settings.conversational_gate_max_tokens,
             prefer_local=settings.conversational_gate_prefer_local, model_override=settings.conversational_gate_model,
@@ -477,6 +482,7 @@ async def is_in_domain(
         get_chat = factory_get_chat
     try:
         llm = await resolve_model(get_chat, stage="domain_gate",
+            model_stage="conversational_gate",
             purpose="narrative", tenant_id=tenant_id, db=db, temperature=0,
             num_predict=settings.conversational_gate_max_tokens,
             prefer_local=settings.conversational_gate_prefer_local, model_override=settings.conversational_gate_model,

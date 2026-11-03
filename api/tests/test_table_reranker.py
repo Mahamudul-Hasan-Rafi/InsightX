@@ -209,3 +209,43 @@ def test_reranker_cannot_remove_exact_pins_or_bridges(monkeypatch):
 def test_table_grants_are_retained_during_fallback():
     out,_=_rerank(allowed_tables={"T00","T01"},protected_tables={"T23"},enabled=False)
     assert out==["T00","T01"]
+def test_structured_table_and_rule_selection_remains_whitelisted():
+    reply = '{"tables":["PYACSLOG","INVENTED"],"rules":["R1"]}'
+    assert tr._parse(reply, ["PYACSLOG"]) == ["PYACSLOG"]
+    assert tr._selected_rules(reply, {"R1": "curated-id"}) == ["curated-id"]
+    assert tr._selected_rules('{"rules":["R9"]}', {"R1": "curated-id"}) is None
+    assert tr._selected_rules('PYACSLOG', {"R1": "curated-id"}) is None
+    assert tr._selected_rules('{"rules":[]}', {"R1": "curated-id"}) == []
+
+
+@pytest.mark.parametrize("budget", [0, 10000])
+def test_rule_catalogue_shares_the_existing_call_and_respects_disable(monkeypatch, budget):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.modules.nl_query import dialect
+    from app.modules.query_rules import service
+    class DB:
+        @asynccontextmanager
+        async def begin_nested(self):
+            yield
+    monkeypatch.setattr(settings, "query_rules_max_chars", budget)
+    loader = AsyncMock(return_value=[{"id": "rule-id", "title": "Daily measure", "scope": "tables",
+        "trigger_tables": ["T20"], "required_tables": ["T20"], "rule_text": "Use first event per day."}])
+    model = SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(
+        content='{"tables":["T20"],"rules":["R1"]}')))
+    monkeypatch.setattr(service, "load_enabled_rules", loader)
+    monkeypatch.setattr(dialect, "load_dialect", AsyncMock(return_value=dialect.DialectNotes()))
+    monkeypatch.setattr(tr, "_catalogue", AsyncMock(return_value="candidate headings"))
+    monkeypatch.setattr(tr, "get_chat", AsyncMock(return_value=model))
+    out, diag = asyncio.run(tr.rerank_tables(datasource_id="d", schema_name="s", tenant_id="t",
+        question="daily measure", fused=[f"T{i:02}" for i in range(24)], top_k=6,
+        db=DB(), enabled=True, fill_budget=False))
+    assert out == ["T20"] and model.ainvoke.await_count == 1
+    if budget:
+        assert diag["selected_rule_ids"] == ["rule-id"]
+        assert diag["offered_rule_ids"] == ["rule-id"]
+        assert "Use first event per day" in model.ainvoke.call_args.args[0]
+    else:
+        loader.assert_not_awaited()
+        assert "selected_rule_ids" not in diag

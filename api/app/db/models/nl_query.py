@@ -20,6 +20,8 @@ from typing import Optional
 
 from sqlalchemy import (
     Boolean,
+    column,
+    table,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -31,7 +33,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -170,6 +172,9 @@ class NLQueryHistory(Base):
     # Human feedback: True = confirmed correct, False = flagged as wrong, None = not rated.
     is_correct:     Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
 
+    # NOT mapped here: feedback_reasons / feedback_comment / feedback_at
+    # (migration 0030) — see NL_QUERY_FEEDBACK below for why.
+
     # Null on success.  Populated when the pipeline or execution raises an error.
     error_message:  Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
@@ -182,6 +187,103 @@ class NLQueryHistory(Base):
     error_kind:     Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     created_at:     Mapped[datetime]      = mapped_column(TIMESTAMP, nullable=False, server_default=func.now())
+
+
+# ── nl_query_history thumbs-down detail (migration 0030) ─────────────────────
+#
+# WHY a thumbs-down was given. A bare is_correct=False says the answer was
+# wrong but not which part — known_mistakes.py deliberately never shows such a
+# row to the model. The reasons (codes from FEEDBACK_REASONS below) and the
+# user's own words are recorded so the failure can be triaged and, after human
+# review, curated. Phase 1 only RECORDS them: nothing here reaches a prompt.
+# All NULL until a user rates the result; cleared again if the rating is
+# changed to correct.
+#
+# WHY a separate Core construct instead of three columns on NLQueryHistory:
+# the ORM writes an explicit NULL for every nullable mapped column on INSERT
+# (and `deferred=True` only affects loads). Mapped, these columns would make
+# EVERY new history row — chat, REST /query, the external API — fail on a
+# database not yet upgraded to 0030. Unmapped, ordinary inserts and loads
+# never name them; only nl_query/service.py::record_feedback does, inside a
+# savepoint that keeps the rating if the columns are missing.
+# alembic/env.py::_CORE_ONLY_COLUMNS stops autogenerate proposing to drop them.
+#
+# The review columns (migration 0031) follow the same rule: a curator resolves
+# each thumbs-down into a curated store (app/modules/feedback_review/), and
+# only that module reads or writes them. The read-only columns the review list
+# shows alongside them are listed here too, so the module needs one construct.
+NL_QUERY_FEEDBACK = table(
+    "nl_query_history",
+    column("id", UUID(as_uuid=True)),
+    column("datasource_id", UUID(as_uuid=True)),
+    column("tenant_id", String),
+    column("user_id", String),
+    column("schema_name", String),
+    column("question", Text),
+    column("executed_sql", Text),
+    column("generated_sql", Text),
+    column("row_count", Integer),
+    column("error_message", Text),
+    column("is_correct", Boolean),
+    column("created_at", TIMESTAMP),
+    column("feedback_reasons", ARRAY(Text)),
+    column("feedback_comment", Text),
+    column("feedback_at", TIMESTAMP(timezone=True)),          # TIMESTAMPTZ since 0031
+    column("feedback_review_status", Text),
+    column("feedback_reviewed_by", Text),
+    column("feedback_reviewed_at", TIMESTAMP(timezone=True)),
+    column("feedback_review_note", Text),
+    column("feedback_review_refs", JSONB),
+)
+
+
+# ── nl_query_history.feedback_reasons vocabulary (migration 0030) ────────────
+#
+# Defined once beside the column, like ERROR_KINDS below, and mirrored by the
+# reason list in web/app/component/insight/FeedbackReasonModal.tsx — change
+# both together. No database CHECK constraint, for the same reason as
+# error_kind: the API validates the codes (FeedbackRequest), and a new reason
+# should not need a migration.
+FEEDBACK_REASON_WRONG_NUMBERS  = "wrong_numbers"     # the figures themselves are wrong
+FEEDBACK_REASON_WRONG_RECORDS  = "wrong_records"     # included records it shouldn't, or missed some
+FEEDBACK_REASON_WRONG_PERIOD   = "wrong_period"      # wrong date range / month / year
+FEEDBACK_REASON_MISUNDERSTOOD  = "misunderstood"     # answered a different question
+FEEDBACK_REASON_WRONG_VISUAL   = "wrong_visual"      # wrong chart or layout
+FEEDBACK_REASON_ERROR_OR_SLOW  = "error_or_slow"     # failed, or took too long
+FEEDBACK_REASON_OTHER          = "other"
+
+FEEDBACK_REASONS: tuple[str, ...] = (
+    FEEDBACK_REASON_WRONG_NUMBERS,
+    FEEDBACK_REASON_WRONG_RECORDS,
+    FEEDBACK_REASON_WRONG_PERIOD,
+    FEEDBACK_REASON_MISUNDERSTOOD,
+    FEEDBACK_REASON_WRONG_VISUAL,
+    FEEDBACK_REASON_ERROR_OR_SLOW,
+    FEEDBACK_REASON_OTHER,
+)
+
+# Reasons that say nothing about the SQL's logic. A later known-mistakes phase
+# must route a thumbs-down carrying ONLY these to reporting, never to a prompt.
+FEEDBACK_REASONS_NOT_SQL: frozenset[str] = frozenset({
+    FEEDBACK_REASON_WRONG_VISUAL,
+    FEEDBACK_REASON_ERROR_OR_SLOW,
+})
+
+# Longest comment accepted — enough for "it should only count active staff in
+# the PMO division", short enough that a pasted result table is refused.
+FEEDBACK_COMMENT_MAX_CHARS = 1000
+
+# How a curator resolved a thumbs-down (feedback_review_status, migration 0031).
+# NULL = not reviewed yet. Mirrored by FeedbackReviewTab.tsx.
+FEEDBACK_REVIEW_KNOWN_MISTAKE = "known_mistake"   # diagnosis -> m3_known_mistakes
+FEEDBACK_REVIEW_QUERY_RULE    = "query_rule"      # convention -> m3_query_rules
+FEEDBACK_REVIEW_DISMISSED     = "dismissed"       # not an SQL problem / feedback wrong
+FEEDBACK_REVIEW_STATUSES: tuple[str, ...] = (
+    FEEDBACK_REVIEW_KNOWN_MISTAKE, FEEDBACK_REVIEW_QUERY_RULE, FEEDBACK_REVIEW_DISMISSED,
+)
+# issue_category of a known mistake written from a review. The prompt labels
+# these as reviewed diagnoses rather than unconfirmed critic findings.
+REVIEWED_FEEDBACK_CATEGORY = "REVIEWED USER FEEDBACK"
 
 
 # ── nl_query_history.error_kind vocabulary (migration 0023) ──────────────────

@@ -70,8 +70,13 @@ from typing import Any, Mapping
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models.nl_query import CANCELLED_BY_USER_MESSAGE, KNOWN_MISTAKE_EXCLUDED_KINDS
+from app.db.models.nl_query import (
+    CANCELLED_BY_USER_MESSAGE,
+    KNOWN_MISTAKE_EXCLUDED_KINDS,
+    REVIEWED_FEEDBACK_CATEGORY,
+)
 from app.modules.nl_query.retrieval_errors import metadata_savepoint
+from app.modules.nl_query.knowledge_base.reviewed_feedback import known_mistake_exclusion
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +110,12 @@ _STOP = {
     # Status/action words occur across distinct business events. In particular,
     # approved leave applications are not evidence for approved absence counts.
     "approved", "approval", "approvals", "application", "applications",
+    # Conversational and qualifier words that name no subject (2026-10-30).
+    # "Tell me about X's educational status?" shared only "status" with "List
+    # bonus payments ... with posting status", which made a bonus example
+    # eligible for an education question.
+    "status", "about", "tell", "details", "detail", "information", "info",
+    "current", "please", "know",
 }
 # Only normalize common inflections, preserving domain terms such as status.
 _FORMS = {"holidays": "holiday", "arrivals": "arrival", "applications": "application",
@@ -389,7 +400,13 @@ async def fetch_known_mistakes(
         lines.append(f"-- Question: {c['question']}")
         lines.append("-- Rejected SQL (historical negative example; do not copy):")
         lines.append(c["bad_sql"].strip())
-        lines.append(f"-- Recorded finding ({c['occurrences']} occurrence(s); not an approved correction): {c['issue']}")
+        if c.get("issue_category") == REVIEWED_FEEDBACK_CATEGORY:
+            # Written by a curator from a user's thumbs-down (feedback_review),
+            # not an unconfirmed critic finding — say which, so the model can
+            # weigh it. Critic findings keep their wording byte-for-byte.
+            lines.append(f"-- Reviewed diagnosis (a user rejected this answer and a curator recorded why): {c['issue']}")
+        else:
+            lines.append(f"-- Recorded finding ({c['occurrences']} occurrence(s); not an approved correction): {c['issue']}")
         lines.append("")
     if confirmed:
         lines.append("")
@@ -414,14 +431,18 @@ async def _fetch_confirmed_findings(
     try:
         if not _normalised_question(question):
             return []
+        # While reviewed feedback is switched off, curator diagnoses from
+        # thumbs-downs are skipped (see reviewed_feedback.py).
+        excluded, excluded_params = known_mistake_exclusion()
         async with metadata_savepoint(db):
             result = await db.execute(
-              text("""
-                SELECT question, bad_sql, issue, occurrences, tables
+              text(f"""
+                SELECT question, bad_sql, issue, issue_category, occurrences, tables
                 FROM m3_known_mistakes
                 WHERE datasource_id = :ds_id
                   AND tenant_id     = :tid
                   AND schema_name   = :schema
+                  {excluded}
                   AND EXISTS (
                         SELECT 1 FROM unnest(tables) AS t(name)
                         WHERE UPPER(t.name) = ANY(:tables_upper)
@@ -433,6 +454,7 @@ async def _fetch_confirmed_findings(
                 "ds_id": str(ds_uuid), "tid": tenant_id, "schema": schema_name,
                 "tables_upper": [t.upper() for t in selected_tables],
                 "limit": _CANDIDATE_POOL,
+                **excluded_params,
               },
             )
             candidates = [dict(r) for r in result.mappings().all()]

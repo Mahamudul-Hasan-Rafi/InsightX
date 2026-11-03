@@ -49,7 +49,7 @@ requirement, authorization path or model answer is correct.
 | Concern | Implementation to consult | Verified boundary |
 | --- | --- | --- |
 | HTTP and realtime entry points | `api/app/main.py`, `api/app/modules/chat/socket_handlers.py` | FastAPI routers sit behind the Socket.IO ASGI wrapper; chat streaming uses Socket.IO while CRUD uses REST. |
-| Identity and authorization | `api/app/core/security.py`, `session_store.py`, `guards.py`, `clearance.py` | Browser sessions are opaque; resource grants and sensitive-data clearance are separate. Admin resource bypass does not grant data clearance. |
+| Identity and authorization | `api/app/core/security.py`, `session_store.py`, `guards.py`, `clearance.py` | Browser sessions are opaque; resource grants and sensitive-data clearance are separate. Clearance is per datasource (`{ds}:column:confidential\|restricted:read`); `insightx-admin` holds full clearance since 2026-11-01. |
 | Datasource lifecycle | `api/app/modules/datasources/service.py`, `drivers/`, `api/app/core/datasource_pool.py` | Target connections are separate from metadata storage; connection repoints retain datasource identity and invalidate derived state. |
 | Schema metadata and governance | `api/app/modules/annotations/`, `api/app/modules/nl_query/column_governance.py` | Annotation, drift and portability flows feed retrieval; restricted references are rejected and confidential/PII output is masked subject to clearance. |
 | NL queries and follow-ups | `api/app/modules/nl_query/agent/`, `intent/`, `context_builder.py` | The compiled graph has 16 nodes. Routing, scoped history, question resolution, retrieval, SQL validation and execution are separate stages. See `NL_QUERY_PIPELINE.md`. |
@@ -62,7 +62,7 @@ requirement, authorization path or model answer is correct.
 | Frontend state and access | `web/config/url.config.ts`, `web/lib/utils/`, `web/app/component/auth/`, `web/app/component/layout/` | API calls target the configured backend directly; SWR, auth context and local chat state carry product state. Public fetch and authenticated fetch have different behavior. |
 | Notifications and user directory | `api/app/modules/notifications/`, `users/`, `web/app/users/page.tsx` | Activity/access logs persist in metadata; the admin user directory reads Keycloak rather than a local users table. |
 | External integrations | `api/app/modules/external_api/`, `mcp/server.py` | API keys and MCP bearer tokens use separate authentication adapters around the query service; their grants must be reviewed independently of browser grants. |
-| Deployment and schema | `docker-compose.yml`, `api/entrypoint.sh`, `api/alembic/` | Containers migrate metadata before serving. Current on-disk head is `0029_chat_schema_exploration`, on top of `0028_merge_code_branches`, which joins the two merged chains. The historical live stamp was `0025_datasource_dialect` on 2026-10-18; deployment state was not rechecked in the 2026-10-23 source review. |
+| Deployment and schema | `docker-compose.yml`, `api/entrypoint.sh`, `api/alembic/` | Containers migrate metadata before serving. Current on-disk head is `0034_merge_context_schema`, joining `0033_drop_public_internal` and `0029_chat_schema_exploration` (the context branch follows `0032_stage_models`, `0031_feedback_review`, `0030_query_feedback_reasons`, `0029_chat_interpretation` and the `0028_merge_code_branches` merge). The historical live stamp was `0025_datasource_dialect` on 2026-10-18; deployment state was not rechecked in the 2026-10-23 source review. |
 
 **Reference precedence and remaining limits.** `README.md`, `api/README.md`
 and `Architecture.md` retain earlier ports, auth/transport or scope descriptions;
@@ -99,7 +99,7 @@ consistency, not runtime behavior or the passing state of the working-tree tests
 | M7 — Notifications & Alerts        | ✅ Complete        | Real `activity_log` + `notifications` tables, suspicious-activity detection rules, admin-only Activity Log page, `NotificationsDrawer` wired to live SWR-polled data (see Module 7 section below)                                                     |
 | M8 — Tools Glossary                | 🟡 Partial         | CRUD + datasource scoping + chat "@" mention integration done; no full-text search, CSV/JSON import-export, or term versioning                                                                                                                         |
 | M9 — Model Configuration           | 🟡 Partial         | Per-tenant Ollama + OpenRouter provider selection, encrypted OpenRouter API key, live re-config (no restart), **real token usage tracking + budget alerts** (`GET /model-config/usage`, admin-settable `monthly_budget_usd`, live `budget_status` rollup — Story 115263). Settings modal in the frontend is real. No LM Studio, no other cloud providers, no per-provider benchmarking UI |
-| M10 — Auth & RBAC/ABAC             | 🟡 Partial         | Keycloak OIDC/PKCE, coarse roles, datasource/table scoping and column-level ABAC with two clearance roles. Read-only user directory and persisted access log are implemented. No row-level filtering, application SAML/MFA flow or permission-matrix editor. |
+| M10 — Auth & RBAC/ABAC             | 🟡 Partial         | Keycloak OIDC/PKCE, coarse roles, datasource/table scoping and column-level ABAC with two auto-provisioned clearance roles per datasource. Read-only user directory and persisted access log are implemented. No row-level filtering, application SAML/MFA flow or permission-matrix editor. |
 | M11 — API/SDK/Widgets              | 🟡 Partial         | Real external NL-to-SQL API (`/api/v1/external/nl-query`) gated by hashed API keys, admin key-management UI on the Developers page, per-key rate limiting, filtered Swagger docs at `/external/docs`. No SDK package, no GraphQL, no webhooks (see Module 11 section below) |
 | M12 — Schema Exploration           | ✅ Complete        | `@schema-exploration` chat mode — answers questions ABOUT the schema from InsightX metadata only, never the target DB (proven by `tests/test_schema_exploration_isolation.py`). See the Schema Exploration section below and `api/README.md` |
 
@@ -301,6 +301,11 @@ Every decision below is explained in full where it's marked **documented at**; t
 
 | Decision | Why, in one line | Documented at |
 | --- | --- | --- |
+| Thumbs-down feedback reaches prompts only through a curator's decision, written into the existing known-mistake / rule / example stores, and only once `REVIEWED_FEEDBACK_IN_PROMPTS_ENABLED` is turned on | A user comment is unverified, datasource-wide once in a prompt and an injection surface; the existing stores already carry relevance filters, so no new prompt surface was needed | `NL_QUERY_PIPELINE.md` — Few-shot relevance gate and curated feedback (2026-10-30) |
+| A few-shot example is dropped only when its question is dissimilar (< 0.40) AND it shares no non-hub table with the question's own tables | Either signal alone removed examples the correct answer needed; the conjunction removed none on 77 held-out questions while ending a bonus example on an education question; a paired live run (2026-11-01) showed no regression | `api/eval/README.md` — Few-shot relevance gate (2026-10-30) |
+| Refinement wording is reviewed against history; the resolver has its own five-turn window; every turn records how it was interpreted | A follow-up that repeated its population ("Show me only … of active employees[…]") was answered as a new topic and silently lost an earlier restriction; nothing showed which request was answered | `NL_QUERY_PIPELINE.md` — Refinement review and request interpretation (2026-10-29) |
+| Opt-in model-first table selection with a flexible fourteen-table target | Let model choices and curated dependencies shape graph completion before RRF fill; fifteen live pairs show a small core gain with join-fanout and masking regressions, so keep default off | `NL_QUERY_PIPELINE.md` — Opt-in model-first table selection (2026-10-29) |
+| Evidence-driven rule roots, calendar duplication proof and precise masking lineage | Curated rules are selected with tables; verified repeated dates trigger bounded regeneration; exact value origins prevent unrelated PII from hiding aggregates | `NL_QUERY_PIPELINE.md` — Targeted remediation (2026-10-29) |
 | Actual system-role SQL contract and unified datasource guidance (`context_v3`) | Stable task/verification instructions precede evidence, with explicit provenance for current rules and historical examples | `NL_QUERY_PIPELINE.md` — Context-management repair (2026-10-24) |
 | Compact reranking completes trusted paths after choosing endpoints | Speculative graph protection defeated the six-table budget; authorized bridges, lookups and rule dependencies still survive | `NL_QUERY_PIPELINE.md` — Context-management repair (2026-10-24) |
 | Context impact uses frozen paired runs and case-clustered repeats | Smaller prompts alone do not establish accuracy, latency or usage gains; exact messages, references and failure evidence remain reviewable | `api/eval/README.md` — Frozen before/after context benchmark (2026-10-24) |
@@ -314,6 +319,7 @@ Every decision below is explained in full where it's marked **documented at**; t
 | Services flush; the request/session owner commits (explicit router commit or `get_db` completion) | One place owns the transaction boundary; background/socket work owns an isolated session | Backend transaction ownership; Module 5 — "Transactionality" |
 | Per-engine drivers behind one interface (`EngineDriver.inspect()`, three `SQLExecutor` implementations) — a Strategy pattern, though never named that in-line | PostgreSQL/Oracle/MSSQL need genuinely different introspection and execution code behind one call shape | Module 1 "Schema inspector"; Module 3 "Executors" (full detail in `NL_QUERY_PIPELINE.md`) |
 | Feature-module layout: `router.py` (HTTP only) / `schemas.py` / `service.py` / `drivers/` | Keeps business logic out of route handlers, uniformly, across all 11 modules | "Backend (`api/`)" top-of-section note |
+| Column clearance is two auto-provisioned roles per datasource keyed by sensitivity level, not roles per column; `insightx-admin` holds full clearance | Per-column roles would mean thousands of Keycloak roles and oversized tokens; level-based roles need no cluster UI and reuse the existing dropdown. Finer groups can be added later as extra roles | Module 2 — PII / sensitivity governance |
 | Column governance as two independent axes (`pii_flag`, `sensitivity_tag`), not one enum | A column can be confidential without being personal, and personal without being tagged yet | Module 2 — PII / sensitivity governance |
 | Reciprocal Rank Fusion, not score calibration, to combine retrieval channels | Cosine similarity and `ts_rank_cd` aren't comparable numbers, but their ranks are | `NL_QUERY_PIPELINE.md` — Table retrieval |
 | Domain checks receive filtered current-topic data context, separate from reaction/classifier history | Ambiguous subjects, refusals and incorrect answers must not become domain evidence; pending period questions remain unresolved | `NL_QUERY_PIPELINE.md` — Compact current-topic domain context |
@@ -331,12 +337,14 @@ Every decision below is explained in full where it's marked **documented at**; t
 | No row-level security — only datasource- and table-level ABAC | Explicit, acknowledged scope boundary, not an oversight discovered later | Module 10 — "What's not here (M10 gaps)" |
 | Socket.IO, not SSE, for chat | Streaming narrative plus a client-initiated cancel needs two-way messaging; an earlier SSE-based story was superseded | `NL_QUERY_PIPELINE.md` — Chat Sessions |
 | An insight is a whole-conversation PDF report, versioned as a report — not a per-query snapshot | A per-turn "query_snapshot" kind was scoped out on user review; reports have no single chart/query to export per-version | Module 4 / Module 5 |
+| A data question with he/him/his/she/her and history is forced to `follow_up`, never left `new_topic` | Labelled new_topic it got no history, so SQL generation filled "he" with an example employee code copied from a column annotation | `NL_QUERY_PIPELINE.md` — Personal pronoun with history forces `follow_up` (2026-11-02) |
 | Intent `relation` taxonomy collapsed from 5 values to 3 in schema v6 | Downstream (`context_policy`) only ever consumed 3 distinguishable behaviors; the other 2 were pure escalation cost for zero behavioral difference | `NL_QUERY_PIPELINE.md` — Intent classification |
 | An early domain refusal requires a profile matching the current full annotated inventory | A twelve-description fallback omitted employee data and diverted a valid follow-up to chat before retrieval | `NL_QUERY_PIPELINE.md` — Profile persistence and coverage repair |
 | Resolve current-topic record references before accepting an early domain refusal | A full profile still summarizes subjects; Granite refused a blood-group correction before the person could be resolved | `NL_QUERY_PIPELINE.md` — Live follow-up repair and replay |
 | Credentials AES-256-GCM encrypted, API keys SHA-256 hashed — two different primitives, deliberately | Credentials must be recovered in plaintext at connection time; API keys only ever need comparison, never recovery | Module 9 / Module 11 — API keys / Backend credential security |
 | Per-resource Keycloak roles (`feat:`/`table:`) auto-provisioned by live schema introspection, never hand-created | Hand-provisioning one role per table doesn't scale; the live schema is already the source of truth for what roles should exist | Backend — Authorization |
 | One connection pool per `datasource_id`, invalidated explicitly at the exact mutation point rather than TTL'd | A stale pool silently keeps serving the OLD database after a connection repoint; explicit invalidation is the only way to guarantee freshness | Module 1 — Connection update |
+| Pipeline stages get their own model choice through one registry and one factory argument (`llm_stages.py`, `get_chat(model_stage=)`), stored unmapped | Stages had borrowed a slot or read `.env`, invisible to admins; an unset choice must reproduce the old call exactly, and an unmigrated DB must not break every LLM call | Module 9 — Per-stage models |
 | Embedding model is not switchable to cloud, even though SQL/narrative/annotation generation are | Swapping the embed producer invalidates every stored vector (`vector(1024)` is model-specific); a hardcoded allow-list plus backend re-validation prevent an admin from silently corrupting the index | Module 9 — Data model |
 | Public share resolution lives in its own module (`public_share/`), not more routes on `insights/router.py` | Every route in that module is unauthenticated; isolating them keeps the blast radius of "forgot one `Depends`" obvious rather than hinging on one missed decorator | Module 6 — Share & embed |
 | `OTEL_TRACES_ENABLED=false` drops the exporter but keeps the TracerProvider/sampler recording | Spans must stay recording so timestamps survive — the per-stage latency histograms are derived from them; an `ALWAYS_OFF` sampler would silently kill those metrics too | Observability |
@@ -360,6 +368,10 @@ Every decision below is explained in full where it's marked **documented at**; t
 **Important:** This is Next.js 16, which has breaking changes from earlier versions. Read `node_modules/next/dist/docs/` before writing any Next.js-specific code. This is a hard rule from `web/AGENTS.md`.
 
 **Dev startup (2026-10-13):** The repository root has a `yarn.lock` while the app has `web/package-lock.json`. Next 16 inferred the parent as Turbopack's root and also emitted React Client Manifest missing-module errors on `/` and `/insight`. `web/next.config.ts` now pins `turbopack.root` to `web/`, removing the root warning. The manifest errors persisted until the generated `web/.next` cache was regenerated; the old cache was archived under ignored `web/node_modules/.cache/`. After that, both routes returned HTTP 200 and `npm run build` passed. The repository-wide lint command still reports existing React hook errors in unrelated components.
+
+**Context/schema merge repair (2026-11-02):** `insight/page.tsx` keeps request-interpretation notes and feedback from `feat/context-refinement` alongside `main`'s schema cards, glossary mentions, conversation-scoped socket events and missing-answer REST recovery. Interpretation events use the same conversation filter as other events. Completed/cancelled messages read write-through refs before deferred React updates; schema turns remain schema cards after live completion and reload. Datasource errors use `ErrorNotice` while retrying only failed requests, preserving unsaved annotations. Backend merge boundaries retain datasource-scoped clearance in both chat and schema exploration, and explicit exploration reranker purposes bypass the SQL stage override while ordinary SQL keeps it. The no-op `0034_merge_context_schema` joins both migration heads without changing deployed parents; no migration was run. Verification: production build and TypeScript passed; eight in-memory frontend handler/recovery checks passed. Targeted lint has the same existing hook/unused-variable findings as both parents. The relevant backend suites passed 433 tests across the final targeted runs (mocked models/metadata, not a live accuracy benchmark). See `api/alembic/README.md` for deployment boundaries.
+
+**Chip editor and development overlay (2026-10-28):** Stored annotation synonyms may contain duplicate values even though `ChipInput` rejects duplicates typed by the user. Rendering each stored value as `key={chip}` then raises React's duplicate-key warning. `ChipInput` now trims and deduplicates displayed values case-insensitively, retaining the first label; editing emits the normalized list. A Next.js 16.2.7 development code-frame panic pointed into a box-drawing JSX comment adjacent to `StructuredAnnotationEditor`'s classification section (`end byte index ... is not a char boundary`). The decorative section comments in that component were changed to plain ASCII. Targeted ESLint, TypeScript and the Turbopack production build passed; the exact development-overlay panic has not been replayed after the edit.
 
 **Key patterns:**
 
@@ -450,6 +462,18 @@ Every decision below is explained in full where it's marked **documented at**; t
   empty `result`) left an empty "0 rows · 0.00s" card that a refresh fixed. Reconnect
   reconciliation matches the turn by its `start` user-message id, not by question text — a Retry
   re-sends identical text, and the text match returned the earlier ask's old reply.
+  `pendingTurnRef`/`streamingNarrativeRef` fix it the same way a functional `setState(prev => ...)`
+  would for state — read a ref instead of a value closed over at render time. **The refs are
+  WRITE-THROUGH (2026-11-02):** `setPendingTurn`/`setStreamingNarrative` are wrappers that write
+  the ref and the state in one call. They used to be synced in a `useEffect`, which runs only after
+  React commits and paints, so a `done` arriving in the next task (a result-cache hit replays
+  `narrative` + `done` back-to-back) still read the ref without the narrative: the streamed text
+  showed, then the final bubble replaced it with an empty one until a reload. Never call the raw
+  `set…State` setters. `onDone` also falls back to the streamed text when no `narrative` arrived.
+  **Corollary: snapshot the refs into locals at the top of a handler, never read them inside a
+  functional updater.** React runs `setMessages((m) => …)` during the next render, after the
+  handler's own `setPendingTurn(null)` has already cleared the write-through ref; the first version
+  of this fix read the ref inside that updater and the finished card lost its SQL, rows and chart.
 - **Search inputs need a debounce AND a response-sequencing guard — a null/empty check on the
   query string is not enough.** `/datasource`'s table search fired one request per keystroke with
   neither, so typing a 7-character term issued 7 concurrent queries against the target database's
@@ -563,7 +587,7 @@ sessions and commits. Read the actual caller before assuming an explicit router
 
 These per-resource roles aren't hand-provisioned in Keycloak — `api/app/core/keycloak_roles.py` derives and syncs them automatically by live-introspecting each registered datasource's `default_schema` (not gated on M2 annotations). It runs on every backend startup (`main.py`'s `lifespan()`), right after a new datasource is created, and via `api/scripts/publish_keycloak_roles.py` for a manual dry-run/apply. It authenticates to Keycloak's Admin REST API with a separate realm-admin service account (`settings.keycloak_admin_*`), not the InsightX client's own OAuth credentials.
 
-New modules that need mutation-gating but don't have a role provisioned yet (e.g. glossary, and annotations' `/generate` endpoint which requires `feat:annotation:generate` — also not auto-provisioned) currently fall back to plain `Depends(get_current_user)` for writes, or require manually creating the role in Keycloak. **The two data-clearance roles `data:confidential:read` and `data:restricted:read` are in the same category** — they are not schema-derived, so `keycloak_roles.py` cannot introspect them into existence; create them by hand. Until they exist nobody holds them, which fails safe (values masked, not exposed) — see the module docstring in `api/app/modules/glossary/router.py` before tightening this.
+New modules that need mutation-gating but don't have a role provisioned yet (e.g. glossary, and annotations' `/generate` endpoint which requires `feat:annotation:generate` — also not auto-provisioned) currently fall back to plain `Depends(get_current_user)` for writes, or require manually creating the role in Keycloak. **The column-clearance roles are NOT in that category (2026-11-01):** `keycloak_roles.py` creates `{datasource_name}:column:confidential:read` and `{datasource_name}:column:restricted:read` for every datasource, at startup and on datasource creation, and deletes them with the datasource. See Module 2 — PII / sensitivity governance.
 
 **Credential security:** credentials are encrypted with AES-256-GCM in
 `credential_encryptor.py` before storage, and decrypted server-side for connection
@@ -860,6 +884,16 @@ dropped"; (3) `_SCHEMA_SNAPSHOT_TIMEOUT` (15s) must stay below the browser's 20s
 Do not "fix" a slow drift scan by raising the client timeout — that ceiling exists to stop the
 Docker connection-pool freeze (see `auth-fetch.utils.ts`).
 
+**The same rule now covers the single-table column lookup (2026-11-02).** The annotation
+view's Columns tab showed "signal is aborted without reason" because `inspect_table_columns`
+waited up to 30s. The query is fast (PYEMPMAS, 116 columns, 1.7s); slow calls are waiting for
+a pooled connection. `_TABLE_COLUMNS_TIMEOUT` is 18s: above the pool's 15s acquire timeout,
+so a busy pool reports itself instead of a cancelled acquire, and below the browser's 20s.
+`_run_live_schema_op` now passes a timeout's own message through (the pool's message names
+the cause) instead of `classify_error`'s "connection attempt timed out after 10 seconds".
+On the frontend, `fetchWithTimeout` replaces the browser's abort wording with "The server
+didn't respond within 20 seconds", and the Columns error card has a Retry button.
+
 ---
 
 ## Module 2 — Annotations (complete)
@@ -889,22 +923,29 @@ Seven REST endpoints under `/api/v1/annotations`:
 
 **Structured-only documentation is indexed (2026-10-27).** `context_builder.column_document_text` / `effective_table_description` fall back to `business_description` (+ synonyms for columns) when the legacy text is empty — fallback only, so documents with legacy text are byte-identical. Membership (`_ANNOTATION_ROWS_SQL`, `index_single_table`, `reconcile_index_membership`, `comment_import`, `eval/scope.py`) counts a structured business description as documentation, and the KG `column_embedder` embeds structured-only columns too.
 
-**PII / sensitivity governance — ENFORCED AT RUNTIME, four tiers plus an orthogonal PII flag.** Each column annotation carries a `pii_flag` (boolean) and a `sensitivity_tag` (`public` / `internal` / `confidential` / `restricted`, nullable — unset means "not yet classified"). These are independent axes: a column can be `confidential` business data without being personal, and personal without carrying any tag.
+**PII / sensitivity governance — ENFORCED AT RUNTIME, two levels plus an orthogonal PII flag.** Each column annotation carries a `pii_flag` (boolean) and a `sensitivity_tag` (`confidential` / `restricted`, nullable — unset means "not classified", no role needed). These are independent axes: a column can be `confidential` business data without being personal, and personal without carrying any tag.
 
 The policy lives in ONE place — `api/app/modules/nl_query/column_governance.py`:
 
 | Tier | Model sees it? | Can SQL name it? | Values returned? |
 | --- | --- | --- | --- |
-| unset / `public` / `internal` | yes | yes | yes |
+| unset | yes | yes | yes |
 | `confidential` | yes | yes — filter, join, GROUP BY, aggregate | **masked** (`•••`) |
 | `restricted` | no | no — rejected | never |
 | `pii_flag=true` (any tier) | yes | yes | **masked** (`•••`) |
 
-`internal` is a deliberate, documented **no-op** — "visible to any authenticated user", which is every caller — recorded so nobody has to wonder whether it does something. `pii_flag` forces at-least-`confidential` treatment whatever the tag says.
+**`public` and `internal` were removed on 2026-11-02 (migration `0033_drop_public_internal`).** Both behaved exactly like an unset tag, so the migration set every such tag (3,810 on the shared metadata DB) to NULL and narrowed the CHECK to `confidential`/`restricted`; no query result changed. The dropdown offers Unclassified / Confidential / Restricted. An annotation export written before then still imports — `ExportedColumn` reads `public`/`internal` as unset (`RETIRED_SENSITIVITY_TAGS` in `annotations/schemas.py`). Downgrade restores the four-value CHECK but not the cleared tags. `pii_flag` forces at-least-`confidential` treatment whatever the tag says.
 
 Why `confidential` masks rather than blocks: sensitive columns usually need to be COUNTED and GROUPED without being READ ("how many customers per district"), so blocking outright would break ordinary analysis for no gain. `restricted` is the hard boundary.
 
-**Two clearance roles, and `insightx-admin` deliberately does NOT grant them** (`api/app/core/clearance.py`): `data:confidential:read` returns confidential/PII values in the clear; `data:restricted:read` makes restricted columns visible and queryable. Administering the platform is not the same as being cleared to read customer national ID numbers, and an audit cares about the difference — so `guards.get_data_clearance()` deliberately does not route through `_allowed_names()` or `require_role()`, both of which carry the admin bypass. Holding `restricted` WITHOUT `confidential` is a coherent state: the column becomes queryable but its values stay masked. These two are **not** auto-provisioned by `keycloak_roles.py` (they are not schema-derived) — create them by hand, like `feat:annotation:generate`. An external API key holds no Keycloak roles, so it gets `Clearance.none()` — set explicitly in `external_api/router.py`, not left to a default.
+**Column clearance — two roles per datasource, auto-provisioned (2026-11-01, `api/app/core/clearance.py`).** Every datasource gets exactly two Keycloak client roles, whatever its column count, created by `keycloak_roles.py` with its table roles (startup + datasource creation) and deleted with the datasource:
+
+| Role | Without it | With it |
+| --- | --- | --- |
+| `{ds}:column:confidential:read` | confidential and PII-flagged columns usable in SQL, values masked | values in the clear |
+| `{ds}:column:restricted:read` | restricted columns hidden from the model's context; generated SQL naming one is refused, terminal, with "This question needs data you aren't cleared to see (blood group). Ask your administrator for access." — the label is the column's first curated synonym, else its name. The check (`column_governance.check_restricted_reference`) runs in `syntax_validator` BEFORE the invented-column check (2026-11-02): a hidden column used to be reported as invented and the question regenerated, and the model wrote around it (`WHERE 1 = 0`, reported as "0 employees"). `sql_executor` and REST `/execute` run the same check | restricted columns visible, queryable and readable |
+
+Each role unlocks its own level completely and neither implies the other. A restricted column that is also PII-flagged counts as restricted, so the restricted role alone reads it (until 2026-11-01 the restricted grant made a column queryable but left its values masked without the confidential grant). Unclassified columns need no role. The sensitivity dropdown in the annotation editor offers Unclassified / Confidential / Restricted; an admin assigns the roles to users in Keycloak. `guards.get_data_clearance(user, datasource_name)` requires the datasource name, so a grant on one datasource never unlocks another's columns. **`insightx-admin` holds full clearance on every datasource** — the same bypass as table roles, a product decision of 2026-11-01 that reverses the earlier "administering is not clearance" rule (dev mode's hardcoded user is an admin, so it sees everything too). The old global roles `data:confidential:read` / `data:restricted:read` are no longer read. An external API key holds no Keycloak roles, so it gets `Clearance.none()` — set explicitly in `external_api/router.py`, not left to a default; the MCP adapter passes no clearance either. Tests: `tests/test_column_governance.py`, `tests/test_column_clearance_roles.py`.
 
 **Kill switch:** `COLUMN_GOVERNANCE_ENABLED` (default `true`). Read in exactly two places, both in `column_governance.py` — `load_governance()` (covers layers 2 and 3, which both consume its return) and `hide_restricted_columns()` (covers layer 1's four SQL predicates, which run before any governance object exists). It exists because this feature was once disabled by editing source instead, and stayed off silently.
 
@@ -915,7 +956,7 @@ Why `confidential` masks rather than blocks: sensitive columns usually need to b
 
 **Matching is TABLE-QUALIFIED, and that is the whole history of this module.** The first version kept governed column names in a flat set that included the BARE name alongside `table.column`, and fell back to the bare set when the table was unknown. Tagging `applicant.name` restricted therefore restricted `name` across the entire schema — measured on EKYC, 10 tables including `country.name`, `district.name` and `role.name`; `PYEMPNAM` hit 5 HR tables. Enforcement was switched off wholesale because of it (an unconditional `return _EMPTY` in `load_governance` plus three commented-out SQL clauses) and stayed off, with the UI still offering four tiers and a Grafana panel still counting restricted columns. **Do not reintroduce a bare-name fallback in `is_restricted_column`** — resolving the table is the caller's job, and `find_restricted_columns` does it from the query's own AST.
 
-Output masking is the one place a bare-name fallback survives, as the last rung of a three-step ladder in `mask_rows`: exact AST binding (`map_output_columns`) → the query's own tables (the `SELECT *` case sqlglot cannot expand) → bare names, reached only when the SQL will not parse. Each rung down is more conservative on purpose: an over-masked cell costs one answer, a leaked value cannot be recalled. Blocking fails the opposite way and refuses rather than guessing.
+Output masking first uses precise value origins from `map_output_origins`: selected SELECT sources, renamed expressions, nested scalar projections and CTE star pass-throughs. Exact origins are authoritative; unresolved origins retain conservative table-wide masking. Where origins cannot be resolved, `mask_rows` retains the fallback ladder: AST table binding (`map_output_columns`) → query tables for `SELECT *` → bare names when parsing fails. This prevents unrelated PII in an unused CTE from masking a public aggregate. Direct sensitive values remain masked; saved-result remasking stays one-way. See the 2026-10-29 remediation in `NL_QUERY_PIPELINE.md`.
 
 Names are compared **case-insensitively**, table keys included — Oracle folds unquoted identifiers to uppercase, so a case-sensitive match would silently fail to mask exactly the rows that most need it.
 
@@ -1601,6 +1642,8 @@ generator actually sees.
 | `semantic_critic_reasoning_effort` | `"high"` | Reasoning effort requested from the critic model |
 | `critic_schema_context_chars` | `24000` | Cap on the critic's schema text (whole `-- Table:` sections) |
 | `critic_fail_final_action` | `"warn"` | `execute` / `warn` / `block` when concerns survive the one revision |
+| `narrative_show_review_caveats` | `False` | Write the "⚠ Unresolved reviewer concern" banner into the answer (2026-11-02: hidden; `review_caveats` still kept) |
+| `narrative_show_data_quality_caveats` | `False` | Write the "⚠ Data-quality caveat" banner into the answer (2026-11-02: hidden; `data_quality_caveats` still returned, and the narrative model is still told which columns are masked) |
 | `critic_persist_mistakes_enabled` | `False` | Persist "confirmed" critic findings to `m3_known_mistakes` (was `True`) |
 | `query_rules_max_chars` | `12000` | Budget for the "### DATA SOURCE RULES" prompt block (whole rules only; raised from the earlier 8000) |
 | `code_domain_top_k` / `code_domain_min_similarity` | `5` / `0.30` | Structured code groups (category / hierarchy) retrieved per question |
@@ -1608,8 +1651,10 @@ generator actually sees.
 | `query_rules_max_required_tables` | `8` | Cap on rule-required tables appended per question (0 = off) |
 | `semantic_critic_timeout_seconds` | `180` | Deadline per critic LLM call (timeout -> `skipped_error`, fail open) |
 | `few_shot_enabled` / `known_mistakes_enabled` | `True` | A/B switches: off skips the block's DB/embedding work |
+| `reviewed_feedback_in_prompts_enabled` | `False` | Curator-reviewed thumbs-down diagnoses and corrected examples in SQL prompts; turn on only after a paired evaluation |
 | `nl_query_statement_timeout_seconds` | `150` | Per-statement timeout on all three engines (was 30, then 120) |
 | `intent_classifier_mode` | `"active"` | `legacy` / `shadow` / `active` (see Intent classification above) |
+| `question_rewrite_validation_enforced` | `False` | Whether `intent/rewrite_validation.py` may reject a resolver rewrite; off = checks only log `question_rewrite_validation_advisory` (since 2026-11-02 — its word rules refused correct rewrites) |
 
 **Companion tables — added 2026-10-14, withdrawn 2026-10-17.** A curated
 per-table list (`table_annotations.companion_tables`) that `table_selector`
@@ -1974,6 +2019,10 @@ Socket event sequence: `start, intent, tables, sql, result, step, visualization,
 
 **A malformed/garbage conversation id (e.g. a stale or `undefined` `?chat=` search param) now 404s instead of 500ing.** `chat/service.py::_as_uuid` wraps `uuid.UUID(conversation_id)` in a try/except and returns `None` on failure; the four call sites that used to call `uuid.UUID(...)` directly (`get_conversation_with_messages`, `get_conversation_tail`, `rename_conversation`, `delete_conversation`) now go through it and express the miss however that function's own contract already does for "no such conversation" (`None`, `False`, or `ValueError`, per site) — never a raw `ValueError` propagating up as a 500.
 
+**Thumbs-down reasons (2026-10-30, Phase 1 — capture only).** A "No" on a result is saved at once, then `FeedbackReasonModal.tsx` asks why: multi-select reasons (`wrong_numbers`, `wrong_records`, `wrong_period`, `misunderstood`, `wrong_visual`, `error_or_slow`, `other`) plus an optional comment (≤1000 chars). Submit re-sends `POST /nl-query/{ds}/feedback/{qid}` with `reasons`/`comment`, which overwrite; a thumbs-up clears them, and `FeedbackRequest` refuses reasons on a thumbs-up. They are stored in `nl_query_history.feedback_reasons` / `feedback_comment` / `feedback_at` (migration `0030`). The vocabulary is defined three times and must agree: `FEEDBACK_REASONS` in `db/models/nl_query.py`, the `FeedbackReason` Literal in `nl_query/schemas.py`, and the modal (`tests/test_feedback_reasons.py` enforces this). **Nothing a user writes reaches a prompt directly** — user comments are unverified, shared across the datasource once in a prompt, and a prompt-injection surface. Phase 2 (below) has a curator decide what each thumbs-down teaches. `FEEDBACK_REASONS_NOT_SQL` (chart/layout, error/slow) marks reasons that must never become known mistakes. Two safety details: (1) the columns are deliberately **not mapped** on `NLQueryHistory`; only the Core construct `NL_QUERY_FEEDBACK` (same file) names them, and `alembic/env.py::_CORE_ONLY_COLUMNS` stops autogenerate from proposing to drop them. `deferred=True` was tried first and is not enough: it protects loads, but the ORM writes an explicit NULL for every nullable mapped column on INSERT. On the shared DB, which is not yet on 0030, that made every new history row fail (caught by `tests/test_data_modeling.py`); (2) `record_feedback` writes them in a savepoint, so on an un-upgraded database the rating is still saved and only the detail is dropped, with a warning. `record_feedback` now checks tenant AND user. It used to check tenant only, so any peer could rate another user's result; a miss, including a malformed id, is 404.
+
+**Thumbs-down review (2026-10-30, Phase 2 — `app/modules/feedback_review/`, `/api/v1/feedback-review`, "Feedback" tab on the datasource page).** `GET /{ds}?schema_name=&status=pending|reviewed|all` lists a datasource's thumbs-downs; `POST /{ds}/{qid}/resolve` records one decision; `POST /{ds}/{qid}/reopen` undoes it. Auth is the Query Rules router's: datasource access to read, `feat:annotation:edit` to write. The three decisions each feed a store that ALREADY has a prompt reader with topic and table-scope filters: **known mistake** (the curator's diagnosis → `m3_known_mistakes`, category `REVIEWED USER FEEDBACK`, labelled `Reviewed diagnosis` in the prompt; an optional corrected SQL → `nl_query_examples`, held to `/execute`'s checks: one read-only query, documented tables, no restricted column); **rule** (the ordinary `QueryRuleModal`, pre-filled with the comment via its `seed` prop; only the created rule's id is linked); **dismissed**. Resolve refuses a diagnosis the reader could never show (unparseable answer SQL, apology-like wording). Reopen removes exactly what the decision created; a known mistake shared with another review is only decremented, and a linked rule is never deleted. Prompt-changing decisions invalidate the result cache and bump the context version. With nothing resolved every prompt is unchanged. **Resolved known mistakes and corrected examples reach prompts only when `REVIEWED_FEEDBACK_IN_PROMPTS_ENABLED` is true (default false, 2026-11-01)** — `knowledge_base/reviewed_feedback.py` is the one switch, read by `known_mistakes`, `few_shot` and the column pruner's example floor; linked rules are ordinary rules and are not governed by it. A corrected SQL holding values tied to one question (a name search, a record id, a governed column's value — `feedback_review/specific_values.py`) is refused once with a structured 409 and saved only when the curator re-sends `allow_specific_values`. The review columns are unmapped like the 0030 ones (`NL_QUERY_FEEDBACK`). Tests: `tests/test_feedback_review.py`.
+
 **`MessageResponse` now serializes `query_id`.** The column has always existed on `ChatMessage` (a soft FK to `NLQueryHistory.id`, used by the feedback endpoint) and has always been written on the assistant-turn insert — it was just never included in the Pydantic response model. On a RELOADED conversation (as opposed to a still-open one answered live via the socket's `done` event, which already carried the real id) the frontend fell back to the chat message's own id, so thumbs-up/down on any reloaded turn always 404'd against `NLQueryHistory` while the UI still rendered "Marked as correct" — `QueryResultCard`'s feedback handler now awaits the request and only shows that label on success.
 
 **Rename semantics:** empty or unchanged titles are a no-op (no write, no `updated_at` bump). A successful rename *does* bump `updated_at`, which re-sorts the sidebar — renaming an old conversation moves it to "Today". Auto-titling (`run_message_pipeline` overwrites a title still equal to the literal `"New conversation"`) is naturally suppressed once a user renames to anything else.
@@ -1982,7 +2031,7 @@ Socket event sequence: `start, intent, tables, sql, result, step, visualization,
 
 **Realtime messaging:** `api/app/modules/chat/socket_handlers.py` registers Socket.IO event handlers on the `sio` server created in `main.py`. The client (`web/lib/utils/socket.utils.ts`) authenticates via the same `access_token` HttpOnly cookie (parsed out of the raw ASGI `environ` on `connect`), tries WebSocket first and falls back to HTTP long-polling. The client emits `send_message {conversation_id, question, glossary_term_ids?}` or `cancel_message {conversation_id}`; the server validates conversation ownership, applies `get_allowed_tables` scoping, runs the LangGraph pipeline as an independent `asyncio.Task` keyed by `conversation_id` (single-flight since 2026-10-18: `_claim_run` atomically refuses a second `send_message` while that conversation's task is still running — the frontend re-enables the composer after its 180 s stall timer or a reconnect, and two overlapping runs interleaved their logs and history; `_claim_run` is per-process, so `service._try_claim_conversation_turn` also takes a transaction-scoped advisory lock for backends sharing one metadata database — see `NL_QUERY_PIPELINE.md`) (so `cancel_message` works across reconnects, and a client disconnect mid-run doesn't kill the in-flight query), and emits each event back to that socket as the pipeline progresses. Every dict event carries `conversation_id`, because a run outlives a chat switch in the same tab; `useChatSocket` drops events for a chat no longer shown (`shownConversationRef`, which moves on click, before the new chat has loaded). The full event sequence a client should expect: `start, intent, tables, sql, result, visualization, narrative_chunk, narrative, error, done, cancelled`, plus `export_ready` (fires before `done` whenever the report-export tool loop above produced a file). `glossary_term_ids` lets the frontend inject selected M8 glossary terms as extra context for that message. On the frontend, the socket is treated as "a notification hint, not the source of truth" — `insight/page.tsx` has its own reconnect-reconciliation and stall-timeout logic that re-fetches conversation state via REST rather than trusting the socket alone.
 
-**`loadConversation` (switching between chats in the sidebar) is guarded against out-of-order responses via a monotonic sequence ref (`loadSeqRef`), not just a null check.** Both `triggerLoadConversation` and `triggerLoadDatasources` are keyed on constant SWR mutation strings, so nothing dedupes or cancels per-conversation — clicking conversation A (slow) then B (fast) used to let A's response land last and overwrite B's messages/datasource/`conversationId`, so the URL and sidebar said B while the transcript was A and the next message posted into A. `loadConversation` now claims a sequence number on entry and drops any response whose sequence no longer matches the latest claim before applying it. The same class of bug existed in the socket handlers that build the FINAL message from `pendingTurn`/`streamingNarrative`: they read those from the closure captured at the last committed render, which goes stale when two socket events (e.g. `narrative` + `done`) arrive in the same batched task — routine on the HTTP long-polling fallback. `pendingTurnRef`/`streamingNarrativeRef` are read instead, written synchronously by the `setPendingTurn`/`setStreamingNarrative` wrappers — not synced from state in a `useEffect`, which runs after paint and was itself the cause of an empty-answer bug (see the Frontend section).
+**`loadConversation` (switching between chats in the sidebar) is guarded against out-of-order responses via a monotonic sequence ref (`loadSeqRef`), not just a null check.** Both `triggerLoadConversation` and `triggerLoadDatasources` are keyed on constant SWR mutation strings, so nothing dedupes or cancels per-conversation — clicking conversation A (slow) then B (fast) used to let A's response land last and overwrite B's messages/datasource/`conversationId`, so the URL and sidebar said B while the transcript was A and the next message posted into A. `loadConversation` now claims a sequence number on entry and drops any response whose sequence no longer matches the latest claim before applying it. The same class of bug existed in the socket handlers that build the FINAL message from `pendingTurn`/`streamingNarrative`: they read those from the closure captured at the last committed render, which goes stale when two socket events (e.g. `narrative` + `done`) arrive in the same batched task — routine on the HTTP long-polling fallback. `pendingTurnRef`/`streamingNarrativeRef` are read instead. They are write-through: `setPendingTurn`/`setStreamingNarrative` write the ref and the state in one call (2026-11-02). Syncing them in a `useEffect` was not enough, because the effect runs only after commit and paint, so a `done` in the next task (e.g. a result-cache replay) still read a ref without the narrative and the finished bubble went blank until a reload.
 
 **Socket.IO mounting (`main.py`):** `sio = socketio.AsyncServer(...)`; `app = socketio.ASGIApp(sio, other_asgi_app=fastapi_app)` — the module-level `app` that uvicorn points at is this wrapper, not the FastAPI instance. One ASGI callable serves both Socket.IO's own paths and every FastAPI route, so no separate process or port is needed.
 
@@ -2057,6 +2106,12 @@ populated in `table_selector_node`, after classification.
   (live re-read, 409 per changed row).
   Export format **v7** carries `code_lookups` (structure + row annotations by
   key; never snapshots/vectors — rebuilt on the target's next index).
+  **Group reads are schema-qualified on PostgreSQL/MSSQL (2026-11-02):**
+  `indexer.build_lookup_sql` now uses `data_browser.table_ref`, like the grid.
+  It used a bare table name, which those executors resolve to public/dbo, so
+  no category/hierarchy group was ever built on a non-default schema (ERP
+  Benchmark, `erp`: "relation code_value_view does not exist", 0 domains; 133
+  after the fix). Oracle output is unchanged.
 - **B2 — `glossary_terms.resolves_to`.** A term bound to exact codes is matched
   automatically (whole-phrase) against every question and rendered as
   "### RESOLVED BUSINESS TERMS". `value_checks.check_resolved_codes` verifies it
@@ -2330,6 +2385,57 @@ Embeddings are tapped for call count and an ESTIMATED token count only:
 `prompt_eval_count`, so the real number is unreachable without bypassing the
 factory seam. Cost is unaffected — embeddings are local-only and free.
 
+**OpenRouter usage panel (2026-11-01, `GET /model-config/usage/activity?days=&tz=`).**
+The panel used to count from the 1st of the calendar month, so on the 1st it
+showed $1.92 while OpenRouter's dashboard showed $50.08 for the past month,
+and it mixed cloud cost with local token counts. It now mirrors OpenRouter's
+Activity page, calculated from `token_usage_log` rows with
+`provider_name='openrouter'` (calls made with the tenant's saved key only; no
+OpenRouter API call, and no management key needed):
+- rolling Today / 7 / 30 days, counted in the viewer's IANA time zone;
+- spend, requests, tokens, cache hit rate (cached ÷ prompt tokens) and blended
+  $/1M, each against the previous window of the same length;
+- daily spend stacked by the top six models plus "Other", and the top models;
+- the share of spend that is estimated, and local Ollama calls shown separately.
+
+Measured on 2026-11-01 over 30 days: $50.32 / 37,004 requests / 229.3M tokens
+/ 15.9% cache / $0.22 per 1M, against OpenRouter's account-wide $50.08 / 36.5K
+/ 242M / 15.4% / $0.21. The budget banner still uses the calendar month. The
+old `/usage` endpoint is unchanged. Chart colours come from `useThemeColors`:
+the earlier chart passed `var(--accent)` to the canvas, which cannot resolve
+CSS variables, so its bars never drew. Tests: `tests/test_usage_activity.py`.
+
+**Per-stage models (2026-11-01, "Pipeline stages" in the Settings modal,
+migration `0032_stage_models`).** Seven stages added after the four slots
+borrowed one of them or read a model name from `.env`, so an admin could not
+see or change them:
+- intent classifier (`INTENT_MODEL`)
+- intent verifier (Narrative slot)
+- conversational & domain gate, plus the value-request guard (`CONVERSATIONAL_GATE_MODEL`)
+- question resolver (SQL slot)
+- table reranker (SQL slot)
+- query requirements planner (`retrieval_plan`, SQL slot)
+- semantic critic (`SEMANTIC_CRITIC_MODEL_OVERRIDE`)
+
+`app/core/llm_stages.py` is the registry: ids, labels, the slot each borrows,
+and `default_for()`, which describes the old behaviour. The call sites pass
+`get_chat(model_stage=...)`. Precedence: the admin's stage choice (provider +
+model) > the stage's `.env` model > the borrowed slot. With nothing chosen,
+every call resolves exactly as before. A cloud choice is ignored, falling back
+to the Default, while cloud is off or no key is saved; saving with cloud off,
+or wiping the key, drops cloud choices.
+
+Choices live in `tenant_model_config.stage_models` (JSONB, NOT mapped on the
+ORM). Every LLM call reads that model, so a mapped column would break every
+call on a database without 0032. The read uses `to_jsonb(row) ->
+'stage_models'` and is valid either way; the write uses Core SQL and, without
+0032, fails with "needs migration 0032". `GET /model-config` returns
+`stages` (with each Default), `stage_models` and `stage_models_available`.
+`PUT` takes a partial `stage_models` map, where `null` means back to Default.
+Narrative-family calls (result analyzer, chat, visualization, report, export)
+still follow Narrative writing, and annotation-family calls still follow
+Column annotation. Tests: `tests/test_stage_models.py`.
+
 **What's still missing (Feature 107133 scope):** LM Studio provider, Azure
 OpenAI / direct Anthropic / direct Gemini providers, fallback-model
 configuration, and a model-performance benchmarking UI. (Token usage
@@ -2583,6 +2689,12 @@ section "Schema exploration"**. What a future session must not get wrong:
   as socket event `schema_exploration` before `narrative`; `MessageResponse` and `NLQueryResponse`
   carry it. The chat service skips its generic activity row for these turns because the service
   writes its own (`action="query_executed"`, `details.source="schema_exploration"`, tables).
+- **REST activity import repair (2026-11-02)**: the merge retained the
+  `schema_activity_details(...)` call in `nl_query/router.py` but lost its import,
+  causing successful SQL and schema responses to become HTTP 500 during activity
+  logging. The route now imports the shared `activity_details` helper explicitly.
+  Parameterized route tests cover SQL, answered schema and denied schema activity;
+  the schema end-to-end and isolation suites passed 61 tests with mocked services.
 - **Glossary built-ins**: `glossary/builtin_terms.py` defines code-level global entries that
   `list_terms` prepends for every tenant/datasource (`id="builtin:…"`, `is_builtin=True`,
   `datasource_id=None`). They are read-only, never sent as `glossary_term_ids` (the frontend
@@ -2816,7 +2928,7 @@ masking. Restrict Kibana access; 30-day ILM deletion.
 
 1. Create `api/app/modules/<name>/` with `router.py`, `schemas.py`, `service.py`.
 2. Register the router in `api/app/main.py`.
-3. Add an **Alembic revision** under `api/alembic/versions/` (the `.sql` files in `api/database/migrations/` are frozen — `0001_baseline` replays them). Chain `down_revision` to the current head, add any new table to `_ALEMBIC_CREATED_TABLES` in `tests/test_alembic_migrations.py`, and any pgvector column to `alembic/env.py::_PGVECTOR_TEXT_COLUMNS`. **Current head in this tree: `0029_chat_schema_exploration`, on top of `0028_merge_code_branches` (2026-10-26), which joins `0026_generic_code_lookups` and `0027_rule_assertions`; the latter descends from `0026_merge_dialect_query_rules`.** Re-check the on-disk graph, `origin/main`, and the target DB before picking a revision; the unapplied revision is the one that moves (see `0023_error_kind_companions.py`). Keep revision ids ≤ 32 characters (`alembic_version.version_num` is `VARCHAR(32)`).
+3. Add an **Alembic revision** under `api/alembic/versions/` (the `.sql` files in `api/database/migrations/` are frozen — `0001_baseline` replays them). Chain `down_revision` to the current head, add any new table to `_ALEMBIC_CREATED_TABLES` in `tests/test_alembic_migrations.py`, and any pgvector column to `alembic/env.py::_PGVECTOR_TEXT_COLUMNS`. **Current head in this tree: `0033_drop_public_internal` (2026-11-02; it clears `public`/`internal` sensitivity tags and narrows their CHECK, and the shared metadata DB was upgraded to it the same day; `0032_stage_models` adds `tenant_model_config.stage_models`; `0028_merge_code_branches` joins `0026_generic_code_lookups` and `0027_rule_assertions`, `0029_chat_interpretation` adds `chat_messages.interpretation`, `0030_query_feedback_reasons` adds the thumbs-down reason columns on `nl_query_history`, `0031_feedback_review` adds the curator-review columns and makes `feedback_at` a `TIMESTAMPTZ`). The shared metadata DB was upgraded to `0030_query_feedback_reasons` on 2026-10-30; the Feedback tab returns 503 until `0031` is applied there.** Caution: the shared dev metadata DB was observed stamped `0024_datasource_profile` and later `0025_datasource_dialect`, and another branch adds `0021_chat_message_schema_exploration` — revisions not in this tree. Re-check against `origin/main` and the target DB before picking a prefix; the unapplied revision is the one that moves (see `0023_error_kind_companions.py`). Keep revision ids ≤ 32 characters (`alembic_version.version_num` is `VARCHAR(32)`).
 
    **Two branches have now independently hit the exact same collision twice.** First: `0014_auth_sessions` and a since-renumbered `0014_orbhrm_value_grounding` both claimed `0014` off `0013`. Then, separately, this branch's `dev/intent-...` work ALSO started a `0014_chat_message_route_relation` → `0019` chain off the same `0013`, re-colliding with `0014_auth_sessions` a second time — resolved on `main` by moving `auth_sessions` to the END of that chain as `0020_auth_sessions` rather than renumbering the newer six-revision chain (see `0020_auth_sessions.py`'s own docstring for why). **Re-check your prefix against `origin/main` before merging, not just when you branch.** The rule either time: the revision that moves is the one NOT yet relied upon elsewhere — a revision ID is what a database records in `alembic_version`, so renumbering one that has already been applied somewhere leaves that database pointing at a revision Alembic cannot locate (recoverable with `alembic stamp --purge <parent>` + `upgrade head`, but only because every revision here is idempotent). Renumber the FILE and the ID together — every file's stem equals its revision ID, which is what `alembic.ini`'s `file_template` produces.
 

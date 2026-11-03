@@ -111,11 +111,12 @@ class ColumnAnnotation(Base):
             name="uq_column_annotation",
         ),
         # sensitivity_tag is nullable (an un-classified column has no tag
-        # yet), but if it IS set, it must be one of these four governance
+        # yet), but if it IS set, it must be one of these two governance
         # levels — enforced at the DB layer, not just the API, the same way
-        # TableRelationship.relationship_type is above.
+        # TableRelationship.relationship_type is above. 'public' and
+        # 'internal' were dropped by migration 0033 (they behaved like unset).
         CheckConstraint(
-            "sensitivity_tag IN ('public', 'internal', 'confidential', 'restricted')",
+            "sensitivity_tag IN ('confidential', 'restricted')",
             name="chk_column_sensitivity_tag",
         ),
         Index("idx_cannot_tenant",     "tenant_id"),

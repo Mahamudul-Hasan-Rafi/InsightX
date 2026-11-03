@@ -57,6 +57,7 @@ from app.modules.nl_query.intent.context_policy import sql_history_for
 from app.modules.nl_query.intent.diagnostics import emit, message_view
 from app.modules.nl_query.agent.sql_prompt_contract import generation_messages, system_instructions
 from app.modules.nl_query.intent.history import clarification_asked
+from app.modules.nl_query.intent.interpretation import history_withheld_reason, request_interpretation
 from app.modules.nl_query.knowledge_base.few_shot import fetch_few_shot_examples
 from app.modules.nl_query.knowledge_base.known_mistakes import fetch_known_mistakes
 from app.modules.nl_query.review_evidence import freeze
@@ -88,6 +89,10 @@ def execution_retry_block(kind: str, error: str, attempt: int, max_attempts: int
         f"(attempt {attempt}/{max_attempts}):\n"
         f"-- Database error: {error}\n"
     )
+    from app.modules.nl_query.calendar_grain import PREFIX
+    if error.startswith(PREFIX):
+        return (f"\n\n-- VERIFIED CALENDAR GRAIN ERROR (attempt {attempt}/{max_attempts}):\n"
+                f"-- {error}\n-- Generate a corrected query at one row per working date before SUM.\n")
     if kind == ERROR_KIND_TIMEOUT:
         return header + (
             "-- The database ACCEPTED this query but it ran too long and was stopped.\n"
@@ -158,6 +163,11 @@ async def sql_generator_node(
             # the same prompt, so they are filtered rather than shown.
             selected_tables=selected_tables,
             engine=engine,
+            # Tables the QUESTION supports (reranker picks, exact pins,
+            # grounded lookups — not retrieval filler). The relevance gate
+            # drops an example only when it shares none of these AND its
+            # question is dissimilar; empty falls back to the manifest.
+            anchor_tables=state.get("rule_trigger_tables") or None,
         )
     else:
         few_shot = ""
@@ -582,11 +592,16 @@ async def sql_generator_node(
     # dialect, grounding, few-shot, known mistakes, glossary, history, retry and
     # critic feedback) beside the exact system/user messages the trace records.
     # No effect on the request.
+    # request_interpretation / history_withheld (2026-10-29): stored with the
+    # captured prompt so it says WHICH request this was (raw or rewritten,
+    # relation, follow-up resolution) and why history is absent when it is.
     langfuse_tracing.label_next_call(
         "sql_generation", streamed=True, prompt_layout=layout,
         prompt_composition=prompt_composition, selected_tables=selected_tables,
         retry_count=retry_count, exec_retry_count=exec_retry_count,
-        critic_feedback_present=bool(state.get("critic_feedback")))
+        critic_feedback_present=bool(state.get("critic_feedback")),
+        request_interpretation=request_interpretation(state),
+        history_withheld=history_withheld_reason(state, len(conversation_history)))
     try:
         async for chunk in llm.astream(generation_messages(prompt, engine) if layout == "context_v3" else [HumanMessage(content=prompt)]):
             chunk_count += 1
@@ -674,7 +689,9 @@ async def sql_generator_node(
             langfuse_tracing.label_next_call(
                 "sql_generation (non-streamed recovery)", streamed=False,
                 prompt_layout=layout, prompt_composition=prompt_composition,
-                recovery_reason=context_metrics.get("detail_escalation_reason"))
+                recovery_reason=context_metrics.get("detail_escalation_reason"),
+                request_interpretation=request_interpretation(state),
+                history_withheld=history_withheld_reason(state, len(conversation_history)))
             resp = await llm.ainvoke(generation_messages(prompt, engine) if layout == "context_v3" else [HumanMessage(content=prompt)])
             raw_output = (getattr(resp, "content", "") or "").strip()
             if raw_output:

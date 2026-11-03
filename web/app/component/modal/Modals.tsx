@@ -20,6 +20,7 @@ import { useActiveConversationId } from "@/lib/utils/use-active-conversation";
 // Chart.js requires an explicit register call before the first render.
 // Reuse the one-shot registration the visualization components already do.
 import { ensureChartsRegistered } from "@/app/component/visualization/chart-setup";
+import { useThemeColors } from "@/hooks/useThemeColors";
 import {
   deleteArtifact,
   deleteOpenrouterKey,
@@ -29,7 +30,7 @@ import {
   getModelConfigAvailableCloud,
   getModelConfigAvailableCloudEmbed,
   getModelConfigAvailableLocal,
-  getModelConfigUsage,
+  getModelConfigUsageActivity,
   getNotifications,
   getNotificationsUnreadCount,
   patchNotificationRead,
@@ -58,9 +59,11 @@ import type {
   ModelConfigUpsert,
   ModelPurpose,
   ModelProvider,
+  StageInfo,
+  StageModelChoice,
   TestOpenRouterKeyRequest,
   TestOpenRouterKeyResponse,
-  UsageResponse,
+  UsageActivityResponse,
 } from "@/lib/types/interface/features/modelConfig.interface";
 
 function initials(name?: string, email?: string): string {
@@ -143,15 +146,9 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     get,
   );
 
-  // ── M9 Story 115263 — Token usage (running total + daily bars) ──────
-  // Always fetched — non-admins see the panel too, per Story 115263 read
-  // being open. Refresh on window focus (default SWR) so numbers stay live
-  // after a chat turn in another tab. `mutate(getModelConfig)` after save
-  // also refreshes budget_status embedded in the config response.
-  const { data: usage } = useSWR<UsageResponse>(
-    getModelConfigUsage("month"),
-    get,
-  );
+  // Token usage is fetched by BudgetAndUsagePanel itself (it owns its
+  // period selector); `mutate(getModelConfig)` after save refreshes the
+  // budget_status embedded in the config response.
 
   // ── Local draft state ────────────────────────────────────────────────
   // `draft` holds ONLY the fields the admin has changed since the modal
@@ -191,6 +188,15 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     v: ModelConfigUpsert[K],
   ) => setDraft((d) => ({ ...d, [k]: v }));
 
+  // Per-stage choices the admin changed, kept apart from `draft` because the
+  // server's `stage_models` holds only stored choices while a draft entry can
+  // be `null` ("back to Default"). Merged into the PUT payload on save.
+  const [stageDraft, setStageDraft] = useState<
+    Record<string, StageModelChoice | null>
+  >({});
+  const setStageChoice = (id: string, choice: StageModelChoice | null) =>
+    setStageDraft((d) => ({ ...d, [id]: choice }));
+
   // ── Save ─────────────────────────────────────────────────────────────
   const { trigger: triggerSave, isMutating: isSaving } = useSWRMutation<
     ModelConfig,
@@ -205,6 +211,20 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     if (!isAdmin) return;
     const payload: ModelConfigUpsert = { ...draft };
     if (pendingKey !== null) payload.openrouter_api_key = pendingKey;
+    if (Object.keys(stageDraft).length > 0) {
+      // A Local/Cloud choice with no model picked yet would be refused by the
+      // API; say which stage instead of a generic validation error.
+      const missing = Object.entries(stageDraft).find(
+        ([, c]) => c !== null && !c.model.trim(),
+      );
+      if (missing) {
+        const label =
+          config?.stages.find((s) => s.id === missing[0])?.label ?? missing[0];
+        toast.error(`Choose a model for “${label}”, or set it back to Default.`);
+        return;
+      }
+      payload.stage_models = stageDraft;
+    }
     try {
       const updated = await triggerSave(payload);
       // Refresh the main config SWR key and both cloud-model catalogs
@@ -216,6 +236,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
       // path again rather than a stale "pendingKey = ''" wipe state.
       setEditingKey(false);
       setPendingKey(null);
+      setStageDraft({});
       toast.success("Settings saved.");
       onClose();
     } catch (exc) {
@@ -637,6 +658,24 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                 })}
               </div>
 
+              {/* Per-stage models — pipeline stages that used to borrow a
+                  slot above or read a model name from the server's .env. */}
+              <StageModelsSection
+                view={view}
+                stageDraft={stageDraft}
+                setStageChoice={setStageChoice}
+                isAdmin={isAdmin}
+                localOptions={(localModels?.all_models ?? []).map((m) => ({
+                  value: m.name,
+                  label: m.name,
+                }))}
+                cloudOptions={(cloudModels?.models ?? []).map((m) => ({
+                  value: m.id,
+                  label: m.id,
+                  keywords: m.name,
+                }))}
+              />
+
               {/* Cloud model credentials — only when cloud toggle is on */}
               {view.use_cloud && (
                 <div
@@ -825,7 +864,6 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                  and a read-anyone usage summary + daily bar chart. */}
               <BudgetAndUsagePanel
                 view={view}
-                usage={usage}
                 isAdmin={isAdmin}
                 pendingBudget={draft.monthly_budget_usd}
                 onBudgetChange={(v) => setField("monthly_budget_usd", v)}
@@ -1233,6 +1271,179 @@ function formatCompactNumber(n: number): string {
   return `${(n / 1_000_000).toFixed(1)}M`;
 }
 
+/* ─── Pipeline stages (per-stage model choices) ─────────────────────────────
+ *
+ * Stages added after the four slots above (intent classifier, gate, question
+ * resolver, critic ...) each borrowed a slot or read a model name from the
+ * server's .env. Each block follows the SAME pattern as those four slots:
+ * Local / Cloud radios plus a model picker, preselected with the model the
+ * stage uses right now (its Default, from the backend's llm_stages.py).
+ *
+ * Changing the provider or the model stores a choice for that stage. Picking
+ * the Default's provider + model again clears the choice instead of pinning
+ * it, so the stage keeps following its slot / server setting. "Reset to
+ * default" does the same in one click. The stage list comes from the backend,
+ * so a new stage needs no frontend change.
+ */
+function StageModelsSection({
+  view,
+  stageDraft,
+  setStageChoice,
+  isAdmin,
+  localOptions,
+  cloudOptions,
+}: {
+  view: ModelConfig;
+  stageDraft: Record<string, StageModelChoice | null>;
+  setStageChoice: (id: string, choice: StageModelChoice | null) => void;
+  isAdmin: boolean;
+  localOptions: SearchableSelectOption[];
+  cloudOptions: SearchableSelectOption[];
+}) {
+  const stages = view.stages ?? [];
+  if (stages.length === 0) return null;
+  // Saving needs migration 0032; until then each block still shows the model
+  // the stage uses, read-only.
+  const canEdit = isAdmin && view.stage_models_available;
+
+  // The draft wins over what is stored; `null` in the draft means Default.
+  const choiceFor = (id: string): StageModelChoice | null =>
+    id in stageDraft ? stageDraft[id] : (view.stage_models?.[id] ?? null);
+
+  // Store a choice, or clear it when it is exactly the stage's Default.
+  function choose(stage: StageInfo, next: StageModelChoice) {
+    const d = stage.default;
+    const isDefault = next.provider === d.provider && next.model === d.model;
+    setStageChoice(stage.id, isDefault ? null : next);
+  }
+
+  // Model to preselect when the provider radio flips: the Default model when
+  // the Default already runs on that provider, else the borrowed slot's model
+  // on that provider — the same value the slot block above shows.
+  function modelToStartWith(stage: StageInfo, provider: ModelProvider): string {
+    if (stage.default.provider === provider) return stage.default.model;
+    const key = `${provider === "openrouter" ? "openrouter" : "ollama"}_${stage.default.follows}_model`;
+    return ((view as unknown as Record<string, string | null>)[key] ?? "") || "";
+  }
+
+  return (
+    <div style={{ marginTop: 22 }}>
+      <div style={{ marginBottom: 10 }}>
+        <b style={{ fontSize: 13.5 }}>Pipeline stages</b>
+        <p className="muted" style={{ margin: "2px 0 0", fontSize: 12.5 }}>
+          Models used by individual steps of answering a question.
+        </p>
+      </div>
+      {isAdmin && !view.stage_models_available && (
+        <div
+          className="card card-pad"
+          style={{ marginBottom: 12, background: "var(--surface-2)", fontSize: 12.5 }}
+        >
+          These are read-only until the database is upgraded (migration 0032). Each block shows the
+          model the stage uses now.
+        </div>
+      )}
+      <div className="grid" style={{ gap: 12 }}>
+        {stages.map((stage) => {
+          const choice = choiceFor(stage.id);
+          // What the stage runs: the stored/draft choice, else its Default.
+          const effective: StageModelChoice = choice ?? {
+            provider: stage.default.provider,
+            model: stage.default.model,
+          };
+          const provider = effective.provider;
+          const options = provider === "openrouter" ? cloudOptions : localOptions;
+          const withCurrent =
+            effective.model && !options.some((o) => o.value === effective.model)
+              ? [{ value: effective.model, label: effective.model, hint: "current" }, ...options]
+              : options;
+          const canPickCloud = view.use_cloud;
+          return (
+            <div key={stage.id} className="card card-pad" style={{ background: "var(--surface-2)" }}>
+              <div
+                className="between"
+                style={{ alignItems: "flex-start", gap: 12, marginBottom: 12 }}
+              >
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <b style={{ fontSize: 13.5 }}>{stage.label}</b>
+                  <p className="muted" style={{ margin: "2px 0 0", fontSize: 12 }}>
+                    {stage.description}
+                  </p>
+                  {/* Only when a choice differs from the Default — the same
+                      ghost button the key controls above use. */}
+                  {choice && canEdit && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setStageChoice(stage.id, null)}
+                      style={{ marginTop: 6 }}
+                    >
+                      Reset to default
+                    </button>
+                  )}
+                </div>
+                <div className="row" style={{ gap: 12, flexShrink: 0 }}>
+                  <label
+                    className="row"
+                    style={{ gap: 6, cursor: canEdit ? "pointer" : "default", fontSize: 12.5 }}
+                  >
+                    <input
+                      type="radio"
+                      checked={provider === "ollama"}
+                      onChange={() =>
+                        choose(stage, { provider: "ollama", model: modelToStartWith(stage, "ollama") })
+                      }
+                      disabled={!canEdit}
+                    />
+                    <span>Local</span>
+                  </label>
+                  <label
+                    className="row"
+                    style={{
+                      gap: 6,
+                      cursor: canPickCloud && canEdit ? "pointer" : "not-allowed",
+                      opacity: canPickCloud ? 1 : 0.5,
+                      fontSize: 12.5,
+                    }}
+                  >
+                    <input
+                      type="radio"
+                      checked={provider === "openrouter"}
+                      onChange={() =>
+                        choose(stage, {
+                          provider: "openrouter",
+                          model: modelToStartWith(stage, "openrouter"),
+                        })
+                      }
+                      disabled={!canEdit || !canPickCloud}
+                    />
+                    <span>Cloud</span>
+                  </label>
+                </div>
+              </div>
+              <SearchableSelect
+                value={effective.model}
+                options={withCurrent}
+                onChange={(v) => choose(stage, { provider, model: v })}
+                disabled={!canEdit}
+                ariaLabel={`${stage.label} model`}
+                placeholder={provider === "openrouter" ? "No cloud model selected" : "No model selected"}
+                searchPlaceholder={`Search ${withCurrent.length} model${withCurrent.length === 1 ? "" : "s"}…`}
+                emptyLabel={
+                  provider === "openrouter"
+                    ? "No cloud models — save an API key first."
+                    : "No models detected on the Ollama server."
+                }
+                noMatchLabel="No models match “{q}”."
+              />
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function BudgetAlertBanner({ status }: { status: BudgetStatus | null }) {
   // 'disabled' means no budget set; 'ok' means well below 80% — hide either way.
   // Only 'warn' (≥80%) and 'over' (≥100%) show the banner.
@@ -1280,25 +1491,58 @@ function BudgetAlertBanner({ status }: { status: BudgetStatus | null }) {
 
 interface BudgetAndUsagePanelProps {
   view: ModelConfig;
-  usage: UsageResponse | undefined;
   isAdmin: boolean;
   /** Draft value the admin is currently typing (undefined = no unsaved edit). */
   pendingBudget: number | undefined;
   onBudgetChange: (value: number) => void;
 }
 
+/* ─── OpenRouter usage (activity of the app's key) ──────────────────────────
+ *
+ * Laid out like OpenRouter's Activity page: total spend, requests, token
+ * volume, cache hit rate and blended $/1M, each against the previous window
+ * of the same length, then spend per day stacked by model and the top models.
+ *
+ * Every figure is calculated from InsightX's OWN call log (token_usage_log),
+ * restricted to calls made with the saved OpenRouter key — i.e. the
+ * "InsightX" key only, not the whole OpenRouter account. Rolling windows
+ * (Today / 7 days / 30 days), with days counted in the viewer's time zone.
+ * It used to show the CALENDAR month, which on the 1st reads as one day of
+ * spend; the budget below still uses the calendar month (budgets reset on
+ * the 1st).
+ */
+const ACTIVITY_WINDOWS: Array<{ days: number; label: string }> = [
+  { days: 1, label: "Today" },
+  { days: 7, label: "7 days" },
+  { days: 30, label: "30 days" },
+];
+
 function BudgetAndUsagePanel({
   view,
-  usage,
   isAdmin,
   pendingBudget,
   onBudgetChange,
 }: BudgetAndUsagePanelProps) {
-  // Register Chart.js on first render. `ensureChartsRegistered` is
-  // idempotent — the M3 visualization components call it the same way.
-  useEffect(() => {
-    ensureChartsRegistered();
-  }, []);
+  // Register Chart.js DURING render, before <Bar> below draws — exactly as
+  // visualization/BarChart.tsx does. A useEffect would fire only AFTER the
+  // first render, and a cached response would then draw before the scales
+  // exist ("linear" is not a registered scale). Idempotent.
+  ensureChartsRegistered();
+  // Canvas cannot read CSS variables: colours come from the resolved theme
+  // palette, the same hook every visualization chart uses.
+  const theme = useThemeColors();
+
+  const [days, setDays] = useState(30);
+  // The viewer's IANA zone, so "today" and each bar are the viewer's days.
+  const timeZone = useMemo(
+    () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+    [],
+  );
+  const { data: activity, error: activityError } = useSWR<UsageActivityResponse>(
+    getModelConfigUsageActivity(days, timeZone),
+    get,
+    { keepPreviousData: true },
+  );
 
   // Local-only mirror of the input value so an empty string doesn't get
   // eagerly coerced to 0 (which would clear the budget on every keystroke).
@@ -1310,66 +1554,72 @@ function BudgetAndUsagePanel({
         ? String(view.monthly_budget_usd)
         : "";
 
-  const totals = usage?.totals;
-  // useMemo, not `?? []`: an inline default array is a fresh reference
-  // on every render, which would invalidate the chart's useMemo cache
-  // every parent render even when the underlying data hadn't moved.
-  const daily = useMemo(() => usage?.daily ?? [], [usage?.daily]);
+  const totals = activity?.totals;
+  const previous = activity?.previous_totals;
 
-  // Chart.js data — cost per day, USD. Colour by tier: green normally,
-  // amber when today's spend > 20% of daily-average budget, else red.
-  // Kept simple — the banner already carries the alert semantics.
-  const chartData = useMemo(
-    () => ({
-      labels: daily.map((d) =>
-        // Show 'MM/DD' — the axis gets very cramped with full ISO dates.
-        d.date.slice(5).replace("-", "/"),
-      ),
-      datasets: [
-        {
-          label: "Cost (USD)",
-          data: daily.map((d) => d.total_cost_usd),
-          backgroundColor: "color-mix(in oklab, var(--accent) 65%, transparent)",
-          borderColor: "var(--accent)",
-          borderWidth: 1,
-        },
-      ],
-    }),
-    [daily],
-  );
+  // Spend per day stacked by model ("Other" = everything past the top six).
+  const chartData = useMemo(() => {
+    if (!activity) return { labels: [], datasets: [] };
+    return {
+      labels: activity.daily.map((d) => d.date.slice(5).replace("-", "/")),
+      datasets: activity.chart_models.map((model, i) => ({
+        label: model,
+        data: activity.daily.map((d) => d.spend_by_model[i] ?? 0),
+        backgroundColor:
+          model === "Other" ? theme.slate : theme.palette[i % theme.palette.length],
+        borderWidth: 0,
+        stack: "spend",
+      })),
+    };
+  }, [activity, theme]);
 
   const chartOptions: ChartOptions<"bar"> = useMemo(
     () => ({
       responsive: true,
       maintainAspectRatio: false,
       plugins: {
-        legend: { display: false },
+        legend: {
+          display: true,
+          position: "bottom",
+          labels: { boxWidth: 10, boxHeight: 10, font: { size: 11 }, color: theme.textMuted },
+        },
         tooltip: {
+          mode: "index",
+          intersect: false,
+          // Hide models with no spend that day; show the day's total.
+          filter: (item: TooltipItem<"bar">) => Number(item.parsed.y ?? 0) > 0,
           callbacks: {
-            // Show the actual USD value (Chart.js's default formatter cuts
-            // trailing zeros and drops the $ sign). Chart.js types the y
-            // value as `number | null` — coerce null to 0 rather than
-            // rendering "$NaN" for it.
             label: (ctx: TooltipItem<"bar">) =>
-              formatUsd(Number(ctx.parsed.y ?? 0)),
+              `${ctx.dataset.label}: ${formatUsd(Number(ctx.parsed.y ?? 0))}`,
+            footer: (items: TooltipItem<"bar">[]) =>
+              `Total: ${formatUsd(items.reduce((s, it) => s + Number(it.parsed.y ?? 0), 0))}`,
           },
         },
       },
       scales: {
         y: {
+          stacked: true,
           beginAtZero: true,
+          grid: { color: theme.borderSoft },
           ticks: {
+            color: theme.textMuted,
             callback: (v) => (typeof v === "number" ? formatUsd(v) : String(v)),
           },
         },
-        x: { ticks: { maxRotation: 0, autoSkip: true } },
+        x: {
+          stacked: true,
+          grid: { display: false },
+          ticks: { color: theme.textMuted, maxRotation: 0, autoSkip: true },
+        },
       },
     }),
-    [],
+    [theme],
   );
 
-  const hasCloudCall =
-    !!totals && (totals.total_cost_usd > 0 || totals.call_count > 0);
+  const hasSpend = !!activity && activity.daily.some((d) => d.requests > 0);
+  const windowLabel =
+    ACTIVITY_WINDOWS.find((w) => w.days === days)?.label.toLowerCase() ?? `${days} days`;
+  const estimatedPct = totals ? Math.round(totals.estimated_spend_share * 100) : 0;
 
   return (
     <div
@@ -1378,60 +1628,87 @@ function BudgetAndUsagePanel({
     >
       <div
         className="row"
-        style={{ alignItems: "center", gap: 9, marginBottom: 14 }}
+        style={{ alignItems: "center", gap: 9, marginBottom: 4, flexWrap: "wrap" }}
       >
         <Icon name="chart" size={18} style={{ color: "var(--accent-text)" }} />
-        <b style={{ fontSize: 13.5 }}>Token usage &amp; budget</b>
-        <span className="pill" style={{ marginLeft: "auto", fontSize: 11 }}>
-          this month
-        </span>
+        <b style={{ fontSize: 13.5 }}>OpenRouter usage</b>
+        <div className="seg" role="radiogroup" aria-label="Period" style={{ marginLeft: "auto" }}>
+          {ACTIVITY_WINDOWS.map((w) => (
+            <button
+              key={w.days}
+              type="button"
+              role="radio"
+              aria-checked={days === w.days}
+              className={days === w.days ? "on" : ""}
+              onClick={() => setDays(w.days)}
+            >
+              {w.label}
+            </button>
+          ))}
+        </div>
       </div>
+      <p className="muted" style={{ margin: "0 0 12px", fontSize: 12 }}>
+        Calls made with the saved OpenRouter key, from InsightX&apos;s own call log ·{" "}
+        {activity?.time_zone ?? timeZone}
+      </p>
 
-      {/* Running totals — 3 stat tiles. auto-fit rather than a hard 3-up:
-          inside a full-width modal on a phone, three fixed tracks left each
-          tile ~100px, which clipped values like "$1,234.56". They now reflow
-          to 2-up / 1-up as the modal narrows. */}
+      {activityError && (
+        <div className="muted" style={{ fontSize: 12.5, marginBottom: 12 }}>
+          Could not load usage.{" "}
+          {activityError instanceof Error ? activityError.message : ""}
+        </div>
+      )}
+
+      {/* Five tiles, each against the previous window of the same length.
+          auto-fit so they reflow to 2-up / 1-up as the modal narrows. */}
       <div
         className="grid"
         style={{
           gap: 10,
-          gridTemplateColumns: "repeat(auto-fit, minmax(min(140px, 100%), 1fr))",
+          gridTemplateColumns: "repeat(auto-fit, minmax(min(112px, 100%), 1fr))",
           marginBottom: 14,
         }}
       >
-        {/* The three tiles do NOT share a denominator, and saying so is the
-            whole point of these labels: cost is cloud-only (local Ollama is
-            always $0), while tokens and calls count every provider. Read
-            without that context, a large token count next to a small cost
-            looks like a bug in the cost figure. */}
         <StatTile
-          label="Cloud cost"
-          value={totals ? formatUsd(totals.total_cost_usd) : "—"}
+          label="Total spend"
+          value={totals ? formatUsd(totals.spend_usd) : "—"}
+          change={change(totals?.spend_usd, previous?.spend_usd)}
         />
         <StatTile
-          label="Tokens (all providers)"
-          value={totals ? formatCompactNumber(totals.total_tokens) : "—"}
+          label="Requests"
+          value={totals ? formatCompactNumber(totals.requests) : "—"}
+          change={change(totals?.requests, previous?.requests)}
         />
         <StatTile
-          label="LLM calls (all providers)"
-          value={totals ? formatCompactNumber(totals.call_count) : "—"}
+          label="Token volume"
+          value={totals ? formatCompactNumber(totals.tokens) : "—"}
+          change={change(totals?.tokens, previous?.tokens)}
+        />
+        <StatTile
+          label="Cache hit rate"
+          value={totals?.cache_hit_rate != null ? `${(totals.cache_hit_rate * 100).toFixed(1)}%` : "—"}
+          change={change(totals?.cache_hit_rate, previous?.cache_hit_rate)}
+        />
+        <StatTile
+          label="Blended $/1M"
+          value={totals?.usd_per_million_tokens != null ? formatUsd(totals.usd_per_million_tokens) : "—"}
+          change={change(totals?.usd_per_million_tokens, previous?.usd_per_million_tokens)}
         />
       </div>
 
-      {/* Daily bar chart — always mounted, even at 0 usage, so the axis
-         communicates "no cloud calls yet this month" rather than a
-         missing panel. */}
+      {/* Spend per day by model — always mounted so an empty window still
+          reads as "no cloud calls" rather than a missing panel. */}
       <div
         style={{
-          height: 160,
+          height: 230,
           background: "var(--surface)",
           borderRadius: 8,
           padding: "8px 10px 4px",
-          marginBottom: 14,
+          marginBottom: 12,
           position: "relative",
         }}
       >
-        {daily.length > 0 ? (
+        {activity ? (
           <Bar data={chartData} options={chartOptions} />
         ) : (
           <div
@@ -1450,7 +1727,7 @@ function BudgetAndUsagePanel({
             Loading usage…
           </div>
         )}
-        {daily.length > 0 && !hasCloudCall && (
+        {activity && !hasSpend && (
           <div
             className="muted"
             style={{
@@ -1462,10 +1739,42 @@ function BudgetAndUsagePanel({
               pointerEvents: "none",
             }}
           >
-            No cloud calls yet this month.
+            No cloud calls in the last {windowLabel === "today" ? "day" : windowLabel}.
           </div>
         )}
       </div>
+
+      {/* Top models in the window. */}
+      {activity && activity.models.length > 0 && (
+        <div style={{ marginBottom: 12 }}>
+          <div className="muted" style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 6 }}>
+            Top models
+          </div>
+          <div className="grid" style={{ gap: 4 }}>
+            {activity.models.slice(0, 6).map((m) => (
+              <div key={m.model} className="between" style={{ fontSize: 12.5, gap: 10 }}>
+                <span className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {m.model}
+                </span>
+                <span className="muted" style={{ flexShrink: 0 }}>
+                  {formatUsd(m.spend_usd)} · {formatCompactNumber(m.requests)} req ·{" "}
+                  {formatCompactNumber(m.tokens)} tok
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {activity && (
+        <p className="faint" style={{ fontSize: 11.5, margin: "0 0 14px", lineHeight: 1.5 }}>
+          {estimatedPct > 0
+            ? `${estimatedPct}% of this spend is estimated from list prices; the rest is the cost OpenRouter reported for each call. `
+            : "Spend is the cost OpenRouter reported for each call. "}
+          Local Ollama in the same window: {formatCompactNumber(activity.local.requests)} calls,{" "}
+          {formatCompactNumber(activity.local.tokens)} tokens (free, not on the key).
+        </p>
+      )}
 
       {/* Budget input — admin-only, matches the Ollama-base-URL row's shape. */}
       <div className="field">
@@ -1490,6 +1799,9 @@ function BudgetAndUsagePanel({
           className="faint"
           style={{ fontSize: 11.5, margin: "6px 0 0", lineHeight: 1.5 }}
         >
+          {view.budget_status
+            ? `Spent this calendar month: ${formatUsd(view.budget_status.current_month_spend_usd)}. `
+            : ""}
           When usage crosses <b>80%</b> of this value, a warning banner appears
           at the top of this modal; at <b>100%</b> it turns red. Set to <b>0</b>{" "}
           to disable the alert. Only cloud (OpenRouter) calls are billed — local
@@ -1500,7 +1812,22 @@ function BudgetAndUsagePanel({
   );
 }
 
-function StatTile({ label, value }: { label: string; value: string }) {
+/** Relative change against the previous window; null when it cannot be stated. */
+function change(current: number | null | undefined, prior: number | null | undefined): number | null {
+  if (current == null || prior == null || prior === 0) return null;
+  return (current - prior) / prior;
+}
+
+function StatTile({
+  label,
+  value,
+  change: delta,
+}: {
+  label: string;
+  value: string;
+  /** Fraction vs the previous window (0.25 = +25%); null hides the line. */
+  change?: number | null;
+}) {
   return (
     <div
       className="card"
@@ -1521,6 +1848,13 @@ function StatTile({ label, value }: { label: string; value: string }) {
         {label}
       </div>
       <div style={{ fontSize: 18, fontWeight: 700, marginTop: 4 }}>{value}</div>
+      {delta != null && (
+        // Neutral colour on purpose: more spend or fewer cache hits is not
+        // "good" or "bad" without context, so no green/red judgement.
+        <div className="faint" style={{ fontSize: 11, marginTop: 2 }}>
+          {delta >= 0 ? "↑" : "↓"} {Math.abs(delta * 100).toFixed(1)}% vs previous
+        </div>
+      )}
     </div>
   );
 }

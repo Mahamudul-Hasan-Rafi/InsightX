@@ -170,6 +170,20 @@ async function fetchWithTimeout(
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(input, { ...init, credentials: 'include', signal: controller.signal });
+  } catch (err) {
+    // Our own timer fired. The browser's own wording for this is "signal is
+    // aborted without reason", which every page used to show verbatim and
+    // which tells the user nothing. Replace it with what actually happened.
+    // Note the ceiling includes time the request spent QUEUED in the browser
+    // (it allows only ~6 concurrent requests per server), not just time the
+    // server spent working on it.
+    if (controller.signal.aborted) {
+      throw new Error(
+        `The server didn't respond within ${Math.round(timeoutMs / 1000)} seconds. ` +
+          `It may be busy; please try again.`,
+      );
+    }
+    throw err;
   } finally {
     clearTimeout(timeout);
   }

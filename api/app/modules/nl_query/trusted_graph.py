@@ -232,7 +232,9 @@ async def expand_candidates(datasource_id, schema_name, tenant_id, db, *,
     connecting arbitrary low-ranked candidates would protect unrelated tables.
     """
     max_hops = max(1,min(3,int(max_hops)))
-    top_k = max(1,min(12,int(top_k)))
+    # Legacy callers pass twelve. The model-first policy may complete a
+    # fourteen-table selection plus bounded required bridges afterward.
+    top_k = max(1,min(36,int(top_k)))
     max_extra = max(0,min(12,int(max_extra)))
     visibility = await load_column_visibility(datasource_id, schema_name, tenant_id, db,
         allowed_tables=allowed_tables, clearance=clearance)

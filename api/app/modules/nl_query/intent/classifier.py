@@ -258,6 +258,9 @@ async def run_lightweight(*, user_input: str, tenant_id: str, db: Any, get_chat:
     started = time.perf_counter()
     try:
         llm = await resolve_model(get_chat, stage="lightweight",
+            # Settings modal "Intent classifier" choice wins when set
+            # (app/core/llm_stages.py); otherwise unchanged.
+            model_stage="intent_classifier",
             purpose="narrative",
             tenant_id=tenant_id,
             db=db,
@@ -493,6 +496,78 @@ def _rule_wording_markers(f: NormalizeFacts) -> list[Decision]:
     return []
 
 
+# A personal pronoun: someone the question does not name. Deliberately NOT
+# history.has_context_reference, which also matches it/this/that/they and
+# "how many did" — wording common in genuinely new questions, too broad to
+# force anything with. "they/them/their" are left out for the same reason:
+# they usually refer to a population inside the question itself.
+_PERSONAL_PRONOUN_RE = re.compile(r"\b(?:he|him|his|she|her|hers|himself|herself)\b", re.I)
+
+# Capitalised words that are not names, so they cannot make a question "name
+# its own person" (months, weekdays and their abbreviations).
+_CALENDAR_WORDS = frozenset(
+    "january february march april may june july august september october november december "
+    "jan feb mar apr jun jul aug sep sept oct nov dec "
+    "monday tuesday wednesday thursday friday saturday sunday mon tue tues wed thu thur thurs fri sat sun".split()
+)
+_EMPLOYEE_CODE_RE = re.compile(
+    r"\b(?:employee|emp|person|staff)\s*(?:code|id|no\.?|number|#)?\s*[:#]?\s*[A-Za-z]*\d{3,}", re.I)
+
+
+def _names_its_own_person(question: str) -> bool:
+    """
+    Whether the question itself names who its pronoun means.
+
+    "Did Rafi submit his leave?" or "employee 000472's grade and his division"
+    are complete on their own; forcing them into the resolver would only make
+    it restate them. Lexical, so deliberately one-sided: a capitalised word
+    after the first is TREATED as a name (all-caps such as PM/HR and calendar
+    words excepted). A false "named" leaves the classifier's own label in place,
+    which is exactly the behaviour before this rule existed.
+    """
+    if _EMPLOYEE_CODE_RE.search(question):
+        return True
+    tokens = re.findall(r"[A-Za-z][A-Za-z'’\-]*", question)
+    return any(
+        tok[0].isupper() and not tok.isupper()
+        and tok.casefold().rstrip(".") not in _CALENDAR_WORDS
+        for tok in tokens[1:]
+    )
+
+
+def _rule_personal_pronoun(f: NormalizeFacts) -> list[Decision]:
+    """
+    A data question about "he"/"she" cannot stand alone when there is history.
+
+    MEASURED (2026-11-02, ORBHRM): after two turns about Ashiqur Rahman Ashik
+    (000472), "How many days did he stay after 7:00 PM from Feb 1, 2024, to Dec
+    31, 2024." was labelled new_topic by the lightweight classifier. A new topic
+    gets NO history (context_policy) and skips question_resolver, so SQL
+    generation saw "he" with nobody to resolve it to — and copied the only
+    employee code in its prompt, the example in the PYACSLOG.EMPLCODE annotation
+    ('000030000000000'). It answered, confidently, for employee 000030.
+
+    Every existing check guards the OPPOSITE mistake (a dependency claimed
+    without evidence, see _rule_filters_dropped and the unproven-dependency
+    escalation); nothing questioned an independent label on a pronoun question.
+
+    Forcing follow_up hands the turn to question_resolver, which rewrites "he"
+    as the person from history — or ASKS when the history does not say who. That
+    is the safe direction: the failure mode is a clarification, never a number
+    for the wrong person. Skipped when the user's own words start something new
+    or correct an answer (those markers decide at the same rank) and when the
+    question names its own person.
+    """
+    c = f.contract
+    if (not f.has_history or c.route != "sql_query"
+            or c.relation not in INDEPENDENT_RELATIONS
+            or not _PERSONAL_PRONOUN_RE.search(f.question)
+            or topic_switch_marker(f.question) or correction_marker(f.question)
+            or _names_its_own_person(f.question)):
+        return []
+    return [Decision("relation", "follow_up", Rank.WORDING, "relation_forced_follow_up_personal_pronoun")]
+
+
 def _rule_answering_clarification(f: NormalizeFacts) -> list[Decision]:
     """
     The previous turn ASKED this user a question and this message answers it.
@@ -607,6 +682,7 @@ _RULES: tuple[Callable[[NormalizeFacts], list[Decision]], ...] = (
     _rule_stray_result_operation,
     _rule_correction_names_new_data,
     _rule_wording_markers,
+    _rule_personal_pronoun,
     _rule_answering_clarification,
     _rule_filters_dropped,
     _rule_result_fit,
@@ -900,6 +976,7 @@ async def run_verifier(
     budget = float(settings.intent_verifier_timeout_seconds)
     try:
         llm = await resolve_model(get_chat, stage="verifier",
+            model_stage="intent_verifier",      # Settings modal choice, if any
             purpose="narrative",
             tenant_id=tenant_id,
             db=db,

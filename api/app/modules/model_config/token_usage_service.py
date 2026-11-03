@@ -538,3 +538,172 @@ async def compute_budget_status(
         "tier":                     tier,
         "window_start":             start.isoformat(),
     }
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# GET /model-config/usage/activity — the OpenRouter-style activity view
+# ─────────────────────────────────────────────────────────────────────────
+#
+# WHY A SECOND READER (2026-11-01)
+# ────────────────────────────────
+# The panel above counted from the 1st of the CALENDAR month, so on the 1st
+# it showed one day ($1.92) while OpenRouter's dashboard showed $50.08 for the
+# past month — the tracking was right (the log measured $50.32 over the same
+# 30 days), the window was misleading. It also mixed providers: cost was
+# cloud-only while tokens and calls counted local Ollama too.
+#
+# This reader answers the way OpenRouter's Activity page does, from the app's
+# own log and for the app's OWN key only: every row with
+# provider_name = 'openrouter' is a call made with the tenant's saved key
+# (llm_factory writes it at the single seam every call passes through). Rolling
+# windows (1 / 7 / 30 days), days bucketed in the VIEWER's time zone,
+# spend / requests / tokens / cache-hit rate / blended $ per 1M with change
+# against the previous window of the same length, and spend per day stacked by
+# model. No OpenRouter call is made: account-wide activity needs a management
+# key, and the user chose the app's own log instead.
+#
+# The budget banner keeps the calendar month (budgets reset on the 1st).
+
+ACTIVITY_PROVIDER = "openrouter"
+# Models drawn as their own series; the rest are summed into "Other" so the
+# legend and the palette (7 chart colours) stay readable.
+ACTIVITY_CHART_MODELS = 6
+ACTIVITY_MAX_DAYS = 90
+
+
+def _activity_window(days: int, tz_name: str, now: Optional[datetime] = None):
+    """(start, previous_start, local dates of the window) for a rolling window
+    of `days` whole local days ending today in `tz_name`."""
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo(tz_name)
+    now = (now or datetime.now(timezone.utc)).astimezone(tz)
+    today = now.date()
+    first = today - timedelta(days=days - 1)
+    start = datetime(first.year, first.month, first.day, tzinfo=tz)
+    previous_start = start - timedelta(days=days)
+    dates = [first + timedelta(days=i) for i in range(days)]
+    return start, previous_start, dates
+
+
+def _summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    spend = sum(r["spend"] for r in rows)
+    prompt = sum(r["prompt"] for r in rows)
+    tokens = sum(r["tokens"] for r in rows)
+    cached = sum(r["cached"] for r in rows)
+    return {
+        "spend_usd": round(spend, 6),
+        "requests": sum(r["requests"] for r in rows),
+        "tokens": tokens,
+        "prompt_tokens": prompt,
+        "completion_tokens": sum(r["completion"] for r in rows),
+        "cached_tokens": cached,
+        # Cached prompt tokens are a SUBSET of prompt tokens (see the cost
+        # notes above), so this is the share of prompt tokens served from
+        # the provider's cache — what OpenRouter calls the cache hit rate.
+        "cache_hit_rate": (cached / prompt) if prompt else None,
+        "usd_per_million_tokens": (spend / tokens * 1_000_000) if tokens else None,
+        # Share of spend that is our own estimate rather than OpenRouter's
+        # billed `usage.cost` (token_usage_log.is_estimated).
+        "estimated_spend_share": (sum(r["estimated_spend"] for r in rows) / spend) if spend else 0.0,
+    }
+
+
+async def get_activity(
+    *, tenant_id: str, days: int, tz_name: str, db: AsyncSession,
+    now: Optional[datetime] = None,
+) -> dict[str, Any]:
+    """
+    Activity of the tenant's OpenRouter key over the last `days` local days.
+
+    Raises ValueError for an unknown time zone or an out-of-range window.
+    """
+    from zoneinfo import ZoneInfoNotFoundError
+    from sqlalchemy import text
+
+    if not 1 <= days <= ACTIVITY_MAX_DAYS:
+        raise ValueError(f"days must be between 1 and {ACTIVITY_MAX_DAYS}.")
+    try:
+        start, previous_start, dates = _activity_window(days, tz_name, now)
+    except (ZoneInfoNotFoundError, ValueError, KeyError):
+        raise ValueError(f"Unknown time zone {tz_name!r}.") from None
+
+    # One grouped read covers both windows: per local day x model, plus the
+    # local-provider totals as one line. Postgres resolves the same IANA zone
+    # names as zoneinfo, so the day boundaries agree with `dates`.
+    result = await db.execute(text("""
+        SELECT (created_at AT TIME ZONE :tz)::date            AS day,
+               provider_name = :provider                      AS cloud,
+               model_name,
+               count(*)                                       AS requests,
+               coalesce(sum(prompt_tokens), 0)                AS prompt,
+               coalesce(sum(completion_tokens), 0)            AS completion,
+               coalesce(sum(total_tokens), 0)                 AS tokens,
+               coalesce(sum(cached_tokens), 0)                AS cached,
+               coalesce(sum(estimated_cost_usd), 0)           AS spend,
+               coalesce(sum(estimated_cost_usd) FILTER (WHERE is_estimated), 0) AS estimated_spend
+        FROM token_usage_log
+        WHERE tenant_id = :tid AND created_at >= :since
+        GROUP BY 1, 2, 3
+    """), {"tz": tz_name, "provider": ACTIVITY_PROVIDER, "tid": tenant_id, "since": previous_start})
+
+    first_day = dates[0]
+    current: list[dict[str, Any]] = []
+    previous: list[dict[str, Any]] = []
+    local_requests = local_tokens = 0
+    for row in result.mappings().all():
+        rec = {
+            "day": row["day"], "model": row["model_name"],
+            "requests": int(row["requests"]), "prompt": int(row["prompt"]),
+            "completion": int(row["completion"]), "tokens": int(row["tokens"]),
+            "cached": int(row["cached"]), "spend": float(row["spend"]),
+            "estimated_spend": float(row["estimated_spend"]),
+        }
+        in_window = rec["day"] >= first_day
+        if not row["cloud"]:
+            # Local Ollama calls are free and not on the key; reported apart.
+            if in_window:
+                local_requests += rec["requests"]
+                local_tokens += rec["tokens"]
+            continue
+        (current if in_window else previous).append(rec)
+
+    # Per model, current window, most spend first.
+    by_model: dict[str, list[dict[str, Any]]] = {}
+    for rec in current:
+        by_model.setdefault(rec["model"], []).append(rec)
+    models = sorted(
+        ({"model": m, **{k: v for k, v in _summary(rs).items()
+                         if k in ("spend_usd", "requests", "tokens")}}
+         for m, rs in by_model.items()),
+        key=lambda m: (-m["spend_usd"], -m["tokens"], m["model"]),
+    )
+    chart_models = [m["model"] for m in models[:ACTIVITY_CHART_MODELS]]
+    has_other = len(models) > ACTIVITY_CHART_MODELS
+
+    daily = []
+    for d in dates:
+        day_rows = [r for r in current if r["day"] == d]
+        spend_by_model = [round(sum(r["spend"] for r in day_rows if r["model"] == m), 6) for m in chart_models]
+        if has_other:
+            spend_by_model.append(round(sum(r["spend"] for r in day_rows if r["model"] not in chart_models), 6))
+        daily.append({
+            "date": d.isoformat(),
+            "spend_usd": round(sum(r["spend"] for r in day_rows), 6),
+            "requests": sum(r["requests"] for r in day_rows),
+            "tokens": sum(r["tokens"] for r in day_rows),
+            "spend_by_model": spend_by_model,
+        })
+
+    return {
+        "days": days,
+        "time_zone": tz_name,
+        "window_start": start.isoformat(),
+        "previous_window_start": previous_start.isoformat(),
+        "provider": ACTIVITY_PROVIDER,
+        "totals": _summary(current),
+        "previous_totals": _summary(previous),
+        "chart_models": chart_models + (["Other"] if has_other else []),
+        "daily": daily,
+        "models": models,
+        "local": {"requests": local_requests, "tokens": local_tokens},
+    }

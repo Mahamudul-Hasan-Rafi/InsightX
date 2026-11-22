@@ -189,8 +189,14 @@ locations before running or citing results.
 ### Docker Compose
 
 ```bash
-docker compose up         # app (:8091) + web (:5500)
+docker compose up         # minio (:9000 API, :9001 console) + app (:8091) + web (:5500)
 ```
+
+MinIO (chat artifacts + insight PDFs) runs as the `minio` service with its data in the
+`minio_data` named volume. The repo-root `.env` supplies `MINIO_ACCESS_KEY`, the single-quoted
+`MINIO_SECRET_KEY` and `MINIO_HOST`, and they override `api/.env`'s `MINIO_*` inside the `app`
+container. `MINIO_HOST` must be an address that both the container and users' browsers can reach,
+because pre-signed download URLs are signed for that host. See `.env.example`.
 
 The `postgres` service exists, but `app`'s `depends_on` on it is commented out — the backend
 expects the metadata DB at `DATABASE_URL` to already be reachable. Observability profiles are

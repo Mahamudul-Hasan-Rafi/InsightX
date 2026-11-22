@@ -53,6 +53,52 @@ services:
       retries: 10
       start_period: 10s
 
+  # ── Object storage (MinIO) ─────────────────────────────────────────────────
+  # Stores chat artifacts (CSV / chart PNG / PDF / Excel exports) and every
+  # insight-report PDF (see api/app/core/object_storage.py). Replaces the
+  # external MinIO at 10.11.200.30:9000 that dev used before.
+  #
+  # Credentials: the root user IS the app's access key — MINIO_ACCESS_KEY /
+  # MINIO_SECRET_KEY are read from the repo-root .env and handed to BOTH this
+  # service (as MINIO_ROOT_*) and the `app` service below, so the server and
+  # its client can't drift apart (same pattern as POSTGRES_* → DATABASE_URL).
+  # Like POSTGRES_PASSWORD, the root credentials are written into the data
+  # volume on FIRST start; changing them later needs the old ones (or a
+  # wiped volume) — get them right before the first `up`.
+  #
+  # The bucket is NOT created here: the backend's startup
+  # (object_storage.ensure_bucket) creates MINIO_BUCKET if it is missing.
+  minio:
+    # Pinned, overridable. MinIO stopped publishing community images after
+    # this release; set MINIO_IMAGE in the repo-root .env to use a mirror or
+    # a self-built image instead.
+    image: ${MINIO_IMAGE:-minio/minio:RELEASE.2025-09-07T16-13-09Z}
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+
+    environment:
+      MINIO_ROOT_USER:     ${MINIO_ACCESS_KEY:?set MINIO_ACCESS_KEY in the repo-root .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:?set MINIO_SECRET_KEY in the repo-root .env}
+
+    # Named volume → every object survives `docker compose restart`,
+    # `down` + `up`, and image upgrades. Only `docker compose down -v`
+    # (or `docker volume rm`) deletes it.
+    volumes:
+      - minio_data:/data
+
+    ports:
+      - "${MINIO_API_PORT:-9000}:9000"          # S3 API — backend AND browsers (pre-signed downloads)
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"      # web console (admin only; firewall it in production)
+
+    healthcheck:
+      # `mc` ships inside the minio image; `ready local` exits 0 once the
+      # server accepts requests. (curl is not in recent minio images.)
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
   # ── FastAPI backend ────────────────────────────────────────────────────────
   app:
     build:
@@ -62,11 +108,32 @@ services:
 
     env_file: ./api/.env
 
-    # depends_on:
-    #   postgres:
-    #     condition: service_healthy
+    depends_on:
+      # postgres:
+      #   condition: service_healthy
+      minio:
+        condition: service_healthy
+
+    # Lets MINIO_HOST=host.docker.internal resolve on a Linux Docker engine
+    # too (Docker Desktop already provides it). Harmless when unused.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
     environment:
+      # ── MinIO (the `minio` service above) — overrides api/.env ──────────
+      # MINIO_ENDPOINT must be an address BOTH this container and the
+      # user's browser can reach, because the backend hands the browser
+      # pre-signed URLs and the signature covers the host:port it was built
+      # with. That rules out `minio:9000` (Compose-internal name, unknown to
+      # browsers) and `localhost:9000` (inside this container, localhost is
+      # the container itself). Use the deployment host's IP / DNS name and
+      # the published port — see MINIO_HOST in the repo-root .env.example.
+      MINIO_ENDPOINT:   ${MINIO_HOST:?set MINIO_HOST in the repo-root .env}:${MINIO_API_PORT:-9000}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY}
+      MINIO_SECURE:     "false"   # the `minio` service serves plain HTTP
+      # MINIO_BUCKET / MINIO_PRESIGNED_URL_EXPIRY_SECONDS still come from api/.env.
+
       SECURE_FILES_DIR: /app/secure-uploads
       # MinIO secret key override — MANDATORY, not a copy of what api/.env
       # already has. api/.env's MINIO_SECRET_KEY contains a literal `$`
@@ -81,12 +148,13 @@ services:
       # `$` — escaping it there to `$$` would fix Docker but silently break
       # the plain-uvicorn dev path (verified: python-dotenv reads `$$`
       # literally as two characters, not as an escaped single `$`).
-      # The fix instead lives entirely on the Compose side: this line reads
+      # The fix instead lives entirely on the Compose side: the
+      # MINIO_SECRET_KEY line in the MinIO block above reads
       # `${MINIO_SECRET_KEY}` from the repo-root `.env` (Compose-only,
-      # gitignored, never read by the Python app), which correctly escapes
-      # the same value as `$$` — and per the OTEL_* comment below,
-      # `environment:` always overrides `env_file:` for a key present in
-      # both, so this line is what the container actually receives.
+      # gitignored, never read by the Python app), where the value is
+      # SINGLE-QUOTED so Compose takes the `$` literally — and per the OTEL_*
+      # comment below, `environment:` always overrides `env_file:` for a key
+      # present in both, so that line is what the container actually receives.
       # Metadata DB — overrides api/.env's DATABASE_URL (which still points
       # at the old external Postgres) to target the Compose-internal
       # `postgres` service above instead, built from the same
@@ -247,6 +315,8 @@ volumes:
   secure_uploads:
     driver: local
   postgres_data:
+    driver: local
+  minio_data:
     driver: local
   # Only materialise when the observability profile runs.
   tempo_data:

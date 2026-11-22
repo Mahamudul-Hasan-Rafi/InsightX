@@ -69,10 +69,14 @@ services:
   # The bucket is NOT created here: the backend's startup
   # (object_storage.ensure_bucket) creates MINIO_BUCKET if it is missing.
   minio:
-    # Pinned, overridable. MinIO stopped publishing community images after
-    # this release; set MINIO_IMAGE in the repo-root .env to use a mirror or
-    # a self-built image instead.
-    image: ${MINIO_IMAGE:-minio/minio:RELEASE.2025-09-07T16-13-09Z}
+    # MinIO Inc. no longer publishes community images — `minio/minio` on
+    # Docker Hub now answers "pull access denied", and quay.io/minio is gone
+    # too. pgsty/minio ("Silo") is a community-maintained fork of the
+    # open-source server (AGPLv3) with ongoing security fixes and multi-arch
+    # builds; same `minio` binary, entrypoint, /data layout and bundled `mc`,
+    # so it is a drop-in replacement. Pinned to a release; override with
+    # MINIO_IMAGE in the repo-root .env (e.g. a private mirror).
+    image: ${MINIO_IMAGE:-pgsty/minio:RELEASE.2026-08-04T00-00-00Z}
     restart: unless-stopped
     command: ["server", "/data", "--console-address", ":9001"]
 

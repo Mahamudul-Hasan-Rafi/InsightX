@@ -186,6 +186,15 @@ async def lifespan(app: FastAPI):
     # idle-pool reaper, however, needs to be started explicitly as a
     # background task so pools for datasources nobody is querying anymore
     # eventually get closed.
+    # Any async_jobs row still queued/running belongs to a process that no
+    # longer exists -- the container was redeployed or killed mid-run. Close
+    # them out, or the UI polls them forever. Must run BEFORE serving, so a
+    # client that reconnects sees a failed job rather than a stuck one.
+    # See the MULTI-WORKER CAVEAT in app/core/async_jobs.py before adding
+    # --workers.
+    from app.core import async_jobs as _async_jobs
+    await _async_jobs.reap_orphans()
+
     reaper_task = start_idle_reaper()
 
     yield

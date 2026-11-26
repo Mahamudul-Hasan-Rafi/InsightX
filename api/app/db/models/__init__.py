@@ -14,6 +14,7 @@
 from . import (  # noqa: F401
     annotation,       # column/table annotations, table_relationships
     artifact,         # chat_artifacts
+    async_job,        # async_jobs (202-style job status for long-running ops)
     auth_session,     # auth_sessions (server-side BFF login sessions)
     chat,             # chat_conversations, chat_messages
     code_domain,      # m3_code_lookup_sources, m3_code_domains, m3_code_row_annotations, m3_known_mistakes

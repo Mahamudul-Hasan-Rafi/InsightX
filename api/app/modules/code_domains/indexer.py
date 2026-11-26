@@ -51,7 +51,7 @@ from typing import Any, Optional
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.llm_factory import get_embeddings
+from app.core.llm_factory import embed_documents_batched, get_embeddings
 from app.modules.code_domains.rendering import build_domain_document, join_idiom
 
 logger = logging.getLogger(__name__)
@@ -188,8 +188,16 @@ async def index_code_domains(
     db: AsyncSession,
 ) -> dict[str, Any]:
     """
-    Index every declared lookup source for (datasource, schema). Flushes only;
-    the caller commits (services-flush / routers-commit convention).
+    Index every declared lookup source for (datasource, schema).
+
+    COMMITS PER SOURCE, deliberately departing from the services-flush /
+    routers-commit convention — see the commit at the end of the source loop
+    for why. The caller should still commit afterwards to pick up any trailing
+    work (e.g. its own grounding-cache bump).
+
+    A source that fails is recorded in `errors` and skipped; the run continues
+    and returns normally, so one unreadable or un-embeddable lookup table can
+    no longer fail the whole index.
 
     Returns {sources, domains_total, embedded, unchanged, deleted, truncated,
     errors: [..]}.
@@ -337,7 +345,27 @@ async def index_code_domains(
         if pending:
             if embedder is None:
                 embedder = await get_embeddings(tenant_id=tenant_id, db=db)
-            vectors = await embedder.aembed_documents([doc for _, _, doc in pending])
+            try:
+                # Batched — see llm_factory.embed_documents_batched(). One
+                # aembed_documents() call carrying EVERY pending domain is what
+                # made this endpoint fail on lookup-heavy schemas such as
+                # ORBHRM: all of them had to embed inside a single request
+                # bounded by settings.embed_timeout_seconds.
+                vectors = await embed_documents_batched(embedder, [doc for _, _, doc in pending])
+            except Exception as exc:  # noqa: BLE001 — report per source, keep going
+                # Contained exactly like the lookup-read and row-annotation
+                # failures above. Previously this escaped to the router, which
+                # turned the whole call into a 502 and — because nothing had
+                # been committed — discarded the work of every source already
+                # processed, so a retry restarted from zero and normally died
+                # at the same table.
+                logger.warning("Code-domain embedding failed for %s: %s", label, exc)
+                summary["errors"].append(
+                    f"{label} (domain embedding): {type(exc).__name__}: {str(exc)[:200]}"
+                )
+                # Keep what this source already achieved (its row annotations).
+                await db.commit()
+                continue
             shaped = {**src, "discriminator_column": group_col, "label_column": src.get("label_column"),
                       "reference_format": ref_format, "domain_kind": kind}
             for (disc_value, values, doc), vec in zip(pending, vectors):
@@ -353,6 +381,18 @@ async def index_code_domains(
                 {"sid": str(src["id"]), "gone": gone},
             )
             summary["deleted"] += res.rowcount or 0
+
+        # ── Commit this source ───────────────────────────────────────────────
+        # Deliberate deviation from services-flush / routers-commit, for
+        # resumability: indexing a large schema takes minutes, and with one
+        # commit at the very end ANY failure (embed timeout, dropped VPN,
+        # restarted container) threw away every source that had already
+        # succeeded. Sources are independent and `_upsert_domain` is
+        # idempotent, so committing here lets a retry RESUME instead of
+        # restart. Safe to do mid-request: get_db() holds no outer
+        # transaction, and the sessionmaker sets expire_on_commit=False, so
+        # nothing already loaded goes stale.
+        await db.commit()
 
     await db.flush()
     logger.info("Code-domain index for %s/%s: %s", ds_uuid, schema_name, summary)

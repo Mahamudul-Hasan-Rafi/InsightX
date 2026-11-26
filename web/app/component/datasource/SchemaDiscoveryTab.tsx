@@ -48,12 +48,14 @@ import useSWRMutation from "swr/mutation";
 import Icon from "@/app/component/common/Icon";
 import Spinner from "@/app/component/common/Spinner";
 import { get, post } from "@/lib/utils/fetch.utils";
+import { pollJob, type JobAccepted } from "@/lib/utils/job.utils";
 import { toast } from "@/lib/utils/toast.utils";
 import {
   getKGCandidates,
   postKGApproveCandidate,
   postKGDiscover,
   postKGRejectCandidate,
+  getKGDiscoverJob,
 } from "@/config/url.config";
 import type { DatasourceRecord } from "@/lib/types/interface/features/datasource.interface";
 import type {
@@ -333,34 +335,43 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
   const paginatedItems = queue?.items ?? [];
 
   // ── Trigger discovery (mutation) ────────────────────────────────────
-  const { trigger: runDiscovery, isMutating: isDiscovering } = useSWRMutation<
-    DiscoveryResult,
+  // Discovery no longer runs inside this request. The POST returns 202 with a
+  // job id and the work happens in a BackgroundTask, so `isMutating` only
+  // covers the start call -- `discoveryPolling` is what represents the run.
+  //
+  // This replaces a 15-minute timeoutMs override. That existed because the run
+  // was synchronous and the default 20s ceiling aborted it in the browser
+  // while the server finished normally; raising it only moved the wall, and a
+  // request held that long also tied up one of the browser's few per-origin
+  // connections. The comment this replaces predicted exactly this fix. (It
+  // cited POST /sync-relationships as precedent -- that endpoint is 202
+  // fire-and-forget with no status endpoint and records no state, so there was
+  // nothing to copy; see api/app/core/async_jobs.py for what was built.)
+  const [discoveryPolling, setDiscoveryPolling] = useState(false);
+  const [discoveryProgress, setDiscoveryProgress] = useState<string | null>(null);
+  const { trigger: startDiscovery, isMutating: startingDiscovery } = useSWRMutation<
+    JobAccepted,
     Error,
     string,
     DiscoveryPayload
   >(postKGDiscover(source.id), (url, { arg }) =>
-    post<DiscoveryResult, DiscoveryPayload>(url, arg, {
-      // Discovery runs SYNCHRONOUSLY inside this request: it embeds every
-      // annotated column, generates candidates, then value-verifies each one
-      // against the live database. Measured ~40s for a 76-column schema and
-      // over two minutes for a 207-column one, against a default client
-      // ceiling of 20s — so every run aborted in the browser with "signal is
-      // aborted without reason" while the backend completed normally and wrote
-      // its candidates. The run looked failed but had actually succeeded.
-      //
-      // 15 minutes is a backstop against a genuinely hung request, not an
-      // expected duration. If schemas grow large enough to approach it, the
-      // right fix is to move discovery to a BackgroundTask with a polled
-      // status endpoint (as POST /sync-relationships already does) rather than
-      // to raise this further — a request held this long still occupies one of
-      // the browser's few per-origin connections.
-      timeoutMs: 15 * 60 * 1000,
-    }),
+    post<JobAccepted, DiscoveryPayload>(url, arg),
   );
+  const isDiscovering = startingDiscovery || discoveryPolling;
 
   async function handleRunDiscovery() {
+    setDiscoveryProgress(null);
+    setDiscoveryPolling(true);
     try {
-      const result = await runDiscovery({ schema_name: schema });
+      const accepted = await startDiscovery({ schema_name: schema });
+      if (accepted.reused) {
+        toast.info("A discovery run was already in progress for this schema — watching that one.");
+      }
+      const result = await pollJob<DiscoveryResult>(
+        (jobId) => getKGDiscoverJob(source.id, jobId),
+        accepted.job_id,
+        setDiscoveryProgress,
+      );
       // A fresh run means the reviewer's counter starts over — the
       // approve/reject actions from before this run are already
       // reflected in table_relationships (approves) and the candidate's
@@ -387,6 +398,9 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
     } catch (exc) {
       const message = exc instanceof Error ? exc.message : "Discovery failed.";
       toast.error(message);
+    } finally {
+      setDiscoveryPolling(false);
+      setDiscoveryProgress(null);
     }
   }
 
@@ -540,9 +554,10 @@ export default function SchemaDiscoveryTab({ source, schema }: Props) {
               lineHeight: 1.5,
             }}
           >
-            Batch-embedding annotations and running per-candidate live-data
-            verification against your database. Expect several minutes on a
-            large schema — safe to leave this tab and come back.
+            {discoveryProgress ??
+              "Batch-embedding annotations and running per-candidate live-data verification against your database."}{" "}
+            This runs on the server rather than inside this request now, so it
+            has no time limit — you can close the tab and the run will finish.
           </p>
         )}
       </div>

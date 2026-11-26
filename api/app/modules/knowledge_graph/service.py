@@ -9,6 +9,7 @@ table_relationships; every other module works through `graph_store`.
 
 import logging
 import uuid
+from typing import Any, Awaitable, Callable, Optional
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,6 +31,7 @@ async def run_discovery(
     schema_name:   str,
     tenant_id:     str,
     db:            AsyncSession,
+    progress:      Optional[Callable[[str], Awaitable[Any]]] = None,
 ) -> dict:
     """
     Run the full pipeline end to end: embed columns -> generate candidates
@@ -43,6 +45,16 @@ async def run_discovery(
     the candidate upsert does NOT reset `status`, so re-running never
     resurrects a pair a human already decided on.
     """
+    # `progress` is optional so this stays callable without a job row behind
+    # it (tests, scripts). When the router passes async_jobs.set_progress, each
+    # message lands in its own committed session and becomes visible to the
+    # poller immediately -- this run holds one long transaction, so a progress
+    # write inside it would not surface until the run was already over.
+    async def _say(message: str) -> None:
+        if progress is not None:
+            await progress(message)
+
+    await _say(f"Embedding annotated columns in {schema_name}")
     columns_embedded = await column_embedder.embed_and_load_columns(
         datasource_id, schema_name, tenant_id, db,
     )
@@ -53,14 +65,17 @@ async def run_discovery(
             "checked": 0, "promoted": 0, "rejected": 0, "errors": 0,
         }
 
+    await _say(f"Generating candidates from {columns_embedded} embedded column(s)")
     candidates_found = await candidate_generator.generate_candidates(
         datasource_id, schema_name, tenant_id, db,
     )
 
+    await _say(f"Verifying {candidates_found} candidate(s) against live data")
     verify_result = await containment_verifier.verify_all_candidates(
         datasource_id, schema_name, tenant_id, db,
     )
 
+    await _say("Refreshing the graph projection")
     await _sync_age_projection(datasource_id, tenant_id, schema_name, db)
 
     return {

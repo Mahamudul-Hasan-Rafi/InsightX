@@ -36,7 +36,7 @@ import logging
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.llm_factory import get_embeddings
+from app.core.llm_factory import embed_documents_batched, get_embeddings
 from app.modules.knowledge_graph import graph_store
 
 logger = logging.getLogger(__name__)
@@ -133,7 +133,13 @@ async def embed_and_load_columns(
     # tenant_model_config and returns a correctly-configured client.
     embedder = await get_embeddings(tenant_id=tenant_id, db=db)
     try:
-        vectors = await embedder.aembed_documents(docs)
+        # Batched — see llm_factory.embed_documents_batched(). This embeds one
+        # document per ANNOTATED COLUMN in the whole schema, so on a wide
+        # schema (ORBHRM) it is easily the largest embed call in the product.
+        # Sending it as one request meant it had to finish inside
+        # settings.embed_timeout_seconds, which is why Schema Discovery timed
+        # out on big schemas exactly the way code-domain indexing did.
+        vectors = await embed_documents_batched(embedder, docs)
     except Exception as exc:
         logger.error("Column batch embedding failed: %s", exc)
         return 0

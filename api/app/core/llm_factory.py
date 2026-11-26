@@ -553,7 +553,12 @@ async def get_embeddings(*, tenant_id: str, db: AsyncSession) -> Embeddings:
             # See the matching comment in _build_ollama_chat(): without this the
             # underlying httpx client has no timeout at all, so a busy Ollama host
             # hangs table selection (which embeds every question) forever.
-            client_kwargs={"timeout": settings.ollama_timeout_seconds},
+            #
+            # embed_timeout_seconds, NOT ollama_timeout_seconds: every bulk
+            # caller goes through embed_documents_batched(), so one request is
+            # at most 64 documents and does not grow with the schema. That lets
+            # this stay tight while generation keeps its own generous ceiling.
+            client_kwargs={"timeout": settings.embed_timeout_seconds},
         )
         model_name = cfg.ollama_embed_model
         provider_name = "ollama"
@@ -564,6 +569,62 @@ async def get_embeddings(*, tenant_id: str, db: AsyncSession) -> Embeddings:
         provider_name=provider_name,
         model_name=model_name,
     )
+
+
+# Ollama's /api/embed embeds EVERY document handed to it inside a single HTTP
+# request, and the client get_embeddings() builds carries one flat read timeout
+# (settings.embed_timeout_seconds) that has to cover that whole request. So the
+# real constraint is not "how many documents fit in memory" but
+# "how long one request takes": hand it a few hundred lookup-table documents and
+# a 1024-dim model on a busy host sails straight past the timeout, so indexing a
+# large schema failed OUTRIGHT (httpcore.ReadTimeout -> httpx.ReadTimeout -> 502)
+# rather than merely running slowly. Chunking keeps each request comfortably
+# inside the timeout and bounds the cost of any one slow batch.
+#
+# 64 is deliberately the same number as nl_query/column_retrieval.py's
+# _BATCH_SIZE, which has run this pattern since M3 — one batch size for the
+# codebase, not a second one invented here.
+_EMBED_BATCH_SIZE = 64
+
+
+async def embed_documents_batched(
+    embedder: Embeddings,
+    docs: list[str],
+    *,
+    batch_size: int = _EMBED_BATCH_SIZE,
+) -> list[list[float]]:
+    """
+    Embed `docs` in bounded chunks, returning the vectors in the SAME order.
+
+    A drop-in replacement for `await embedder.aembed_documents(docs)` for any
+    INDEXING path, i.e. anywhere the document count scales with the size of the
+    user's schema or data rather than being a fixed handful. Query-time calls
+    that embed one or two strings have no reason to use it.
+
+    Pass the embedder returned by `get_embeddings()` — batching happens outside
+    the EmbeddingUsageTap wrapper, so token usage is still recorded per batch
+    and the per-tenant totals come out identical to one big call.
+    """
+    if not docs:
+        return []
+
+    vectors: list[list[float]] = []
+    for start in range(0, len(docs), batch_size):
+        chunk = docs[start:start + batch_size]
+        got = await embedder.aembed_documents(chunk)
+        # The same guard column_retrieval.py applies. A provider that quietly
+        # returns the wrong count would otherwise be papered over by zip()
+        # truncation at the call site (vectors silently dropped, no error), and
+        # a wrong width only surfaces much later as a vector-dimension failure
+        # at INSERT — by which point the batch that caused it is long gone.
+        if len(got) != len(chunk) or any(len(v) != 1024 for v in got):
+            raise ValueError(
+                "embedding provider returned invalid dimensions/count "
+                f"(batch at offset {start}: expected {len(chunk)} x 1024, "
+                f"got {len(got)} x {[len(v) for v in got[:1]] or 'n/a'})"
+            )
+        vectors.extend(got)
+    return vectors
 
 
 async def get_embed_fingerprint(*, tenant_id: str, db: AsyncSession) -> str:
@@ -976,7 +1037,11 @@ class _OpenRouterEmbeddings(Embeddings):
         return [item["embedding"] for item in body["data"]]
 
     async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        # Was a hardcoded 30s. Now the same knob as the Ollama embed client:
+        # a 64-document batch to a cloud provider can exceed 30s on a slow
+        # link, and an embed timeout should be configurable in one place
+        # regardless of which provider serves it.
+        async with httpx.AsyncClient(timeout=settings.embed_timeout_seconds) as client:
             try:
                 resp = await client.post(
                     f"{self._base_url}/embeddings",

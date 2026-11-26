@@ -195,7 +195,11 @@ async def refresh_source_rows(
                      document or the embed model changed (incremental);
       * not found -> is_stale = true (kept for the annotator, never retrieved).
     """
-    from app.core.llm_factory import get_embed_fingerprint, get_embeddings
+    from app.core.llm_factory import (
+        embed_documents_batched,
+        get_embed_fingerprint,
+        get_embeddings,
+    )
 
     out: dict[str, Any] = {"checked": 0, "stale": 0, "embedded": 0, "notes": {}}
     stored = (await db.execute(
@@ -238,7 +242,12 @@ async def refresh_source_rows(
 
     if pending:
         embedder = await get_embeddings(tenant_id=tenant_id, db=db)
-        vectors = await embedder.aembed_documents([d for _, d in pending])
+        # Batched for the same reason as the domain embed in indexer.py: one
+        # source can carry hundreds of annotated rows, and embedding them in a
+        # single request has to finish inside settings.embed_timeout_seconds.
+        # This runs in the SAME endpoint as that call, so leaving it unbatched
+        # would just move the timeout a few lines earlier.
+        vectors = await embed_documents_batched(embedder, [d for _, d in pending])
         for (ann, doc), vec in zip(pending, vectors):
             await db.execute(
                 text("""

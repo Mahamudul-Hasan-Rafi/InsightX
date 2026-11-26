@@ -42,6 +42,8 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, s
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import async_jobs
+from app.core.async_jobs import JobAccepted, JobStatus
 from app.core.guards import get_allowed_datasources, get_allowed_tables, get_data_clearance, require_role
 from app.db.session import AsyncSessionLocal, get_db
 from app.modules.code_domains import data_browser, declarations, indexer, row_annotations, row_generation, service
@@ -211,21 +213,85 @@ async def delete_source(datasource_id: str, source_id: str, db: DB,
 
 # ── Index ────────────────────────────────────────────────────────────────────
 
-@router.post("/{datasource_id}/index", response_model=IndexCodeDomainsResponse)
-async def index_domains(datasource_id: str, db: DB, current_user: CurrentUser, _edit: EditPerm,
+@router.post("/{datasource_id}/index",
+             status_code=status.HTTP_202_ACCEPTED,
+             response_model=JobAccepted,
+             summary="Start code-domain indexing for a schema",
+             description=(
+                 "Returns 202 with a job id; poll GET /{datasource_id}/jobs/{job_id} "
+                 "for progress and the final summary. This used to run inside the "
+                 "request, capping a run at whatever the browser would wait for "
+                 "(10 minutes) even on runs the server would have completed."
+             ))
+async def index_domains(datasource_id: str, background_tasks: BackgroundTasks,
+                        db: DB, current_user: CurrentUser, _edit: EditPerm,
                         schema_name: str = Query(..., min_length=1, max_length=255)):
     await _require_datasource_access(current_user, datasource_id)
-    try:
-        summary = await indexer.index_code_domains(datasource_id, schema_name, current_user["tenant_id"], db)
-    except ValueError as exc:
-        raise _not_found_or_bad(exc)
-    except Exception as exc:  # noqa: BLE001
-        logger.exception("Code-domain indexing failed for %s/%s", datasource_id, schema_name)
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Code-domain indexing failed: {type(exc).__name__}")
-    if summary["embedded"] or summary["deleted"] or summary["rows_embedded"] or summary["rows_stale"]:
-        await service.invalidate_grounding_cache(datasource_id, db)
+    tenant_id = current_user["tenant_id"]
+
+    # Idempotent button -- see the matching guard in knowledge_graph/router.py.
+    existing = await async_jobs.find_unfinished(
+        tenant_id=tenant_id, job_type=async_jobs.JOB_CODE_DOMAIN_INDEX,
+        datasource_id=datasource_id, schema_name=schema_name, db=db,
+    )
+    if existing is not None:
+        return JobAccepted(job_id=existing.job_id, status=existing.status, reused=True)
+
+    job_id = await async_jobs.create_job(
+        tenant_id=tenant_id, job_type=async_jobs.JOB_CODE_DOMAIN_INDEX,
+        datasource_id=datasource_id, schema_name=schema_name,
+        created_by=current_user.get("sub"), db=db,
+    )
+    # Explicit: the client may poll before get_db()'s teardown commit lands.
     await db.commit()
-    return summary
+
+    async def work(session: AsyncSession) -> dict:
+        await async_jobs.set_progress(job_id, f"Indexing lookup sources in {schema_name}")
+        try:
+            summary = await indexer.index_code_domains(
+                datasource_id, schema_name, tenant_id, session,
+            )
+        except Exception:
+            # index_code_domains() commits per source, so a failure can still
+            # have landed domains. Bump the grounding cache regardless, or
+            # those committed changes keep being answered from a stale cached
+            # context until the next successful run. Then re-raise so
+            # run_in_background records the failure on the job row.
+            await session.rollback()
+            await service.invalidate_grounding_cache(datasource_id, session)
+            await session.commit()
+            raise
+        if summary["embedded"] or summary["deleted"] or summary["rows_embedded"] or summary["rows_stale"]:
+            await service.invalidate_grounding_cache(datasource_id, session)
+        return summary
+
+    background_tasks.add_task(async_jobs.run_in_background, job_id, work)
+    logger.info("Code-domain index job %s queued for %s/%s", job_id, datasource_id, schema_name)
+    return JobAccepted(job_id=job_id, status="queued")
+
+
+@router.get("/{datasource_id}/jobs/{job_id}",
+            response_model=JobStatus,
+            summary="Poll a code-domain index run started by POST /index",
+            description=(
+                "Terminal when `terminal` is true: `result` then holds the same "
+                "IndexCodeDomainsResponse summary the endpoint used to return "
+                "synchronously, or `error` holds a short reason."
+            ))
+async def index_job(datasource_id: str, job_id: str, db: DB, current_user: CurrentUser) -> JobStatus:
+    await _require_datasource_access(current_user, datasource_id)
+    job = await async_jobs.get_job(
+        job_id=job_id, tenant_id=current_user["tenant_id"], db=db,
+    )
+    # One 404 for every miss, so the response never distinguishes "not yours"
+    # from "not there".
+    if (
+        job is None
+        or job.job_type != async_jobs.JOB_CODE_DOMAIN_INDEX
+        or not async_jobs.same_datasource(job.datasource_id, datasource_id)
+    ):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Index job not found")
+    return job
 
 
 # ── Domains ──────────────────────────────────────────────────────────────────

@@ -26,6 +26,8 @@ from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import async_jobs
+from app.core.async_jobs import JobAccepted, JobStatus
 from app.core.guards import get_allowed_datasources, require_role
 from app.db.session import AsyncSessionLocal, get_db
 from app.modules.knowledge_graph import graph_store, service
@@ -109,41 +111,107 @@ async def health(db: DB):
 
 @router.post(
     "/{datasource_id}/discover",
-    response_model=DiscoveryResponse,
-    summary="Run schema-matching discovery for a schema",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=JobAccepted,
+    summary="Start schema-matching discovery for a schema",
     description=(
         "Embeds every annotated column, generates semantic candidate "
         "relationships, and verifies each against live data via value "
         "containment. Verified candidates land in the review queue — "
         "nothing here writes to table_relationships directly."
+        "\n\n"
+        "Returns 202 with a job id; poll GET /{datasource_id}/jobs/{job_id} "
+        "for progress and the final summary. This used to run inside the "
+        "request, which capped a run at whatever the browser would wait for "
+        "(15 minutes) even though the server would have finished it."
     ),
 )
 async def discover(
+    datasource_id:    str,
+    payload:          DiscoveryRequest,
+    background_tasks: BackgroundTasks,
+    db:               DB,
+    current_user:     dict = Depends(require_role("api:datasource:read")),
+) -> JobAccepted:
+    # Outside any try: the handlers below map a bare Exception to 500, which
+    # would disguise a deliberate 403 as a server error.
+    await _require_datasource_access(current_user, datasource_id)
+    tenant_id = current_user["tenant_id"]
+    schema_name = payload.schema_name
+
+    # Idempotent button: a double-click or two admins pressing at once must not
+    # start two full schema embeds. Both clients poll the same run instead.
+    existing = await async_jobs.find_unfinished(
+        tenant_id=tenant_id,
+        job_type=async_jobs.JOB_SCHEMA_DISCOVERY,
+        datasource_id=datasource_id,
+        schema_name=schema_name,
+        db=db,
+    )
+    if existing is not None:
+        return JobAccepted(job_id=existing.job_id, status=existing.status, reused=True)
+
+    job_id = await async_jobs.create_job(
+        tenant_id=tenant_id,
+        job_type=async_jobs.JOB_SCHEMA_DISCOVERY,
+        datasource_id=datasource_id,
+        schema_name=schema_name,
+        created_by=current_user.get("sub"),
+        db=db,
+    )
+    # Explicit, not left to get_db()'s teardown commit: the client may poll
+    # before teardown lands, and a 404 on the id it was just handed looks like
+    # a lost job.
+    await db.commit()
+
+    async def work(session: AsyncSession) -> dict:
+        # A failure in here is recorded on the job row by run_in_background and
+        # surfaces to the poller as status=failed, so there is no try/except:
+        # the 500 this endpoint used to raise has nowhere to go now.
+        return await service.run_discovery(
+            datasource_id=datasource_id,
+            schema_name=schema_name,
+            tenant_id=tenant_id,
+            db=session,
+            progress=lambda m: async_jobs.set_progress(job_id, m),
+        )
+
+    background_tasks.add_task(async_jobs.run_in_background, job_id, work)
+    logger.info("Discovery job %s queued for ds=%s schema=%s", job_id, datasource_id, schema_name)
+    return JobAccepted(job_id=job_id, status="queued")
+
+
+@router.get(
+    "/{datasource_id}/jobs/{job_id}",
+    response_model=JobStatus,
+    summary="Poll a discovery run started by POST /discover",
+    description=(
+        "Terminal when `terminal` is true: `result` then holds the same "
+        "summary the endpoint used to return synchronously, or `error` holds a "
+        "short reason. Scoped to the caller tenant and datasource — a job id "
+        "from elsewhere is a 404, not a 403, so it cannot be used to probe."
+    ),
+)
+async def discovery_job(
     datasource_id: str,
-    payload:       DiscoveryRequest,
+    job_id:        str,
     db:            DB,
     current_user:  dict = Depends(require_role("api:datasource:read")),
-) -> DiscoveryResponse:
-    # Outside the try below: these handlers map a bare Exception to 500,
-    # which would disguise a deliberate 403 as a server error.
+) -> JobStatus:
     await _require_datasource_access(current_user, datasource_id)
-    try:
-        result = await service.run_discovery(
-            datasource_id=datasource_id,
-            schema_name=payload.schema_name,
-            tenant_id=current_user["tenant_id"],
-            db=db,
-        )
-        return DiscoveryResponse(**result)
-    except Exception as exc:
-        # Log the traceback server-side; return a short, generic message
-        # to the client rather than exposing internals.
-        logger.exception("Discovery run failed for ds=%s schema=%s",
-                         datasource_id, payload.schema_name)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Discovery run failed: {exc.__class__.__name__}. See server logs for details.",
-        )
+    job = await async_jobs.get_job(
+        job_id=job_id, tenant_id=current_user["tenant_id"], db=db,
+    )
+    # One 404 for every miss (absent, other tenant, other datasource, wrong
+    # job type) so the response never distinguishes "not yours" from
+    # "not there".
+    if (
+        job is None
+        or job.job_type != async_jobs.JOB_SCHEMA_DISCOVERY
+        or not async_jobs.same_datasource(job.datasource_id, datasource_id)
+    ):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Discovery job not found")
+    return job
 
 
 @router.get(

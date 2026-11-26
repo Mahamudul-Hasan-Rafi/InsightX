@@ -699,10 +699,33 @@ class Settings(BaseSettings):
     narrative_show_review_caveats: bool = False
     narrative_show_data_quality_caveats: bool = False
 
-    # HTTP timeout for Ollama calls (seconds).
-    # Local 7B models on consumer GPUs take ~10-30s.
-    # 13B models may need 60-120s on CPU.
-    ollama_timeout_seconds: int = 120
+    # ── Provider HTTP timeouts (seconds) ─────────────────────────────────────
+    #
+    # TWO settings, because generation and embedding fail for opposite reasons
+    # and one number cannot serve both:
+    #
+    #   GENERATION  one prompt -> one response, and it cannot be split up. A
+    #               30B model on CPU legitimately needs minutes for a single
+    #               answer, so this must be generous. It is a ceiling, not a
+    #               delay — a healthy call still returns immediately.
+    #
+    #   EMBEDDING   always chunked (llm_factory.embed_documents_batched(), 64
+    #               documents per request), so one request's cost is bounded
+    #               however large the schema is. Keeping this TIGHT is the
+    #               whole point: it makes a wedged embedding host fail fast
+    #               instead of holding an indexing request open for minutes.
+    #
+    # These were a single setting until the code-domain and Schema Discovery
+    # indexing timeouts, where raising the shared value high enough to survive
+    # one huge embed call also made every stalled chat generation hang just as
+    # long. Splitting them removes that trade-off.
+    #
+    # Local 7B models on consumer GPUs take ~10-30s; 13B may need 60-120s on CPU.
+    ollama_timeout_seconds: int = 300
+    # Applies to BOTH embedding providers (Ollama and OpenRouter), hence the
+    # provider-neutral name — unlike ollama_timeout_seconds, which is Ollama's
+    # generation client only.
+    embed_timeout_seconds: int = 120
 
     # ── M9 — OpenRouter (cloud provider) ─────────────────────────────────────
     #

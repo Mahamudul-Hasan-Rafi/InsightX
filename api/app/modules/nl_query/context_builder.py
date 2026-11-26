@@ -95,7 +95,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clearance import Clearance
 from app.core.config import settings
-from app.core.llm_factory import get_embed_fingerprint, get_embeddings
+from app.core.llm_factory import embed_documents_batched, get_embed_fingerprint, get_embeddings
 from app.modules.nl_query import column_pruner
 # Section registry for the SQL prompt. Imported lazily-safe: prompt_layout
 # has no imports of its own beyond typing, so this cannot cycle back here.
@@ -808,21 +808,27 @@ async def index_schema(
     ]
     skipped_unchanged = len(table_names) - len(pending)
 
-    # ── 5. Batch embed the changed documents in a single Ollama call ──────────
+    # ── 5. Embed the changed documents in bounded batches ────────────────────
     # M9 — factory picks the tenant's chosen embed model + base_url.
     vectors: list[list[float]] = []
     heading_vectors: list[list[float]] = []
     headings: list[str] = []
     if pending:
         embedder = await get_embeddings(tenant_id=tenant_id, db=db)
-        # The heading is embedded SEPARATELY, in the same batch call — see
-        # rank_fusion(). One call, documents first then headings, so the
-        # provider round trip is unchanged.
+        # The heading is embedded SEPARATELY, in the same job list — see
+        # rank_fusion(). Documents first, then headings; `refreshed` below is
+        # keyed by (table, channel), so the split across batches is invisible
+        # to the caller as long as order is preserved (it is).
         headings = [desired_headings[name] for name, _ in pending]
         jobs = [(name, "document", doc) for name, doc in pending if name in document_dirty]
         jobs += [(name, "identity", desired_headings[name]) for name, _ in pending if name in identity_dirty]
         try:
-            embedded = await embedder.aembed_documents([item[2] for item in jobs])
+            # Batched — see llm_factory.embed_documents_batched(). This is up
+            # to TWO documents per table (document + heading) for the whole
+            # schema, so one request had to embed the lot inside
+            # settings.embed_timeout_seconds; past a few hundred tables that
+            # aborted the entire index.
+            embedded = await embed_documents_batched(embedder, [item[2] for item in jobs])
             if len(embedded) != len(jobs) or any(len(v) != 1024 for v in embedded):
                 raise ValueError("embedding provider returned invalid dimensions/count")
             refreshed = {(name, channel): vector for (name, channel, _), vector in zip(jobs, embedded)}

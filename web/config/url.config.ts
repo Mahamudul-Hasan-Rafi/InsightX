@@ -780,11 +780,20 @@ export const getKGHealth = `${baseURL}/api/v1/knowledge-graph/health`;
 
 /**
  * POST run the discovery pipeline for a schema. Body: { schema_name: string }.
- * Long-running (batch embedding + per-candidate live-data verification) —
- * expect several minutes on a large schema.
+ * Returns 202 with a job id -- the run itself happens in a BackgroundTask.
+ * Poll getKGDiscoverJob for progress and the final summary; see
+ * web/lib/utils/job.utils.ts and api/app/core/async_jobs.py.
  */
 export const postKGDiscover = (datasourceId: string) =>
   `${baseURL}/api/v1/knowledge-graph/${datasourceId}/discover`;
+
+/**
+ * GET the status of a discovery run started by postKGDiscover. Terminal when
+ * `terminal` is true, at which point `result` holds the same summary the
+ * endpoint used to return synchronously (or `error` holds the reason).
+ */
+export const getKGDiscoverJob = (datasourceId: string, jobId: string) =>
+  `${baseURL}/api/v1/knowledge-graph/${datasourceId}/jobs/${encodeURIComponent(jobId)}`;
 
 /**
  * GET one page of the human review queue — value-overlap-verified candidates
@@ -909,9 +918,16 @@ export const postGenerateCodeLookupRows = (datasourceId: string, sourceId: strin
 export const deleteCodeLookupRowAnnotation = (datasourceId: string, sourceId: string, rowKeyHash: string) =>
   `${codeLookupRowAnnotations(datasourceId, sourceId)}/${encodeURIComponent(rowKeyHash)}`;
 
-/** POST read every declared source from the target DB and embed changed domains. */
+/**
+ * POST read every declared source from the target DB and embed changed domains.
+ * Returns 202 with a job id; poll getCodeDomainIndexJob for the outcome.
+ */
 export const postIndexCodeDomains = (datasourceId: string, schemaName: string) =>
   `${baseURL}/api/v1/code-domains/${datasourceId}/index?schema_name=${encodeURIComponent(schemaName)}`;
+
+/** GET the status of an index run started by postIndexCodeDomains. */
+export const getCodeDomainIndexJob = (datasourceId: string, jobId: string) =>
+  `${baseURL}/api/v1/code-domains/${datasourceId}/jobs/${encodeURIComponent(jobId)}`;
 
 /**
  * GET paginated domain catalog. `fullValues` returns every value of each

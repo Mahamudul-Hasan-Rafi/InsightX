@@ -50,6 +50,7 @@ import {
   postIndexCodeDomains,
   postProposeDomainLabel,
   postRejectDomainLabel,
+  getCodeDomainIndexJob,
 } from "@/config/url.config";
 import { useCodeLookupSources } from "@/lib/hooks/useCodeLookups";
 import type { DatasourceRecord } from "@/lib/types/interface/features/datasource.interface";
@@ -62,6 +63,7 @@ import type {
   IndexCodeDomainsResult,
 } from "@/lib/types/interface/features/codeDomain.interface";
 import { del, get, post } from "@/lib/utils/fetch.utils";
+import { pollJob, type JobAccepted } from "@/lib/utils/job.utils";
 import { toast } from "@/lib/utils/toast.utils";
 
 interface Props {
@@ -103,16 +105,33 @@ export default function CodeDomainsTab({ source, schema, lookup, onLookupChange,
   const [lastIndex, setLastIndex] = useState<IndexCodeDomainsResult | null>(null);
   // Bumped after an index so the expanded structure sections refetch.
   const [indexRun, setIndexRun] = useState(0);
-  const { trigger: runIndex, isMutating: indexing } = useSWRMutation<IndexCodeDomainsResult, Error, string>(
+  // The POST returns 202 as soon as the job row is committed, so isMutating
+  // only covers starting the run. `indexPolling` is what keeps the button
+  // disabled for the run itself -- without it the button would re-enable
+  // instantly while indexing was still going.
+  const [indexPolling, setIndexPolling] = useState(false);
+  const [indexProgress, setIndexProgress] = useState<string | null>(null);
+  const { trigger: runIndex, isMutating: startingIndex } = useSWRMutation<JobAccepted, Error, string>(
     postIndexCodeDomains(source.id, schema),
-    // Reading a ~10k-row lookup table over a VPN plus one embedding batch can
-    // take a while; give it the same generous budget as schema discovery.
-    (url) => post(url, undefined, { timeoutMs: 10 * 60 * 1000 }),
+    // No timeoutMs override any more: this request only starts the job, so the
+    // default 20s ceiling is generous. The run itself has no deadline now.
+    (url) => post(url, undefined),
   );
+  const indexing = startingIndex || indexPolling;
 
   async function handleIndex() {
+    setIndexProgress(null);
+    setIndexPolling(true);
     try {
-      const result = await runIndex();
+      const accepted = await runIndex();
+      if (accepted.reused) {
+        toast.info("An index run was already in progress for this schema — watching that one.");
+      }
+      const result = await pollJob<IndexCodeDomainsResult>(
+        (jobId) => getCodeDomainIndexJob(source.id, jobId),
+        accepted.job_id,
+        setIndexProgress,
+      );
       setLastIndex(result);
       if (result.errors.length) {
         toast.error(`Indexed with ${result.errors.length} error(s) — see details below.`);
@@ -125,6 +144,9 @@ export default function CodeDomainsTab({ source, schema, lookup, onLookupChange,
       await mutateSources();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Indexing failed.");
+    } finally {
+      setIndexPolling(false);
+      setIndexProgress(null);
     }
   }
 
@@ -205,7 +227,7 @@ export default function CodeDomainsTab({ source, schema, lookup, onLookupChange,
                 }
               >
                 {indexing ? <Spinner size={12} /> : <Icon name="refresh" size={14} />}
-                {indexing ? " Indexing…" : "Index code annotations"}
+                {indexing ? ` ${indexProgress ?? "Indexing…"}` : "Index code annotations"}
               </button>
             )}
           </div>

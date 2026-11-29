@@ -1,0 +1,2214 @@
+{
+  "generated_at": "2026-11-29T11:50:09.330412+00:00",
+  "suite": "bird_financial",
+  "datasource": "Benchmark BIRD financial (bench_bird_financial)",
+  "evaluation_target": {
+    "datasource_id": "ad5faaf5-ce77-4098-83f9-cec2884e5b90",
+    "datasource_name": "Benchmark BIRD financial",
+    "tenant": "InsightX",
+    "schema": "bench_bird_financial",
+    "engine": "postgresql",
+    "embedding_model": "ollama:snowflake-arctic-embed2:latest",
+    "sql_model": "z-ai/glm-5.3-flash",
+    "model_config_fingerprint": "8ed8cd4640d6a6a5e6f4e749fde3a6e3c33d595f81100acfcfa61ae4d2f0991c",
+    "metadata_fingerprint": "034a4f671df53bb3a7b4b17c567c8ee83d35c2b01ad6fc2659aada82d0626d63",
+    "table_index_fingerprint": "b648212f6ee8b397ead3835deea2d3a089231014e0be7271777ba13467844ee6",
+    "column_index_fingerprint": null,
+    "representation_config": {
+      "normalized_table_identity": true,
+      "m3_column_index": true,
+      "hybrid": true,
+      "lexical_or": true,
+      "column_pruning": true
+    },
+    "coverage": {}
+  },
+  "sql_model": "z-ai/glm-5.3-flash",
+  "sql_client": "_ReasoningAwareChatOpenAI",
+  "effective_temperature": 0.0,
+  "prompt_layout": "context_v3",
+  "pipeline_mode": "sql_only",
+  "repeat": 3,
+  "retrieval_only": false,
+  "retrieval": {
+    "table_recall@5": 0.9375,
+    "table_recall@5__n": 12,
+    "table_recall@8": 1.0,
+    "table_recall@8__n": 12,
+    "table_recall@12": 1.0,
+    "table_recall@12__n": 12,
+    "column_retrieval_recall@5": null,
+    "column_retrieval_recall@5__n": 0,
+    "column_retrieval_recall@10": null,
+    "column_retrieval_recall@10__n": 0,
+    "column_retrieval_recall@20": null,
+    "column_retrieval_recall@20__n": 0,
+    "column_mrr": null,
+    "column_mrr__n": 0,
+    "table_mrr": 0.6408,
+    "table_mrr__n": 12,
+    "selected_recall": 1.0,
+    "selected_recall__n": 12,
+    "column_recall": 1.0,
+    "column_recall__n": 12,
+    "bridge_recall": 1.0,
+    "bridge_recall__n": 11,
+    "candidate_precision": 0.3333,
+    "candidate_precision__n": 12,
+    "prompt_chars": 43272.25,
+    "prompt_chars__n": 12
+  },
+  "totals": {
+    "cases_run": 12,
+    "scored": 12,
+    "passed": 6,
+    "accuracy": 50.0,
+    "lenient_accuracy": 50.0,
+    "partial": 0,
+    "value_accuracy": 50.0,
+    "value_scored": 12,
+    "caveat_accuracy": 0.0,
+    "caveat_scored": 0
+  },
+  "repeat_stats": {
+    "trials": 3,
+    "per_trial": [
+      50.0,
+      41.67,
+      50.0
+    ],
+    "mean": 47.22,
+    "min": 41.67,
+    "max": 50.0,
+    "noise_floor_pp": 8.33,
+    "unstable_cases": [
+      "B0089",
+      "B0093",
+      "B0169"
+    ]
+  },
+  "by_category": {
+    "moderate": {
+      "total": 4,
+      "passed": 3,
+      "accuracy": 75.0
+    },
+    "simple": {
+      "total": 4,
+      "passed": 3,
+      "accuracy": 75.0
+    },
+    "challenging": {
+      "total": 4,
+      "passed": 0,
+      "accuracy": 0.0
+    }
+  },
+  "outcomes": {
+    "PASS": 6,
+    "FAIL_ROWS": 6
+  },
+  "grades": {
+    "PASS": 6,
+    "EXEC_OK_VALUES_WRONG": 6
+  },
+  "failure_layers": {
+    "unrequested_filter": 4,
+    "generation_reasoning": 2
+  },
+  "latency_s": {
+    "p50": 8.13,
+    "p95": 28.26,
+    "max": 28.26
+  },
+  "divergence_from_human_baseline": [],
+  "reference_drift": [],
+  "records": [
+    {
+      "case_id": "B0089",
+      "category": "moderate",
+      "baseline_grade": "NA",
+      "tags": [
+        "bird-89",
+        "financial",
+        "evidence"
+      ],
+      "grade_kind": "values",
+      "outcome": "PASS",
+      "partial": false,
+      "grade": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 1,
+      "actual_rows": 1,
+      "golden_cols": 1,
+      "actual_cols": 1,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 8.039,
+      "generated_sql": "SELECT\n  COUNT(DISTINCT a.account_id) AS account_count\nFROM bench_bird_financial.account AS a\nJOIN bench_bird_financial.district AS d\n  ON d.district_id = a.district_id\nWHERE\n  a.frequency = 'POPLATEK PO OBRATU' AND UPPER(d.a3) = UPPER('East Bohemia')",
+      "selected_tables": [
+        "district",
+        "trans",
+        "account",
+        "order",
+        "disp",
+        "loan",
+        "card",
+        "client"
+      ],
+      "n_selected_tables": 8,
+      "trials": 3,
+      "stability": 0.67,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "FAIL_ROWS"
+      ],
+      "trial_sql": [
+        "SELECT COUNT(DISTINCT a.account_id) AS account_count FROM bench_bird_financial.account AS a JOIN bench_bird_financial.district AS d ON d.district_id = a.district_id WHERE a.frequency = 'POPLATEK PO OBRATU' AND UPPER(d.a3) = UPPER('East Bohemia')",
+        "SELECT COUNT(a.account_id) AS account_count FROM bench_bird_financial.account AS a JOIN bench_bird_financial.district AS d ON d.district_id = a.district_id WHERE a.frequency = 'POPLATEK PO OBRATU' AND UPPER(d.a3) = UPPER('East Bohemia')",
+        "SELECT COUNT(*) AS account_count FROM bench_bird_financial.account AS a JOIN bench_bird_financial.district AS d ON d.district_id = a.district_id WHERE a.frequency = 'POPLATEK PO OBRATU' AND d.a3 = 'East Bohemia'"
+      ],
+      "trial_details": [
+        "",
+        "",
+        "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ"
+      ],
+      "flips": 1,
+      "critic_verdict": "pass",
+      "critic_issues": [],
+      "data_quality_caveats": [],
+      "join_trace": [
+        {
+          "from_table": "account",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "498a5724-9d40-4c77-b19e-64eebb324af6",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "client",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "08ae5fc9-27fa-4130-ae95-fcdf42fa121d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "trans",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "a3b49116-84f1-4ab7-9c73-684a85d9564e",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "order",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "8facda53-c115-4328-9986-94b362379a3d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "disp",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "708cc9b8-5327-42c4-84a6-465e3b2f879c",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "loan",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "69f3b127-c6f2-4be0-9c17-9780b4a19c9d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "card",
+          "from_column": "disp_id",
+          "to_table": "disp",
+          "to_column": "disp_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "837f65a8-5e1c-424a-aa22-a91671f6ab68",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "disp",
+          "from_column": "client_id",
+          "to_table": "client",
+          "to_column": "client_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "6db05f05-c0ae-4034-9ea5-45cdf826b3b7",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        }
+      ],
+      "retrieval": {
+        "table_recall@5": 1.0,
+        "table_recall@8": 1.0,
+        "table_recall@12": 1.0,
+        "table_mrr": 0.6666666666666666,
+        "selected_recall": 1.0,
+        "column_recall": 1.0,
+        "bridge_recall": 1.0,
+        "candidate_precision": 0.25,
+        "prompt_chars": 42661,
+        "gold_tables": [
+          "ACCOUNT",
+          "DISTRICT"
+        ],
+        "gold_table_ranks": {
+          "ACCOUNT": 3,
+          "DISTRICT": 1
+        },
+        "missing_tables": [],
+        "code_domain_hits": [],
+        "code_row_hits": [],
+        "resolved_terms": [],
+        "appended_tables": []
+      },
+      "reference_drift": "",
+      "failure_layer": null
+    },
+    {
+      "case_id": "B0090",
+      "category": "simple",
+      "baseline_grade": "NA",
+      "tags": [
+        "bird-90",
+        "financial",
+        "evidence"
+      ],
+      "grade_kind": "values",
+      "outcome": "FAIL_ROWS",
+      "partial": false,
+      "grade": "EXEC_OK_VALUES_WRONG",
+      "match_unordered": false,
+      "match_ordered": false,
+      "golden_rows": 1,
+      "actual_rows": 1,
+      "golden_cols": 1,
+      "actual_cols": 1,
+      "detail": "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ",
+      "pipeline_error": "",
+      "elapsed_s": 6.472,
+      "generated_sql": "SELECT\n  COUNT(DISTINCT a.account_id) AS eligible_accounts\nFROM bench_bird_financial.account AS a\nJOIN bench_bird_financial.district AS d\n  ON d.district_id = a.district_id\nJOIN bench_bird_financial.disp AS dp\n  ON dp.account_id = a.account_id\nWHERE\n  UPPER(d.a3) = UPPER('Prague') AND dp.type = 'OWNER'",
+      "selected_tables": [
+        "district",
+        "loan",
+        "account",
+        "trans",
+        "disp",
+        "order",
+        "client",
+        "card"
+      ],
+      "n_selected_tables": 8,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "FAIL_ROWS",
+        "FAIL_ROWS",
+        "FAIL_ROWS"
+      ],
+      "trial_sql": [
+        "SELECT COUNT(DISTINCT a.account_id) AS eligible_accounts FROM bench_bird_financial.account AS a JOIN bench_bird_financial.district AS d ON d.district_id = a.district_id JOIN bench_bird_financial.disp AS dp ON dp.account_id = a.account_id WHERE UPPER(d.a3) = UPPER('Prague') AND dp.type = 'OWNER'",
+        "SELECT COUNT(DISTINCT a.account_id) AS eligible_accounts FROM bench_bird_financial.account AS a JOIN bench_bird_financial.district AS d ON d.district_id = a.district_id JOIN bench_bird_financial.disp AS dp ON dp.account_id = a.account_id WHERE UPPER(d.a3) = UPPER('Prague') AND dp.type = 'OWNER'",
+        "SELECT COUNT(a.account_id) AS eligible_accounts FROM bench_bird_financial.account AS a JOIN bench_bird_financial.district AS d ON d.district_id = a.district_id WHERE UPPER(d.a3) = UPPER('Prague') AND NOT EXISTS( SELECT 1 FROM bench_bird_financial.loan AS l WHERE l.account_id = a.account_id )"
+      ],
+      "trial_details": [
+        "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ",
+        "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ",
+        "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ"
+      ],
+      "flips": 0,
+      "critic_verdict": "pass",
+      "critic_issues": [],
+      "data_quality_caveats": [],
+      "join_trace": [
+        {
+          "from_table": "account",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "498a5724-9d40-4c77-b19e-64eebb324af6",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "client",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "08ae5fc9-27fa-4130-ae95-fcdf42fa121d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "loan",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "69f3b127-c6f2-4be0-9c17-9780b4a19c9d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "trans",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "a3b49116-84f1-4ab7-9c73-684a85d9564e",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "disp",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "708cc9b8-5327-42c4-84a6-465e3b2f879c",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "order",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "8facda53-c115-4328-9986-94b362379a3d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "disp",
+          "from_column": "client_id",
+          "to_table": "client",
+          "to_column": "client_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "6db05f05-c0ae-4034-9ea5-45cdf826b3b7",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "card",
+          "from_column": "disp_id",
+          "to_table": "disp",
+          "to_column": "disp_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "837f65a8-5e1c-424a-aa22-a91671f6ab68",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        }
+      ],
+      "retrieval": {
+        "table_recall@5": 1.0,
+        "table_recall@8": 1.0,
+        "table_recall@12": 1.0,
+        "table_mrr": 0.611111111111111,
+        "selected_recall": 1.0,
+        "column_recall": 1.0,
+        "bridge_recall": 1.0,
+        "candidate_precision": 0.375,
+        "prompt_chars": 42042,
+        "gold_tables": [
+          "ACCOUNT",
+          "DISTRICT",
+          "LOAN"
+        ],
+        "gold_table_ranks": {
+          "ACCOUNT": 3,
+          "DISTRICT": 1,
+          "LOAN": 2
+        },
+        "missing_tables": [],
+        "code_domain_hits": [],
+        "code_row_hits": [],
+        "resolved_terms": [],
+        "appended_tables": []
+      },
+      "reference_drift": "",
+      "failure_layer": "unrequested_filter"
+    },
+    {
+      "case_id": "B0091",
+      "category": "simple",
+      "baseline_grade": "NA",
+      "tags": [
+        "bird-91",
+        "financial",
+        "evidence"
+      ],
+      "grade_kind": "values",
+      "outcome": "PASS",
+      "partial": false,
+      "grade": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 1,
+      "actual_rows": 1,
+      "golden_cols": 1,
+      "actual_cols": 3,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 7.729,
+      "generated_sql": "SELECT\n  AVG(a12) AS avg_unemployment_1995,\n  AVG(a13) AS avg_unemployment_1996,\n  CASE WHEN AVG(a13) > AVG(a12) THEN '1996' ELSE '1995' END AS higher_year\nFROM bench_bird_financial.district",
+      "selected_tables": [
+        "district",
+        "loan",
+        "account",
+        "card",
+        "trans",
+        "disp",
+        "order",
+        "client"
+      ],
+      "n_selected_tables": 8,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ],
+      "trial_sql": [
+        "SELECT AVG(a12) AS avg_unemployment_1995, AVG(a13) AS avg_unemployment_1996, CASE WHEN AVG(a13) > AVG(a12) THEN '1996' ELSE '1995' END AS higher_year FROM bench_bird_financial.district",
+        "SELECT AVG(a12) AS avg_unemployment_1995, AVG(a13) AS avg_unemployment_1996, CASE WHEN AVG(a13) > AVG(a12) THEN '1996' ELSE '1995' END AS higher_year FROM bench_bird_financial.district",
+        "SELECT AVG(a12) AS avg_unemployment_1995, AVG(a13) AS avg_unemployment_1996, CASE WHEN AVG(a13) > AVG(a12) THEN '1996' ELSE '1995' END AS higher_year FROM bench_bird_financial.district"
+      ],
+      "trial_details": [
+        "",
+        "",
+        ""
+      ],
+      "flips": 0,
+      "critic_verdict": "pass",
+      "critic_issues": [],
+      "data_quality_caveats": [],
+      "join_trace": [
+        {
+          "from_table": "account",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "498a5724-9d40-4c77-b19e-64eebb324af6",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "client",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "08ae5fc9-27fa-4130-ae95-fcdf42fa121d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "loan",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "69f3b127-c6f2-4be0-9c17-9780b4a19c9d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "trans",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "a3b49116-84f1-4ab7-9c73-684a85d9564e",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "disp",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "708cc9b8-5327-42c4-84a6-465e3b2f879c",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "order",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "8facda53-c115-4328-9986-94b362379a3d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "card",
+          "from_column": "disp_id",
+          "to_table": "disp",
+          "to_column": "disp_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "837f65a8-5e1c-424a-aa22-a91671f6ab68",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "disp",
+          "from_column": "client_id",
+          "to_table": "client",
+          "to_column": "client_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "6db05f05-c0ae-4034-9ea5-45cdf826b3b7",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        }
+      ],
+      "retrieval": {
+        "table_recall@5": 1.0,
+        "table_recall@8": 1.0,
+        "table_recall@12": 1.0,
+        "table_mrr": 1.0,
+        "selected_recall": 1.0,
+        "column_recall": 1.0,
+        "bridge_recall": null,
+        "candidate_precision": 0.125,
+        "prompt_chars": 42207,
+        "gold_tables": [
+          "DISTRICT"
+        ],
+        "gold_table_ranks": {
+          "DISTRICT": 1
+        },
+        "missing_tables": [],
+        "code_domain_hits": [],
+        "code_row_hits": [],
+        "resolved_terms": [],
+        "appended_tables": []
+      },
+      "reference_drift": "",
+      "failure_layer": null
+    },
+    {
+      "case_id": "B0092",
+      "category": "simple",
+      "baseline_grade": "NA",
+      "tags": [
+        "bird-92",
+        "financial",
+        "evidence"
+      ],
+      "grade_kind": "values",
+      "outcome": "PASS",
+      "partial": false,
+      "grade": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 1,
+      "actual_rows": 1,
+      "golden_cols": 1,
+      "actual_cols": 1,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 10.12,
+      "generated_sql": "SELECT\n  COUNT(DISTINCT d.district_id) AS num_districts\nFROM bench_bird_financial.district AS d\nJOIN bench_bird_financial.client AS c\n  ON c.district_id = d.district_id\nWHERE\n  c.gender = 'F' AND d.a11 > 6000 AND d.a11 < 10000",
+      "selected_tables": [
+        "client",
+        "district",
+        "account",
+        "card",
+        "trans",
+        "order",
+        "loan",
+        "disp"
+      ],
+      "n_selected_tables": 8,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ],
+      "trial_sql": [
+        "SELECT COUNT(DISTINCT d.district_id) AS num_districts FROM bench_bird_financial.district AS d JOIN bench_bird_financial.client AS c ON c.district_id = d.district_id WHERE c.gender = 'F' AND d.a11 > 6000 AND d.a11 < 10000",
+        "SELECT COUNT(DISTINCT d.district_id) AS num_districts FROM bench_bird_financial.district AS d JOIN bench_bird_financial.client AS c ON c.district_id = d.district_id WHERE c.gender = 'F' AND d.a11 > 6000 AND d.a11 < 10000",
+        "SELECT COUNT(DISTINCT d.district_id) AS num_districts FROM bench_bird_financial.district AS d JOIN bench_bird_financial.client AS c ON c.district_id = d.district_id WHERE c.gender = 'F' AND d.a11 > 6000 AND d.a11 < 10000"
+      ],
+      "trial_details": [
+        "",
+        "",
+        ""
+      ],
+      "flips": 0,
+      "critic_verdict": "advisory",
+      "critic_issues": [
+        "Missing computation of female average salary; query only checks district average salary and existence of a female client."
+      ],
+      "data_quality_caveats": [],
+      "join_trace": [
+        {
+          "from_table": "client",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "08ae5fc9-27fa-4130-ae95-fcdf42fa121d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "disp",
+          "from_column": "client_id",
+          "to_table": "client",
+          "to_column": "client_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "6db05f05-c0ae-4034-9ea5-45cdf826b3b7",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "account",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "498a5724-9d40-4c77-b19e-64eebb324af6",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "trans",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "a3b49116-84f1-4ab7-9c73-684a85d9564e",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "order",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "8facda53-c115-4328-9986-94b362379a3d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "loan",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "69f3b127-c6f2-4be0-9c17-9780b4a19c9d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "disp",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "708cc9b8-5327-42c4-84a6-465e3b2f879c",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "card",
+          "from_column": "disp_id",
+          "to_table": "disp",
+          "to_column": "disp_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "837f65a8-5e1c-424a-aa22-a91671f6ab68",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        }
+      ],
+      "retrieval": {
+        "table_recall@5": 1.0,
+        "table_recall@8": 1.0,
+        "table_recall@12": 1.0,
+        "table_mrr": 0.75,
+        "selected_recall": 1.0,
+        "column_recall": 1.0,
+        "bridge_recall": 1.0,
+        "candidate_precision": 0.25,
+        "prompt_chars": 44132,
+        "gold_tables": [
+          "CLIENT",
+          "DISTRICT"
+        ],
+        "gold_table_ranks": {
+          "CLIENT": 1,
+          "DISTRICT": 2
+        },
+        "missing_tables": [],
+        "code_domain_hits": [],
+        "code_row_hits": [],
+        "resolved_terms": [],
+        "appended_tables": []
+      },
+      "reference_drift": "",
+      "failure_layer": null
+    },
+    {
+      "case_id": "B0093",
+      "category": "moderate",
+      "baseline_grade": "NA",
+      "tags": [
+        "bird-93",
+        "financial",
+        "evidence"
+      ],
+      "grade_kind": "values",
+      "outcome": "PASS",
+      "partial": false,
+      "grade": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 1,
+      "actual_rows": 1,
+      "golden_cols": 1,
+      "actual_cols": 1,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 5.751,
+      "generated_sql": "SELECT\n  COUNT(DISTINCT c.client_id) AS male_customers\nFROM bench_bird_financial.client AS c\nJOIN bench_bird_financial.district AS d\n  ON d.district_id = c.district_id\nWHERE\n  c.gender = 'M' AND UPPER(d.a3) = UPPER('North Bohemia') AND d.a11 > 8000",
+      "selected_tables": [
+        "client",
+        "district",
+        "account",
+        "trans",
+        "loan",
+        "order",
+        "card",
+        "disp"
+      ],
+      "n_selected_tables": 8,
+      "trials": 3,
+      "stability": 0.67,
+      "trial_outcomes": [
+        "PASS",
+        "FAIL_ROWS",
+        "PASS"
+      ],
+      "trial_sql": [
+        "SELECT COUNT(DISTINCT c.client_id) AS male_customers FROM bench_bird_financial.client AS c JOIN bench_bird_financial.district AS d ON d.district_id = c.district_id WHERE c.gender = 'M' AND UPPER(d.a3) = UPPER('North Bohemia') AND d.a11 > 8000",
+        "SELECT COUNT(DISTINCT c.client_id) AS male_customers FROM bench_bird_financial.client AS c JOIN bench_bird_financial.district AS d ON d.district_id = c.district_id WHERE c.gender = 'M' AND d.a3 = 'Severocesky' AND d.a11 > 8000",
+        "SELECT COUNT(DISTINCT c.client_id) AS male_customers FROM bench_bird_financial.client AS c JOIN bench_bird_financial.district AS d ON d.district_id = c.district_id WHERE c.gender = 'M' AND UPPER(d.a3) = UPPER('North Bohemia') AND d.a11 > 8000"
+      ],
+      "trial_details": [
+        "",
+        "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ",
+        ""
+      ],
+      "flips": 1,
+      "critic_verdict": "pass",
+      "critic_issues": [],
+      "data_quality_caveats": [],
+      "join_trace": [
+        {
+          "from_table": "client",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "08ae5fc9-27fa-4130-ae95-fcdf42fa121d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "disp",
+          "from_column": "client_id",
+          "to_table": "client",
+          "to_column": "client_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "6db05f05-c0ae-4034-9ea5-45cdf826b3b7",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "account",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "498a5724-9d40-4c77-b19e-64eebb324af6",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "trans",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "a3b49116-84f1-4ab7-9c73-684a85d9564e",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "loan",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "69f3b127-c6f2-4be0-9c17-9780b4a19c9d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "order",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "8facda53-c115-4328-9986-94b362379a3d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "disp",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "708cc9b8-5327-42c4-84a6-465e3b2f879c",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "card",
+          "from_column": "disp_id",
+          "to_table": "disp",
+          "to_column": "disp_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "837f65a8-5e1c-424a-aa22-a91671f6ab68",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        }
+      ],
+      "retrieval": {
+        "table_recall@5": 1.0,
+        "table_recall@8": 1.0,
+        "table_recall@12": 1.0,
+        "table_mrr": 0.75,
+        "selected_recall": 1.0,
+        "column_recall": 1.0,
+        "bridge_recall": 1.0,
+        "candidate_precision": 0.25,
+        "prompt_chars": 43534,
+        "gold_tables": [
+          "CLIENT",
+          "DISTRICT"
+        ],
+        "gold_table_ranks": {
+          "CLIENT": 1,
+          "DISTRICT": 2
+        },
+        "missing_tables": [],
+        "code_domain_hits": [],
+        "code_row_hits": [],
+        "resolved_terms": [],
+        "appended_tables": []
+      },
+      "reference_drift": "",
+      "failure_layer": null
+    },
+    {
+      "case_id": "B0094",
+      "category": "challenging",
+      "baseline_grade": "NA",
+      "tags": [
+        "bird-94",
+        "financial",
+        "evidence"
+      ],
+      "grade_kind": "values",
+      "outcome": "FAIL_ROWS",
+      "partial": false,
+      "grade": "EXEC_OK_VALUES_WRONG",
+      "match_unordered": false,
+      "match_ordered": false,
+      "golden_rows": 1,
+      "actual_rows": 1,
+      "golden_cols": 2,
+      "actual_cols": 6,
+      "detail": "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ",
+      "pipeline_error": "",
+      "elapsed_s": 28.258,
+      "generated_sql": "WITH minmax AS (\n  SELECT\n    MIN(a11) AS min_sal,\n    MAX(a11) AS max_sal\n  FROM bench_bird_financial.district\n), low_district AS (\n  SELECT\n    d.district_id\n  FROM bench_bird_financial.district AS d\n  CROSS JOIN minmax AS m\n  WHERE\n    d.a11 = m.min_sal\n), oldest AS (\n  SELECT\n    MAX(c.birth_date) AS max_birth\n  FROM bench_bird_financial.client AS c\n  JOIN low_district AS ld\n    ON c.district_id = ld.district_id\n  WHERE\n    c.gender = 'F'\n)\nSELECT\n  d2.account_id AS account_number,\n  c.client_id,\n  c.birth_date,\n  dd.a2 AS district_name,\n  dd.a11 AS average_salary,\n  (\n    SELECT\n      max_sal - min_sal\n    FROM minmax\n  ) AS salary_gap\nFROM bench_bird_financial.client AS c\nJOIN low_district AS ld\n  ON c.district_id = ld.district_id\nJOIN oldest AS o\n  ON c.birth_date = o.max_birth\nJOIN bench_bird_financial.disp AS d2\n  ON d2.client_id = c.client_id\nJOIN bench_bird_financial.district AS dd\n  ON dd.district_id = c.district_id\nWHERE\n  c.gender = 'F'\nORDER BY\n  d2.account_id",
+      "selected_tables": [
+        "account",
+        "client",
+        "district",
+        "order",
+        "trans",
+        "disp",
+        "loan",
+        "card"
+      ],
+      "n_selected_tables": 8,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "FAIL_ROWS",
+        "FAIL_ROWS",
+        "FAIL_ROWS"
+      ],
+      "trial_sql": [
+        "WITH minmax AS ( SELECT MIN(a11) AS min_sal, MAX(a11) AS max_sal FROM bench_bird_financial.district ), low_district AS ( SELECT d.district_id FROM bench_bird_financial.district AS d CROSS JOIN minmax AS m WHERE d.a11 = m.min_sal ), oldest AS ( SELECT MAX(c.birth_date) AS max_birth FROM bench_bird_financial.client AS c JOIN low_district AS ld ON c.district_id = ld.district_id WHERE c.gender = 'F' ) SELECT d2.account_id AS account_number, c.client_id, c.birth_date, dd.a2 AS district_name, dd.a11 AS average_salary, ( SELECT max_sal - min_sal FROM minmax ) AS salary_gap FROM bench_bird_financial.client AS c JOIN low_district AS ld ON c.district_id = ld.district_id JOIN oldest AS o ON c.birth_date = o.max_birth JOIN bench_bird_financial.disp AS d2 ON d2.client_id = c.client_id JOIN bench_bird_financial.district AS dd ON dd.district_id = c.district_id WHERE c.gender = 'F' ORDER BY d2.account_id",
+        "SELECT d.client_id, c.birth_date, a.account_id, dist.a11 AS avg_salary FROM bench_bird_financial.client AS c JOIN bench_bird_financial.disp AS d ON d.client_id = c.client_id JOIN bench_bird_financial.account AS a ON a.account_id = d.account_id JOIN bench_bird_financial.district AS dist ON dist.district_id = c.district_id WHERE c.gender = 'F' AND c.birth_date = ( SELECT MAX(c2.birth_date) FROM bench_bird_financial.client AS c2 WHERE c2.gender = 'F' ) AND dist.a11 = ( SELECT MIN(d2.a11) FROM bench_bird_financial.district AS d2 ) UNION ALL SELECT NULL, NULL, NULL, ( SELECT MAX(a11) FROM bench_bird_financial.district ) - ( SELECT MIN(a11) FROM bench_bird_financial.district ) AS salary_gap",
+        "SELECT c.client_id, d.a2 AS district_name, d.a11 AS average_salary, acc.account_id, ( SELECT MAX(a11) - MIN(a11) FROM bench_bird_financial.district ) AS salary_gap FROM bench_bird_financial.client AS c JOIN bench_bird_financial.district AS d ON c.district_id = d.district_id JOIN bench_bird_financial.disp AS dp ON dp.client_id = c.client_id JOIN bench_bird_financial.account AS acc ON acc.account_id = dp.account_id WHERE c.gender = 'F' AND c.birth_date = ( SELECT MIN(c2.birth_date) FROM bench_bird_financial.client AS c2 WHERE c2.gender = 'F' ) ORDER BY acc.account_id"
+      ],
+      "trial_details": [
+        "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ",
+        "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ",
+        "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ"
+      ],
+      "flips": 0,
+      "critic_verdict": "pass",
+      "critic_issues": [],
+      "data_quality_caveats": [],
+      "join_trace": [
+        {
+          "from_table": "account",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "498a5724-9d40-4c77-b19e-64eebb324af6",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "order",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "8facda53-c115-4328-9986-94b362379a3d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "trans",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "a3b49116-84f1-4ab7-9c73-684a85d9564e",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "disp",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "708cc9b8-5327-42c4-84a6-465e3b2f879c",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "loan",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "69f3b127-c6f2-4be0-9c17-9780b4a19c9d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "client",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "08ae5fc9-27fa-4130-ae95-fcdf42fa121d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "disp",
+          "from_column": "client_id",
+          "to_table": "client",
+          "to_column": "client_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "6db05f05-c0ae-4034-9ea5-45cdf826b3b7",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "card",
+          "from_column": "disp_id",
+          "to_table": "disp",
+          "to_column": "disp_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "837f65a8-5e1c-424a-aa22-a91671f6ab68",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        }
+      ],
+      "retrieval": {
+        "table_recall@5": 0.75,
+        "table_recall@8": 1.0,
+        "table_recall@12": 1.0,
+        "table_mrr": 0.5,
+        "selected_recall": 1.0,
+        "column_recall": 1.0,
+        "bridge_recall": 1.0,
+        "candidate_precision": 0.5,
+        "prompt_chars": 48125,
+        "gold_tables": [
+          "ACCOUNT",
+          "CLIENT",
+          "DISP",
+          "DISTRICT"
+        ],
+        "gold_table_ranks": {
+          "ACCOUNT": 1,
+          "CLIENT": 2,
+          "DISP": 6,
+          "DISTRICT": 3
+        },
+        "missing_tables": [],
+        "code_domain_hits": [],
+        "code_row_hits": [],
+        "resolved_terms": [],
+        "appended_tables": []
+      },
+      "reference_drift": "",
+      "failure_layer": "unrequested_filter"
+    },
+    {
+      "case_id": "B0095",
+      "category": "moderate",
+      "baseline_grade": "NA",
+      "tags": [
+        "bird-95",
+        "financial",
+        "evidence"
+      ],
+      "grade_kind": "values",
+      "outcome": "FAIL_ROWS",
+      "partial": false,
+      "grade": "EXEC_OK_VALUES_WRONG",
+      "match_unordered": false,
+      "match_ordered": false,
+      "golden_rows": 1,
+      "actual_rows": 1,
+      "golden_cols": 1,
+      "actual_cols": 4,
+      "detail": "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ",
+      "pipeline_error": "",
+      "elapsed_s": 16.801,
+      "generated_sql": "WITH youngest AS (\n  SELECT\n    client_id,\n    birth_date,\n    district_id\n  FROM bench_bird_financial.client\n  WHERE\n    birth_date = (\n      SELECT\n        MAX(birth_date)\n      FROM bench_bird_financial.client\n    )\n)\nSELECT\n  c.client_id,\n  c.birth_date,\n  d.a2 AS district_name,\n  d.a11 AS average_salary\nFROM youngest AS c\nJOIN bench_bird_financial.district AS d\n  ON d.district_id = c.district_id\nORDER BY\n  d.a11 DESC",
+      "selected_tables": [
+        "account",
+        "district",
+        "trans",
+        "client",
+        "disp",
+        "order",
+        "loan",
+        "card"
+      ],
+      "n_selected_tables": 8,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "FAIL_ROWS",
+        "FAIL_ROWS",
+        "FAIL_ROWS"
+      ],
+      "trial_sql": [
+        "WITH youngest AS ( SELECT client_id, birth_date, district_id FROM bench_bird_financial.client WHERE birth_date = ( SELECT MAX(birth_date) FROM bench_bird_financial.client ) ) SELECT c.client_id, c.birth_date, d.a2 AS district_name, d.a11 AS average_salary FROM youngest AS c JOIN bench_bird_financial.district AS d ON d.district_id = c.district_id ORDER BY d.a11 DESC",
+        "SELECT c.client_id, c.birth_date, d.a2 AS district_name, d.a11 AS average_salary FROM bench_bird_financial.client AS c JOIN bench_bird_financial.district AS d ON d.district_id = c.district_id WHERE c.birth_date = ( SELECT MAX(c2.birth_date) FROM bench_bird_financial.client AS c2 ) ORDER BY d.a11 DESC LIMIT 1",
+        "WITH top_salary_districts AS ( SELECT d.district_id, d.a11 FROM bench_bird_financial.district AS d WHERE d.a11 = ( SELECT MAX(d2.a11) FROM bench_bird_financial.district AS d2 ) ), youngest_clients AS ( SELECT c.client_id, c.birth_date, c.district_id FROM bench_bird_financial.client AS c WHERE c.district_id IN ( SELECT district_id FROM top_salary_districts ) AND c.birth_date = ( SELECT MAX(c2.birth_date) FROM bench_bird_financial.client AS c2 WHERE c2.district_id IN ( SELECT district_id FROM top_salary_districts ) ) ) SELECT DISTINCT a.account_id FROM bench_bird_financial.client AS c JOIN youngest_clients AS yc ON yc.client_id = c.client_id JOIN bench_bird_financial.disp AS dp ON dp.client_id = c.client_id JOIN bench_bird_financial.account AS a ON a.account_id = dp.account_id ORDER BY a.account_id"
+      ],
+      "trial_details": [
+        "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ",
+        "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ",
+        "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ"
+      ],
+      "flips": 0,
+      "critic_verdict": "advisory",
+      "critic_issues": [
+        "Missing filter for highest average salary"
+      ],
+      "data_quality_caveats": [],
+      "join_trace": [
+        {
+          "from_table": "account",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "498a5724-9d40-4c77-b19e-64eebb324af6",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "trans",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "a3b49116-84f1-4ab7-9c73-684a85d9564e",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "disp",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "708cc9b8-5327-42c4-84a6-465e3b2f879c",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "order",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "8facda53-c115-4328-9986-94b362379a3d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "loan",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "69f3b127-c6f2-4be0-9c17-9780b4a19c9d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "client",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "08ae5fc9-27fa-4130-ae95-fcdf42fa121d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "disp",
+          "from_column": "client_id",
+          "to_table": "client",
+          "to_column": "client_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "6db05f05-c0ae-4034-9ea5-45cdf826b3b7",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "card",
+          "from_column": "disp_id",
+          "to_table": "disp",
+          "to_column": "disp_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "837f65a8-5e1c-424a-aa22-a91671f6ab68",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        }
+      ],
+      "retrieval": {
+        "table_recall@5": 1.0,
+        "table_recall@8": 1.0,
+        "table_recall@12": 1.0,
+        "table_mrr": 0.4875,
+        "selected_recall": 1.0,
+        "column_recall": 1.0,
+        "bridge_recall": 1.0,
+        "candidate_precision": 0.5,
+        "prompt_chars": 47956,
+        "gold_tables": [
+          "ACCOUNT",
+          "CLIENT",
+          "DISP",
+          "DISTRICT"
+        ],
+        "gold_table_ranks": {
+          "ACCOUNT": 1,
+          "CLIENT": 4,
+          "DISP": 5,
+          "DISTRICT": 2
+        },
+        "missing_tables": [],
+        "code_domain_hits": [],
+        "code_row_hits": [],
+        "resolved_terms": [],
+        "appended_tables": []
+      },
+      "reference_drift": "",
+      "failure_layer": "generation_reasoning"
+    },
+    {
+      "case_id": "B0096",
+      "category": "simple",
+      "baseline_grade": "NA",
+      "tags": [
+        "bird-96",
+        "financial",
+        "evidence"
+      ],
+      "grade_kind": "values",
+      "outcome": "PASS",
+      "partial": false,
+      "grade": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 1,
+      "actual_rows": 1,
+      "golden_cols": 1,
+      "actual_cols": 1,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 6.582,
+      "generated_sql": "SELECT\n  COUNT(DISTINCT d.client_id) AS owner_count\nFROM bench_bird_financial.disp AS d\nJOIN bench_bird_financial.account AS a\n  ON a.account_id = d.account_id\nWHERE\n  d.type = 'OWNER' AND a.frequency = 'POPLATEK TYDNE'",
+      "selected_tables": [
+        "disp",
+        "trans",
+        "account",
+        "order",
+        "loan",
+        "card",
+        "client",
+        "district"
+      ],
+      "n_selected_tables": 8,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ],
+      "trial_sql": [
+        "SELECT COUNT(DISTINCT d.client_id) AS owner_count FROM bench_bird_financial.disp AS d JOIN bench_bird_financial.account AS a ON a.account_id = d.account_id WHERE d.type = 'OWNER' AND a.frequency = 'POPLATEK TYDNE'",
+        "SELECT COUNT(DISTINCT d.client_id) AS owner_count FROM bench_bird_financial.disp AS d JOIN bench_bird_financial.account AS a ON a.account_id = d.account_id WHERE d.type = 'OWNER' AND a.frequency = 'POPLATEK TYDNE'",
+        "SELECT COUNT(DISTINCT d.client_id) AS owner_count FROM bench_bird_financial.disp AS d JOIN bench_bird_financial.account AS a ON a.account_id = d.account_id WHERE d.type = 'OWNER' AND a.frequency = 'POPLATEK TYDNE'"
+      ],
+      "trial_details": [
+        "",
+        "",
+        ""
+      ],
+      "flips": 0,
+      "critic_verdict": "pass",
+      "critic_issues": [],
+      "data_quality_caveats": [],
+      "join_trace": [
+        {
+          "from_table": "disp",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "708cc9b8-5327-42c4-84a6-465e3b2f879c",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "card",
+          "from_column": "disp_id",
+          "to_table": "disp",
+          "to_column": "disp_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "837f65a8-5e1c-424a-aa22-a91671f6ab68",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "disp",
+          "from_column": "client_id",
+          "to_table": "client",
+          "to_column": "client_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "6db05f05-c0ae-4034-9ea5-45cdf826b3b7",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "trans",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "a3b49116-84f1-4ab7-9c73-684a85d9564e",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "order",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "8facda53-c115-4328-9986-94b362379a3d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "loan",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "69f3b127-c6f2-4be0-9c17-9780b4a19c9d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "account",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "498a5724-9d40-4c77-b19e-64eebb324af6",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "client",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "08ae5fc9-27fa-4130-ae95-fcdf42fa121d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        }
+      ],
+      "retrieval": {
+        "table_recall@5": 1.0,
+        "table_recall@8": 1.0,
+        "table_recall@12": 1.0,
+        "table_mrr": 0.6666666666666666,
+        "selected_recall": 1.0,
+        "column_recall": 1.0,
+        "bridge_recall": 1.0,
+        "candidate_precision": 0.25,
+        "prompt_chars": 41443,
+        "gold_tables": [
+          "ACCOUNT",
+          "DISP"
+        ],
+        "gold_table_ranks": {
+          "ACCOUNT": 3,
+          "DISP": 1
+        },
+        "missing_tables": [],
+        "code_domain_hits": [],
+        "code_row_hits": [],
+        "resolved_terms": [],
+        "appended_tables": []
+      },
+      "reference_drift": "",
+      "failure_layer": null
+    },
+    {
+      "case_id": "B0098",
+      "category": "moderate",
+      "baseline_grade": "NA",
+      "tags": [
+        "bird-98",
+        "financial",
+        "evidence"
+      ],
+      "grade_kind": "values",
+      "outcome": "PASS",
+      "partial": false,
+      "grade": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 1,
+      "actual_rows": 1,
+      "golden_cols": 1,
+      "actual_cols": 2,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 2.723,
+      "generated_sql": "SELECT\n  l.account_id,\n  l.amount\nFROM bench_bird_financial.loan AS l\nJOIN bench_bird_financial.account AS a\n  ON a.account_id = l.account_id\nWHERE\n  l.date >= '1997-01-01'\n  AND l.date < '1998-01-01'\n  AND a.frequency = 'POPLATEK TYDNE'\nORDER BY\n  l.amount ASC\nLIMIT 1",
+      "selected_tables": [
+        "account",
+        "loan",
+        "order",
+        "trans",
+        "disp",
+        "card",
+        "client",
+        "district"
+      ],
+      "n_selected_tables": 8,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ],
+      "trial_sql": [
+        "SELECT l.account_id, l.amount FROM bench_bird_financial.loan AS l JOIN bench_bird_financial.account AS a ON a.account_id = l.account_id WHERE l.date >= '1997-01-01' AND l.date < '1998-01-01' AND a.frequency = 'POPLATEK TYDNE' ORDER BY l.amount ASC LIMIT 1",
+        "SELECT a.account_id, l.amount FROM bench_bird_financial.loan AS l JOIN bench_bird_financial.account AS a ON a.account_id = l.account_id WHERE l.date >= '1997-01-01' AND l.date <= '1997-12-31' AND a.frequency = 'POPLATEK TYDNE' AND l.amount = ( SELECT MIN(l2.amount) FROM bench_bird_financial.loan AS l2 JOIN bench_bird_financial.account AS a2 ON a2.account_id = l2.account_id WHERE l2.date >= '1997-01-01' AND l2.date <= '1997-12-31' AND a2.frequency = 'POPLATEK TYDNE' ) ORDER BY a.account_id",
+        "SELECT l.account_id, l.amount FROM bench_bird_financial.loan AS l JOIN bench_bird_financial.account AS a ON a.account_id = l.account_id WHERE CAST(l.date AS DATE) >= '1997-01-01' AND CAST(l.date AS DATE) < '1998-01-01' AND a.frequency = 'POPLATEK TYDNE' ORDER BY l.amount ASC LIMIT 1"
+      ],
+      "trial_details": [
+        "",
+        "",
+        ""
+      ],
+      "flips": 0,
+      "critic_verdict": "skipped_simple",
+      "critic_issues": [],
+      "data_quality_caveats": [],
+      "join_trace": [
+        {
+          "from_table": "loan",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "69f3b127-c6f2-4be0-9c17-9780b4a19c9d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "order",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "8facda53-c115-4328-9986-94b362379a3d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "trans",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "a3b49116-84f1-4ab7-9c73-684a85d9564e",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "disp",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "708cc9b8-5327-42c4-84a6-465e3b2f879c",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "account",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "498a5724-9d40-4c77-b19e-64eebb324af6",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "card",
+          "from_column": "disp_id",
+          "to_table": "disp",
+          "to_column": "disp_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "837f65a8-5e1c-424a-aa22-a91671f6ab68",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "disp",
+          "from_column": "client_id",
+          "to_table": "client",
+          "to_column": "client_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "6db05f05-c0ae-4034-9ea5-45cdf826b3b7",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "client",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "08ae5fc9-27fa-4130-ae95-fcdf42fa121d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        }
+      ],
+      "retrieval": {
+        "table_recall@5": 1.0,
+        "table_recall@8": 1.0,
+        "table_recall@12": 1.0,
+        "table_mrr": 0.75,
+        "selected_recall": 1.0,
+        "column_recall": 1.0,
+        "bridge_recall": 1.0,
+        "candidate_precision": 0.25,
+        "prompt_chars": 41288,
+        "gold_tables": [
+          "ACCOUNT",
+          "LOAN"
+        ],
+        "gold_table_ranks": {
+          "ACCOUNT": 1,
+          "LOAN": 2
+        },
+        "missing_tables": [],
+        "code_domain_hits": [],
+        "code_row_hits": [],
+        "resolved_terms": [],
+        "appended_tables": []
+      },
+      "reference_drift": "",
+      "failure_layer": null
+    },
+    {
+      "case_id": "B0116",
+      "category": "challenging",
+      "baseline_grade": "NA",
+      "tags": [
+        "bird-116",
+        "financial",
+        "evidence"
+      ],
+      "grade_kind": "values",
+      "outcome": "FAIL_ROWS",
+      "partial": false,
+      "grade": "EXEC_OK_VALUES_WRONG",
+      "match_unordered": false,
+      "match_ordered": false,
+      "golden_rows": 1,
+      "actual_rows": 1,
+      "golden_cols": 1,
+      "actual_cols": 1,
+      "detail": "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ",
+      "pipeline_error": "",
+      "elapsed_s": 12.707,
+      "generated_sql": "SELECT\n  ROUND((\n    (\n      b.balance - a.balance\n    ) / a.balance\n  ) * 100, 2) AS balance_increase_rate\nFROM bench_bird_financial.loan AS l\nJOIN bench_bird_financial.account AS ac\n  ON ac.account_id = l.account_id\nJOIN (\n  SELECT\n    t.account_id,\n    t.balance\n  FROM bench_bird_financial.trans AS t\n  WHERE\n    t.date = (\n      SELECT\n        MAX(t2.date)\n      FROM bench_bird_financial.trans AS t2\n      WHERE\n        t2.account_id = t.account_id AND t2.date <= '1993-03-22'\n    )\n) AS a\n  ON a.account_id = ac.account_id\nJOIN (\n  SELECT\n    t.account_id,\n    t.balance\n  FROM bench_bird_financial.trans AS t\n  WHERE\n    t.date = (\n      SELECT\n        MAX(t2.date)\n      FROM bench_bird_financial.trans AS t2\n      WHERE\n        t2.account_id = t.account_id AND t2.date <= '1998-12-27'\n    )\n) AS b\n  ON b.account_id = ac.account_id\nWHERE\n  l.date = (\n    SELECT\n      MIN(l2.date)\n    FROM bench_bird_financial.loan AS l2\n    WHERE\n      l2.date >= '1993-07-05' AND l2.date < '1993-07-06'\n  )",
+      "selected_tables": [
+        "account",
+        "client",
+        "loan",
+        "trans",
+        "disp",
+        "order",
+        "card",
+        "district"
+      ],
+      "n_selected_tables": 8,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "FAIL_ROWS",
+        "FAIL_ROWS",
+        "FAIL_ROWS"
+      ],
+      "trial_sql": [
+        "SELECT ROUND(( ( b.balance - a.balance ) / a.balance ) * 100, 2) AS balance_increase_rate FROM bench_bird_financial.loan AS l JOIN bench_bird_financial.account AS ac ON ac.account_id = l.account_id JOIN ( SELECT t.account_id, t.balance FROM bench_bird_financial.trans AS t WHERE t.date = ( SELECT MAX(t2.date) FROM bench_bird_financial.trans AS t2 WHERE t2.account_id = t.account_id AND t2.date <= '1993-03-22' ) ) AS a ON a.account_id = ac.account_id JOIN ( SELECT t.account_id, t.balance FROM bench_bird_financial.trans AS t WHERE t.date = ( SELECT MAX(t2.date) FROM bench_bird_financial.trans AS t2 WHERE t2.account_id = t.account_id AND t2.date <= '1998-12-27' ) ) AS b ON b.account_id = ac.account_id WHERE l.date = ( SELECT MIN(l2.date) FROM bench_bird_financial.loan AS l2 WHERE l2.date >= '1993-07-05' AND l2.date < '1993-07-06' )",
+        "SELECT ROUND( ( ( SELECT t1.balance FROM bench_bird_financial.trans AS t1 WHERE t1.account_id = l.account_id AND t1.date = '1998-12-27' ORDER BY t1.date DESC LIMIT 1 ) - ( SELECT t2.balance FROM bench_bird_financial.trans AS t2 WHERE t2.account_id = l.account_id AND t2.date = '1993-03-22' ORDER BY t2.date DESC LIMIT 1 ) ) * 100.0 / ( SELECT t2.balance FROM bench_bird_financial.trans AS t2 WHERE t2.account_id = l.account_id AND t2.date = '1993-03-22' ORDER BY t2.date DESC LIMIT 1 ), 2 ) AS balance_increase_rate FROM bench_bird_financial.loan AS l WHERE l.date = ( SELECT MIN(l2.date) FROM bench_bird_financial.loan AS l2 WHERE l2.date = '1993-07-05' ) LIMIT 1",
+        "WITH target AS ( SELECT l.account_id FROM bench_bird_financial.loan AS l WHERE l.date = '1993-07-05' ), bal AS ( SELECT t.account_id, t.date, t.balance FROM bench_bird_financial.trans AS t JOIN ( SELECT account_id, date, MAX(trans_id) AS max_tid FROM bench_bird_financial.trans WHERE date IN ('1993-03-22', '1998-12-27') GROUP BY account_id, date ) AS m ON t.account_id = m.account_id AND t.date = m.date AND t.trans_id = m.max_tid ), piv AS ( SELECT MAX(CASE WHEN date = '1993-03-22' THEN balance END) AS balance_start, MAX(CASE WHEN date = '1998-12-27' THEN balance END) AS balance_end FROM bal WHERE account_id IN ( SELECT account_id FROM target ) ) SELECT p.balance_start AS balance_1993_03_22, p.balance_end AS balance_1998_12_27, ROUND(( p.balance_end - p.balance_start ) * 100.0 / p.balance_start, 2) AS balance_increase_rate_pct FROM piv AS p"
+      ],
+      "trial_details": [
+        "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ",
+        "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ",
+        "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ"
+      ],
+      "flips": 0,
+      "critic_verdict": "pass",
+      "critic_issues": [],
+      "data_quality_caveats": [],
+      "join_trace": [
+        {
+          "from_table": "loan",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "69f3b127-c6f2-4be0-9c17-9780b4a19c9d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "trans",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "a3b49116-84f1-4ab7-9c73-684a85d9564e",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "disp",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "708cc9b8-5327-42c4-84a6-465e3b2f879c",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "order",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "8facda53-c115-4328-9986-94b362379a3d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "account",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "498a5724-9d40-4c77-b19e-64eebb324af6",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "disp",
+          "from_column": "client_id",
+          "to_table": "client",
+          "to_column": "client_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "6db05f05-c0ae-4034-9ea5-45cdf826b3b7",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "client",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "08ae5fc9-27fa-4130-ae95-fcdf42fa121d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "card",
+          "from_column": "disp_id",
+          "to_table": "disp",
+          "to_column": "disp_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "837f65a8-5e1c-424a-aa22-a91671f6ab68",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        }
+      ],
+      "retrieval": {
+        "table_recall@5": 1.0,
+        "table_recall@8": 1.0,
+        "table_recall@12": 1.0,
+        "table_mrr": 0.5277777777777778,
+        "selected_recall": 1.0,
+        "column_recall": 1.0,
+        "bridge_recall": 1.0,
+        "candidate_precision": 0.375,
+        "prompt_chars": 41907,
+        "gold_tables": [
+          "ACCOUNT",
+          "LOAN",
+          "TRANS"
+        ],
+        "gold_table_ranks": {
+          "ACCOUNT": 1,
+          "LOAN": 3,
+          "TRANS": 4
+        },
+        "missing_tables": [],
+        "code_domain_hits": [],
+        "code_row_hits": [],
+        "resolved_terms": [],
+        "appended_tables": []
+      },
+      "reference_drift": "",
+      "failure_layer": "unrequested_filter"
+    },
+    {
+      "case_id": "B0149",
+      "category": "challenging",
+      "baseline_grade": "NA",
+      "tags": [
+        "bird-149",
+        "financial",
+        "evidence"
+      ],
+      "grade_kind": "values",
+      "outcome": "FAIL_ROWS",
+      "partial": false,
+      "grade": "EXEC_OK_VALUES_WRONG",
+      "match_unordered": false,
+      "match_ordered": false,
+      "golden_rows": 461,
+      "actual_rows": 1,
+      "golden_cols": 1,
+      "actual_cols": 1,
+      "detail": "row count differs: golden=461 actual=1",
+      "pipeline_error": "",
+      "elapsed_s": 8.127,
+      "generated_sql": "SELECT DISTINCT\n  d.type AS account_type\nFROM bench_bird_financial.disp AS d\nJOIN bench_bird_financial.account AS a\n  ON a.account_id = d.account_id\nJOIN bench_bird_financial.district AS di\n  ON di.district_id = a.district_id\nWHERE\n  d.type <> 'OWNER' AND di.a11 > 8000 AND di.a11 <= 9000",
+      "selected_tables": [
+        "account",
+        "card",
+        "disp",
+        "district",
+        "trans",
+        "loan",
+        "client",
+        "order"
+      ],
+      "n_selected_tables": 8,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "FAIL_ROWS",
+        "FAIL_ROWS",
+        "FAIL_ROWS"
+      ],
+      "trial_sql": [
+        "SELECT DISTINCT d.type AS account_type FROM bench_bird_financial.disp AS d JOIN bench_bird_financial.account AS a ON a.account_id = d.account_id JOIN bench_bird_financial.district AS di ON di.district_id = a.district_id WHERE d.type <> 'OWNER' AND di.a11 > 8000 AND di.a11 <= 9000",
+        "SELECT d.type AS account_type FROM bench_bird_financial.disp AS d JOIN bench_bird_financial.account AS a ON a.account_id = d.account_id JOIN bench_bird_financial.district AS di ON di.district_id = a.district_id WHERE d.type <> 'OWNER' AND di.a11 > 8000 AND di.a11 <= 9000 GROUP BY d.type ORDER BY d.type",
+        "SELECT DISTINCT d.type AS account_type FROM bench_bird_financial.disp AS d JOIN bench_bird_financial.account AS a ON a.account_id = d.account_id JOIN bench_bird_financial.district AS di ON di.district_id = a.district_id WHERE d.type <> 'OWNER' AND di.a11 > 8000 AND di.a11 <= 9000"
+      ],
+      "trial_details": [
+        "row count differs: golden=461 actual=1",
+        "row count differs: golden=461 actual=1",
+        "row count differs: golden=461 actual=1"
+      ],
+      "flips": 0,
+      "critic_verdict": "advisory",
+      "critic_issues": [
+        "UNITS AND LITERALS \u2013 comparing di.a11 (average salary in CZK) to literal 8000, but question specifies $8000 (different currency)"
+      ],
+      "data_quality_caveats": [],
+      "join_trace": [
+        {
+          "from_table": "disp",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "708cc9b8-5327-42c4-84a6-465e3b2f879c",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "account",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "498a5724-9d40-4c77-b19e-64eebb324af6",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "trans",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "a3b49116-84f1-4ab7-9c73-684a85d9564e",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "loan",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "69f3b127-c6f2-4be0-9c17-9780b4a19c9d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "order",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "8facda53-c115-4328-9986-94b362379a3d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "card",
+          "from_column": "disp_id",
+          "to_table": "disp",
+          "to_column": "disp_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "837f65a8-5e1c-424a-aa22-a91671f6ab68",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "disp",
+          "from_column": "client_id",
+          "to_table": "client",
+          "to_column": "client_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "6db05f05-c0ae-4034-9ea5-45cdf826b3b7",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "client",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "08ae5fc9-27fa-4130-ae95-fcdf42fa121d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        }
+      ],
+      "retrieval": {
+        "table_recall@5": 1.0,
+        "table_recall@8": 1.0,
+        "table_recall@12": 1.0,
+        "table_mrr": 0.5277777777777778,
+        "selected_recall": 1.0,
+        "column_recall": 1.0,
+        "bridge_recall": 1.0,
+        "candidate_precision": 0.375,
+        "prompt_chars": 42825,
+        "gold_tables": [
+          "ACCOUNT",
+          "DISP",
+          "DISTRICT"
+        ],
+        "gold_table_ranks": {
+          "ACCOUNT": 1,
+          "DISP": 3,
+          "DISTRICT": 4
+        },
+        "missing_tables": [],
+        "code_domain_hits": [],
+        "code_row_hits": [],
+        "resolved_terms": [],
+        "appended_tables": []
+      },
+      "reference_drift": "",
+      "failure_layer": "generation_reasoning"
+    },
+    {
+      "case_id": "B0169",
+      "category": "challenging",
+      "baseline_grade": "NA",
+      "tags": [
+        "bird-169",
+        "financial",
+        "evidence"
+      ],
+      "grade_kind": "values",
+      "outcome": "FAIL_ROWS",
+      "partial": false,
+      "grade": "EXEC_OK_VALUES_WRONG",
+      "match_unordered": false,
+      "match_ordered": false,
+      "golden_rows": 1,
+      "actual_rows": 1,
+      "golden_cols": 1,
+      "actual_cols": 1,
+      "detail": "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ",
+      "pipeline_error": "",
+      "elapsed_s": 8.745,
+      "generated_sql": "SELECT\n  ROUND(\n    (\n      (\n        SUM(\n          CASE\n            WHEN CAST(l.date AS DATE) >= '1997-01-01' AND CAST(l.date AS DATE) < '1998-01-01'\n            THEN l.amount\n            ELSE 0\n          END\n        ) - SUM(\n          CASE\n            WHEN CAST(l.date AS DATE) >= '1996-01-01' AND CAST(l.date AS DATE) < '1997-01-01'\n            THEN l.amount\n            ELSE 0\n          END\n        )\n      ) * 100.0 / NULLIF(\n        SUM(\n          CASE\n            WHEN CAST(l.date AS DATE) >= '1996-01-01' AND CAST(l.date AS DATE) < '1997-01-01'\n            THEN l.amount\n            ELSE 0\n          END\n        ),\n        0\n      )\n    ),\n    2\n  ) AS loan_growth_rate_pct\nFROM bench_bird_financial.loan AS l\nJOIN bench_bird_financial.disp AS d\n  ON d.account_id = l.account_id AND d.type = 'OWNER'\nJOIN bench_bird_financial.client AS c\n  ON c.client_id = d.client_id\nWHERE\n  c.gender = 'M'\n  AND (\n    CAST(l.date AS DATE) >= '1996-01-01' AND CAST(l.date AS DATE) < '1998-01-01'\n  )",
+      "selected_tables": [
+        "client",
+        "loan",
+        "order",
+        "trans",
+        "district",
+        "account",
+        "disp",
+        "card"
+      ],
+      "n_selected_tables": 8,
+      "trials": 3,
+      "stability": 0.67,
+      "trial_outcomes": [
+        "FAIL_ROWS",
+        "FAIL_ROWS",
+        "PASS"
+      ],
+      "trial_sql": [
+        "SELECT ROUND( ( ( SUM( CASE WHEN CAST(l.date AS DATE) >= '1997-01-01' AND CAST(l.date AS DATE) < '1998-01-01' THEN l.amount ELSE 0 END ) - SUM( CASE WHEN CAST(l.date AS DATE) >= '1996-01-01' AND CAST(l.date AS DATE) < '1997-01-01' THEN l.amount ELSE 0 END ) ) * 100.0 / NULLIF( SUM( CASE WHEN CAST(l.date AS DATE) >= '1996-01-01' AND CAST(l.date AS DATE) < '1997-01-01' THEN l.amount ELSE 0 END ), 0 ) ), 2 ) AS loan_growth_rate_pct FROM bench_bird_financial.loan AS l JOIN bench_bird_financial.disp AS d ON d.account_id = l.account_id AND d.type = 'OWNER' JOIN bench_bird_financial.client AS c ON c.client_id = d.client_id WHERE c.gender = 'M' AND ( CAST(l.date AS DATE) >= '1996-01-01' AND CAST(l.date AS DATE) < '1998-01-01' )",
+        "SELECT ( ( SUM( CASE WHEN CAST(l.date AS DATE) >= CAST('1997-01-01' AS DATE) AND CAST(l.date AS DATE) < CAST('1998-01-01' AS DATE) THEN l.amount ELSE 0 END ) - SUM( CASE WHEN CAST(l.date AS DATE) >= CAST('1996-01-01' AS DATE) AND CAST(l.date AS DATE) < CAST('1997-01-01' AS DATE) THEN l.amount ELSE 0 END ) ) / SUM( CASE WHEN CAST(l.date AS DATE) >= CAST('1996-01-01' AS DATE) AND CAST(l.date AS DATE) < CAST('1997-01-01' AS DATE) THEN l.amount ELSE 0 END ) ) * 100 AS growth_rate_1996_to_1997 FROM bench_bird_financial.loan AS l JOIN bench_bird_financial.disp AS d ON d.account_id = l.account_id JOIN bench_bird_financial.client AS c ON c.client_id = d.client_id WHERE c.gender = 'M' AND ( CAST(l.date AS DATE) >= CAST('1996-01-01' AS DATE) AND CAST(l.date AS DATE) < CAST('1998-01-01' AS DATE) )",
+        "SELECT ( ( SUM( CASE WHEN CAST(l.date AS DATE) >= '1997-01-01' AND CAST(l.date AS DATE) < '1998-01-01' THEN l.amount ELSE 0 END ) - SUM( CASE WHEN CAST(l.date AS DATE) >= '1996-01-01' AND CAST(l.date AS DATE) < '1997-01-01' THEN l.amount ELSE 0 END ) ) / SUM( CASE WHEN CAST(l.date AS DATE) >= '1996-01-01' AND CAST(l.date AS DATE) < '1997-01-01' THEN l.amount ELSE 0 END ) ) * 100 AS growth_rate_1996_to_1997 FROM bench_bird_financial.loan AS l JOIN bench_bird_financial.account AS a ON l.account_id = a.account_id JOIN bench_bird_financial.disp AS d ON d.account_id = a.account_id AND d.type = 'OWNER' JOIN bench_bird_financial.client AS c ON c.client_id = d.client_id WHERE c.gender = 'M' AND CAST(l.date AS DATE) >= '1996-01-01' AND CAST(l.date AS DATE) < '1998-01-01'"
+      ],
+      "trial_details": [
+        "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ",
+        "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ",
+        ""
+      ],
+      "flips": 1,
+      "critic_verdict": "pass",
+      "critic_issues": [],
+      "data_quality_caveats": [],
+      "join_trace": [
+        {
+          "from_table": "client",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "08ae5fc9-27fa-4130-ae95-fcdf42fa121d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "disp",
+          "from_column": "client_id",
+          "to_table": "client",
+          "to_column": "client_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "6db05f05-c0ae-4034-9ea5-45cdf826b3b7",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "loan",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "69f3b127-c6f2-4be0-9c17-9780b4a19c9d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "order",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "8facda53-c115-4328-9986-94b362379a3d",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "trans",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "a3b49116-84f1-4ab7-9c73-684a85d9564e",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "account",
+          "from_column": "district_id",
+          "to_table": "district",
+          "to_column": "district_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "498a5724-9d40-4c77-b19e-64eebb324af6",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "disp",
+          "from_column": "account_id",
+          "to_table": "account",
+          "to_column": "account_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "708cc9b8-5327-42c4-84a6-465e3b2f879c",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "card",
+          "from_column": "disp_id",
+          "to_table": "disp",
+          "to_column": "disp_id",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "837f65a8-5e1c-424a-aa22-a91671f6ab68",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        }
+      ],
+      "retrieval": {
+        "table_recall@5": 0.5,
+        "table_recall@8": 1.0,
+        "table_recall@12": 1.0,
+        "table_mrr": 0.4523809523809524,
+        "selected_recall": 1.0,
+        "column_recall": 1.0,
+        "bridge_recall": 1.0,
+        "candidate_precision": 0.5,
+        "prompt_chars": 41147,
+        "gold_tables": [
+          "ACCOUNT",
+          "CLIENT",
+          "DISP",
+          "LOAN"
+        ],
+        "gold_table_ranks": {
+          "ACCOUNT": 6,
+          "CLIENT": 1,
+          "DISP": 7,
+          "LOAN": 2
+        },
+        "missing_tables": [],
+        "code_domain_hits": [],
+        "code_row_hits": [],
+        "resolved_terms": [],
+        "appended_tables": []
+      },
+      "reference_drift": "",
+      "failure_layer": "unrequested_filter"
+    }
+  ]
+}

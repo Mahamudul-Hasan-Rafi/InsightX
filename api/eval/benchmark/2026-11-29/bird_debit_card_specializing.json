@@ -1,0 +1,1385 @@
+{
+  "generated_at": "2026-11-29T11:47:59.616267+00:00",
+  "suite": "bird_debit_card_specializing",
+  "datasource": "Benchmark BIRD debit_card_specializing (bench_bird_debit_card_specializing)",
+  "evaluation_target": {
+    "datasource_id": "8564740d-f654-440c-8eb7-60deaadb0078",
+    "datasource_name": "Benchmark BIRD debit_card_specializing",
+    "tenant": "InsightX",
+    "schema": "bench_bird_debit_card_specializing",
+    "engine": "postgresql",
+    "embedding_model": "ollama:snowflake-arctic-embed2:latest",
+    "sql_model": "z-ai/glm-5.3-flash",
+    "model_config_fingerprint": "8ed8cd4640d6a6a5e6f4e749fde3a6e3c33d595f81100acfcfa61ae4d2f0991c",
+    "metadata_fingerprint": "53cb45a6addbc832082eb5ac207f6f4ed1f80b16b356c063fd74e65475437bd1",
+    "table_index_fingerprint": "5d186fbac70a5294914ceae04551cd6e9be57ab3c03670d03bc5e76d22b1d6d7",
+    "column_index_fingerprint": null,
+    "representation_config": {
+      "normalized_table_identity": true,
+      "m3_column_index": true,
+      "hybrid": true,
+      "lexical_or": true,
+      "column_pruning": true
+    },
+    "coverage": {}
+  },
+  "sql_model": "z-ai/glm-5.3-flash",
+  "sql_client": "_ReasoningAwareChatOpenAI",
+  "effective_temperature": 0.0,
+  "prompt_layout": "context_v3",
+  "pipeline_mode": "sql_only",
+  "repeat": 3,
+  "retrieval_only": false,
+  "retrieval": {
+    "table_recall@5": 1.0,
+    "table_recall@5__n": 9,
+    "table_recall@8": 1.0,
+    "table_recall@8__n": 9,
+    "table_recall@12": 1.0,
+    "table_recall@12__n": 9,
+    "column_retrieval_recall@5": null,
+    "column_retrieval_recall@5__n": 0,
+    "column_retrieval_recall@10": null,
+    "column_retrieval_recall@10__n": 0,
+    "column_retrieval_recall@20": null,
+    "column_retrieval_recall@20__n": 0,
+    "column_mrr": null,
+    "column_mrr__n": 0,
+    "table_mrr": 0.638,
+    "table_mrr__n": 9,
+    "selected_recall": 1.0,
+    "selected_recall__n": 9,
+    "column_recall": 1.0,
+    "column_recall__n": 9,
+    "bridge_recall": 1.0,
+    "bridge_recall__n": 7,
+    "candidate_precision": 0.3556,
+    "candidate_precision__n": 9,
+    "prompt_chars": 33175.8889,
+    "prompt_chars__n": 9
+  },
+  "totals": {
+    "cases_run": 9,
+    "scored": 9,
+    "passed": 6,
+    "accuracy": 66.67,
+    "lenient_accuracy": 66.67,
+    "partial": 0,
+    "value_accuracy": 66.67,
+    "value_scored": 9,
+    "caveat_accuracy": 0.0,
+    "caveat_scored": 0
+  },
+  "repeat_stats": {
+    "trials": 3,
+    "per_trial": [
+      55.56,
+      66.67,
+      66.67
+    ],
+    "mean": 62.97,
+    "min": 55.56,
+    "max": 66.67,
+    "noise_floor_pp": 11.11,
+    "unstable_cases": [
+      "B1479"
+    ]
+  },
+  "by_category": {
+    "simple": {
+      "total": 4,
+      "passed": 3,
+      "accuracy": 75.0
+    },
+    "moderate": {
+      "total": 4,
+      "passed": 3,
+      "accuracy": 75.0
+    },
+    "challenging": {
+      "total": 1,
+      "passed": 0,
+      "accuracy": 0.0
+    }
+  },
+  "outcomes": {
+    "PASS": 6,
+    "FAIL_ROWS": 3
+  },
+  "grades": {
+    "PASS": 6,
+    "EXEC_OK_VALUES_WRONG": 3
+  },
+  "failure_layers": {
+    "generation_reasoning": 1,
+    "critic_miss": 1,
+    "unrequested_filter": 1
+  },
+  "latency_s": {
+    "p50": 8.51,
+    "p95": 21.92,
+    "max": 21.92
+  },
+  "divergence_from_human_baseline": [],
+  "reference_drift": [
+    "B1473",
+    "B1476"
+  ],
+  "records": [
+    {
+      "case_id": "B1470",
+      "category": "simple",
+      "baseline_grade": "NA",
+      "tags": [
+        "bird-1470",
+        "debit_card_specializing"
+      ],
+      "grade_kind": "values",
+      "outcome": "PASS",
+      "partial": false,
+      "grade": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 1,
+      "actual_rows": 1,
+      "golden_cols": 1,
+      "actual_cols": 1,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 8.511,
+      "generated_sql": "SELECT\n  COUNT(DISTINCT g.gasstationid) AS premium_station_count\nFROM bench_bird_debit_card_specializing.gasstations AS g\nWHERE\n  g.country = 'CZE' AND UPPER(g.segment) = UPPER('Premium')",
+      "selected_tables": [
+        "gasstations",
+        "transactions_1k",
+        "products",
+        "customers",
+        "yearmonth"
+      ],
+      "n_selected_tables": 5,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ],
+      "trial_sql": [
+        "SELECT COUNT(DISTINCT g.gasstationid) AS premium_station_count FROM bench_bird_debit_card_specializing.gasstations AS g WHERE g.country = 'CZE' AND UPPER(g.segment) = UPPER('Premium')",
+        "SELECT COUNT(DISTINCT g.gasstationid) AS premium_gas_stations FROM bench_bird_debit_card_specializing.gasstations AS g WHERE g.country = 'CZE' AND g.segment = 'Premium'",
+        "SELECT COUNT(*) AS premium_gas_station_count FROM bench_bird_debit_card_specializing.gasstations WHERE UPPER(country) = 'CZE' AND UPPER(segment) = 'PREMIUM'"
+      ],
+      "trial_details": [
+        "",
+        "",
+        ""
+      ],
+      "flips": 0,
+      "critic_verdict": "pass",
+      "critic_issues": [],
+      "data_quality_caveats": [],
+      "join_trace": [
+        {
+          "from_table": "transactions_1k",
+          "from_column": "gasstationid",
+          "to_table": "gasstations",
+          "to_column": "gasstationid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "493b3141-33e7-47cc-a269-d4108ffaef09",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "transactions_1k",
+          "from_column": "productid",
+          "to_table": "products",
+          "to_column": "productid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "bf4c3bf3-3e06-4d86-bb43-d7c8effc87eb",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "transactions_1k",
+          "from_column": "customerid",
+          "to_table": "customers",
+          "to_column": "customerid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "1e9e81f6-8564-408b-ad18-a0afb762ba09",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "yearmonth",
+          "from_column": "customerid",
+          "to_table": "customers",
+          "to_column": "customerid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "c143e965-cd2b-494a-8083-81c519288155",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        }
+      ],
+      "retrieval": {
+        "table_recall@5": 1.0,
+        "table_recall@8": 1.0,
+        "table_recall@12": 1.0,
+        "table_mrr": 1.0,
+        "selected_recall": 1.0,
+        "column_recall": 1.0,
+        "bridge_recall": null,
+        "candidate_precision": 0.2,
+        "prompt_chars": 33236,
+        "gold_tables": [
+          "GASSTATIONS"
+        ],
+        "gold_table_ranks": {
+          "GASSTATIONS": 1
+        },
+        "missing_tables": [],
+        "code_domain_hits": [],
+        "code_row_hits": [
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:similarity",
+          "products:lexical"
+        ],
+        "resolved_terms": [],
+        "appended_tables": []
+      },
+      "reference_drift": "",
+      "failure_layer": null
+    },
+    {
+      "case_id": "B1471",
+      "category": "simple",
+      "baseline_grade": "NA",
+      "tags": [
+        "bird-1471",
+        "debit_card_specializing",
+        "evidence"
+      ],
+      "grade_kind": "values",
+      "outcome": "PASS",
+      "partial": false,
+      "grade": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 1,
+      "actual_rows": 1,
+      "golden_cols": 1,
+      "actual_cols": 1,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 6.905,
+      "generated_sql": "SELECT\n  CAST(SUM(CASE WHEN UPPER(c.currency) = 'EUR' THEN 1 ELSE 0 END) AS DECIMAL) / NULLIF(SUM(CASE WHEN UPPER(c.currency) = 'CZK' THEN 1 ELSE 0 END), 0) AS eur_to_czk_ratio\nFROM bench_bird_debit_card_specializing.customers AS c",
+      "selected_tables": [
+        "customers",
+        "yearmonth",
+        "transactions_1k",
+        "products",
+        "gasstations"
+      ],
+      "n_selected_tables": 5,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ],
+      "trial_sql": [
+        "SELECT CAST(SUM(CASE WHEN UPPER(c.currency) = 'EUR' THEN 1 ELSE 0 END) AS DECIMAL) / NULLIF(SUM(CASE WHEN UPPER(c.currency) = 'CZK' THEN 1 ELSE 0 END), 0) AS eur_to_czk_ratio FROM bench_bird_debit_card_specializing.customers AS c",
+        "SELECT CAST(SUM(CASE WHEN UPPER(c.currency) = 'EUR' THEN 1 ELSE 0 END) AS DECIMAL) / NULLIF(SUM(CASE WHEN UPPER(c.currency) = 'CZK' THEN 1 ELSE 0 END), 0) AS eur_to_czk_ratio FROM bench_bird_debit_card_specializing.customers AS c",
+        "SELECT CAST(SUM(CASE WHEN UPPER(c.currency) = 'EUR' THEN 1 ELSE 0 END) AS DECIMAL) / NULLIF(SUM(CASE WHEN UPPER(c.currency) = 'CZK' THEN 1 ELSE 0 END), 0) AS eur_to_czk_ratio FROM bench_bird_debit_card_specializing.customers AS c"
+      ],
+      "trial_details": [
+        "",
+        "",
+        ""
+      ],
+      "flips": 0,
+      "critic_verdict": "pass",
+      "critic_issues": [],
+      "data_quality_caveats": [],
+      "join_trace": [
+        {
+          "from_table": "yearmonth",
+          "from_column": "customerid",
+          "to_table": "customers",
+          "to_column": "customerid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "c143e965-cd2b-494a-8083-81c519288155",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "transactions_1k",
+          "from_column": "customerid",
+          "to_table": "customers",
+          "to_column": "customerid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "1e9e81f6-8564-408b-ad18-a0afb762ba09",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "transactions_1k",
+          "from_column": "productid",
+          "to_table": "products",
+          "to_column": "productid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "bf4c3bf3-3e06-4d86-bb43-d7c8effc87eb",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "transactions_1k",
+          "from_column": "gasstationid",
+          "to_table": "gasstations",
+          "to_column": "gasstationid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "493b3141-33e7-47cc-a269-d4108ffaef09",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        }
+      ],
+      "retrieval": {
+        "table_recall@5": 1.0,
+        "table_recall@8": 1.0,
+        "table_recall@12": 1.0,
+        "table_mrr": 1.0,
+        "selected_recall": 1.0,
+        "column_recall": 1.0,
+        "bridge_recall": null,
+        "candidate_precision": 0.2,
+        "prompt_chars": 33369,
+        "gold_tables": [
+          "CUSTOMERS"
+        ],
+        "gold_table_ranks": {
+          "CUSTOMERS": 1
+        },
+        "missing_tables": [],
+        "code_domain_hits": [],
+        "code_row_hits": [
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:similarity",
+          "products:exact",
+          "products:similarity",
+          "products:lexical",
+          "products:similarity"
+        ],
+        "resolved_terms": [],
+        "appended_tables": []
+      },
+      "reference_drift": "",
+      "failure_layer": null
+    },
+    {
+      "case_id": "B1472",
+      "category": "moderate",
+      "baseline_grade": "NA",
+      "tags": [
+        "bird-1472",
+        "debit_card_specializing",
+        "evidence"
+      ],
+      "grade_kind": "values",
+      "outcome": "PASS",
+      "partial": false,
+      "grade": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 1,
+      "actual_rows": 1,
+      "golden_cols": 1,
+      "actual_cols": 2,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 7.509,
+      "generated_sql": "SELECT\n  c.customerid,\n  SUM(y.consumption) AS total_consumption\nFROM bench_bird_debit_card_specializing.yearmonth AS y\nJOIN bench_bird_debit_card_specializing.customers AS c\n  ON c.customerid = y.customerid\nWHERE\n  c.segment = 'LAM' AND SUBSTRING(y.date FROM 1 FOR 4) = '2012'\nGROUP BY\n  c.customerid\nORDER BY\n  total_consumption ASC\nLIMIT 1",
+      "selected_tables": [
+        "transactions_1k",
+        "yearmonth",
+        "gasstations",
+        "products",
+        "customers"
+      ],
+      "n_selected_tables": 5,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ],
+      "trial_sql": [
+        "SELECT c.customerid, SUM(y.consumption) AS total_consumption FROM bench_bird_debit_card_specializing.yearmonth AS y JOIN bench_bird_debit_card_specializing.customers AS c ON c.customerid = y.customerid WHERE c.segment = 'LAM' AND SUBSTRING(y.date FROM 1 FOR 4) = '2012' GROUP BY c.customerid ORDER BY total_consumption ASC LIMIT 1",
+        "SELECT c.customerid, SUM(ym.consumption) AS total_consumption FROM bench_bird_debit_card_specializing.yearmonth AS ym JOIN bench_bird_debit_card_specializing.customers AS c ON c.customerid = ym.customerid WHERE SUBSTRING(ym.date FROM 1 FOR 4) = '2012' AND c.segment = 'LAM' GROUP BY c.customerid ORDER BY total_consumption ASC LIMIT 1",
+        "SELECT c.customerid, SUM(ym.consumption) AS total_consumption FROM bench_bird_debit_card_specializing.yearmonth AS ym JOIN bench_bird_debit_card_specializing.customers AS c ON c.customerid = ym.customerid WHERE SUBSTRING(ym.date FROM 1 FOR 4) = '2012' AND c.segment = 'LAM' GROUP BY c.customerid ORDER BY total_consumption ASC LIMIT 1"
+      ],
+      "trial_details": [
+        "",
+        "",
+        ""
+      ],
+      "flips": 0,
+      "critic_verdict": "pass",
+      "critic_issues": [],
+      "data_quality_caveats": [],
+      "join_trace": [
+        {
+          "from_table": "transactions_1k",
+          "from_column": "gasstationid",
+          "to_table": "gasstations",
+          "to_column": "gasstationid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "493b3141-33e7-47cc-a269-d4108ffaef09",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "transactions_1k",
+          "from_column": "productid",
+          "to_table": "products",
+          "to_column": "productid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "bf4c3bf3-3e06-4d86-bb43-d7c8effc87eb",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "transactions_1k",
+          "from_column": "customerid",
+          "to_table": "customers",
+          "to_column": "customerid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "1e9e81f6-8564-408b-ad18-a0afb762ba09",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "yearmonth",
+          "from_column": "customerid",
+          "to_table": "customers",
+          "to_column": "customerid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "c143e965-cd2b-494a-8083-81c519288155",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        }
+      ],
+      "retrieval": {
+        "table_recall@5": 1.0,
+        "table_recall@8": 1.0,
+        "table_recall@12": 1.0,
+        "table_mrr": 0.35,
+        "selected_recall": 1.0,
+        "column_recall": 1.0,
+        "bridge_recall": 1.0,
+        "candidate_precision": 0.4,
+        "prompt_chars": 33039,
+        "gold_tables": [
+          "CUSTOMERS",
+          "YEARMONTH"
+        ],
+        "gold_table_ranks": {
+          "CUSTOMERS": 5,
+          "YEARMONTH": 2
+        },
+        "missing_tables": [],
+        "code_domain_hits": [],
+        "code_row_hits": [
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:similarity",
+          "products:similarity",
+          "products:lexical",
+          "products:similarity",
+          "products:lexical",
+          "products:similarity",
+          "products:lexical",
+          "products:similarity",
+          "products:lexical",
+          "products:similarity",
+          "products:similarity"
+        ],
+        "resolved_terms": [],
+        "appended_tables": []
+      },
+      "reference_drift": "",
+      "failure_layer": null
+    },
+    {
+      "case_id": "B1473",
+      "category": "moderate",
+      "baseline_grade": "NA",
+      "tags": [
+        "bird-1473",
+        "debit_card_specializing",
+        "evidence"
+      ],
+      "grade_kind": "values",
+      "outcome": "PASS",
+      "partial": false,
+      "grade": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 1,
+      "actual_rows": 1,
+      "golden_cols": 1,
+      "actual_cols": 1,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 6.197,
+      "generated_sql": "SELECT\n  AVG(ym.consumption) / 12 AS avg_monthly_consumption\nFROM bench_bird_debit_card_specializing.yearmonth AS ym\nJOIN bench_bird_debit_card_specializing.customers AS c\n  ON ym.customerid = c.customerid\nWHERE\n  c.segment = 'SME' AND ym.date BETWEEN '201301' AND '201312'",
+      "selected_tables": [
+        "customers",
+        "transactions_1k",
+        "yearmonth",
+        "gasstations",
+        "products"
+      ],
+      "n_selected_tables": 5,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ],
+      "trial_sql": [
+        "SELECT AVG(ym.consumption) / 12 AS avg_monthly_consumption FROM bench_bird_debit_card_specializing.yearmonth AS ym JOIN bench_bird_debit_card_specializing.customers AS c ON ym.customerid = c.customerid WHERE c.segment = 'SME' AND ym.date BETWEEN '201301' AND '201312'",
+        "SELECT AVG(ym.consumption) / 12 AS avg_monthly_consumption FROM bench_bird_debit_card_specializing.yearmonth AS ym JOIN bench_bird_debit_card_specializing.customers AS c ON ym.customerid = c.customerid WHERE c.segment = 'SME' AND ym.date BETWEEN '201301' AND '201312'",
+        "SELECT AVG(ym.consumption) / 12 AS avg_monthly_consumption FROM bench_bird_debit_card_specializing.yearmonth AS ym JOIN bench_bird_debit_card_specializing.customers AS c ON ym.customerid = c.customerid WHERE c.segment = 'SME' AND ym.date BETWEEN '201301' AND '201312'"
+      ],
+      "trial_details": [
+        "",
+        "",
+        ""
+      ],
+      "flips": 0,
+      "critic_verdict": "pass",
+      "critic_issues": [],
+      "data_quality_caveats": [],
+      "join_trace": [
+        {
+          "from_table": "transactions_1k",
+          "from_column": "customerid",
+          "to_table": "customers",
+          "to_column": "customerid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "1e9e81f6-8564-408b-ad18-a0afb762ba09",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "yearmonth",
+          "from_column": "customerid",
+          "to_table": "customers",
+          "to_column": "customerid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "c143e965-cd2b-494a-8083-81c519288155",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "transactions_1k",
+          "from_column": "gasstationid",
+          "to_table": "gasstations",
+          "to_column": "gasstationid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "493b3141-33e7-47cc-a269-d4108ffaef09",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "transactions_1k",
+          "from_column": "productid",
+          "to_table": "products",
+          "to_column": "productid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "bf4c3bf3-3e06-4d86-bb43-d7c8effc87eb",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        }
+      ],
+      "retrieval": {
+        "table_recall@5": 1.0,
+        "table_recall@8": 1.0,
+        "table_recall@12": 1.0,
+        "table_mrr": 0.6666666666666666,
+        "selected_recall": 1.0,
+        "column_recall": 1.0,
+        "bridge_recall": 1.0,
+        "candidate_precision": 0.4,
+        "prompt_chars": 33561,
+        "gold_tables": [
+          "CUSTOMERS",
+          "YEARMONTH"
+        ],
+        "gold_table_ranks": {
+          "CUSTOMERS": 1,
+          "YEARMONTH": 3
+        },
+        "missing_tables": [],
+        "code_domain_hits": [],
+        "code_row_hits": [
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:exact",
+          "products:exact",
+          "products:lexical",
+          "products:lexical",
+          "products:similarity"
+        ],
+        "resolved_terms": [],
+        "appended_tables": []
+      },
+      "reference_drift": "reference result drifted since verification (sha256: 91ee79ca7d2f98dc044343c431b4f2462ede5aadede3f71531a533b501c053ff -> a233c1daf2b8fc4da51937acfb162494e0a407f2d4e8d4469c5e8d43f8b57ab6)",
+      "failure_layer": null
+    },
+    {
+      "case_id": "B1475",
+      "category": "moderate",
+      "baseline_grade": "NA",
+      "tags": [
+        "bird-1475",
+        "debit_card_specializing",
+        "evidence"
+      ],
+      "grade_kind": "values",
+      "outcome": "FAIL_ROWS",
+      "partial": false,
+      "grade": "EXEC_OK_VALUES_WRONG",
+      "match_unordered": false,
+      "match_ordered": false,
+      "golden_rows": 1,
+      "actual_rows": 1123,
+      "golden_cols": 1,
+      "actual_cols": 1,
+      "detail": "row count differs: golden=1 actual=1123",
+      "pipeline_error": "",
+      "elapsed_s": 10.796,
+      "generated_sql": "SELECT\n  COUNT(DISTINCT y.customerid) AS kam_customers_under_30000\nFROM bench_bird_debit_card_specializing.yearmonth AS y\nJOIN bench_bird_debit_card_specializing.customers AS c\n  ON c.customerid = y.customerid\nWHERE\n  c.segment = 'KAM' AND y.date BETWEEN '201201' AND '201212'\nGROUP BY\n  y.customerid\nHAVING\n  SUM(y.consumption) < 30000",
+      "selected_tables": [
+        "customers",
+        "yearmonth",
+        "transactions_1k",
+        "gasstations",
+        "products"
+      ],
+      "n_selected_tables": 5,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "FAIL_ROWS",
+        "FAIL_ROWS",
+        "FAIL_ROWS"
+      ],
+      "trial_sql": [
+        "SELECT COUNT(DISTINCT y.customerid) AS kam_customers_under_30000 FROM bench_bird_debit_card_specializing.yearmonth AS y JOIN bench_bird_debit_card_specializing.customers AS c ON c.customerid = y.customerid WHERE c.segment = 'KAM' AND y.date BETWEEN '201201' AND '201212' GROUP BY y.customerid HAVING SUM(y.consumption) < 30000",
+        "SELECT COUNT(DISTINCT y.customerid) AS customer_count FROM bench_bird_debit_card_specializing.yearmonth AS y JOIN bench_bird_debit_card_specializing.customers AS c ON y.customerid = c.customerid WHERE c.segment = 'KAM' AND y.date BETWEEN '201201' AND '201212' AND y.consumption < 30000",
+        "SELECT COUNT(DISTINCT y.customerid) AS customer_count FROM bench_bird_debit_card_specializing.yearmonth AS y JOIN bench_bird_debit_card_specializing.customers AS c ON c.customerid = y.customerid WHERE c.segment = 'KAM' AND y.date BETWEEN '201201' AND '201212' AND y.consumption < 30000"
+      ],
+      "trial_details": [
+        "row count differs: golden=1 actual=1123",
+        "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ",
+        "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ"
+      ],
+      "flips": 0,
+      "critic_verdict": "advisory",
+      "critic_issues": [
+        "GRAIN \u2013 extra GROUP BY y.customerid creates one row per customer instead of a single total count as asked"
+      ],
+      "data_quality_caveats": [],
+      "join_trace": [
+        {
+          "from_table": "yearmonth",
+          "from_column": "customerid",
+          "to_table": "customers",
+          "to_column": "customerid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "c143e965-cd2b-494a-8083-81c519288155",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "transactions_1k",
+          "from_column": "customerid",
+          "to_table": "customers",
+          "to_column": "customerid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "1e9e81f6-8564-408b-ad18-a0afb762ba09",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "transactions_1k",
+          "from_column": "gasstationid",
+          "to_table": "gasstations",
+          "to_column": "gasstationid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "493b3141-33e7-47cc-a269-d4108ffaef09",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "transactions_1k",
+          "from_column": "productid",
+          "to_table": "products",
+          "to_column": "productid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "bf4c3bf3-3e06-4d86-bb43-d7c8effc87eb",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        }
+      ],
+      "retrieval": {
+        "table_recall@5": 1.0,
+        "table_recall@8": 1.0,
+        "table_recall@12": 1.0,
+        "table_mrr": 0.75,
+        "selected_recall": 1.0,
+        "column_recall": 1.0,
+        "bridge_recall": 1.0,
+        "candidate_precision": 0.4,
+        "prompt_chars": 33573,
+        "gold_tables": [
+          "CUSTOMERS",
+          "YEARMONTH"
+        ],
+        "gold_table_ranks": {
+          "CUSTOMERS": 1,
+          "YEARMONTH": 2
+        },
+        "missing_tables": [],
+        "code_domain_hits": [],
+        "code_row_hits": [
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:exact",
+          "products:lexical",
+          "products:lexical",
+          "products:exact",
+          "products:similarity",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical"
+        ],
+        "resolved_terms": [],
+        "appended_tables": []
+      },
+      "reference_drift": "",
+      "failure_layer": "generation_reasoning"
+    },
+    {
+      "case_id": "B1476",
+      "category": "challenging",
+      "baseline_grade": "NA",
+      "tags": [
+        "bird-1476",
+        "debit_card_specializing",
+        "evidence"
+      ],
+      "grade_kind": "values",
+      "outcome": "FAIL_ROWS",
+      "partial": false,
+      "grade": "EXEC_OK_VALUES_WRONG",
+      "match_unordered": false,
+      "match_ordered": false,
+      "golden_rows": 1,
+      "actual_rows": 1,
+      "golden_cols": 1,
+      "actual_cols": 1,
+      "detail": "same shape and columns, but row values differ",
+      "pipeline_error": "",
+      "elapsed_s": 8.931,
+      "generated_sql": "SELECT\n  SUM(CASE WHEN UPPER(c.currency) = 'CZK' THEN y.consumption ELSE 0 END) - SUM(CASE WHEN UPPER(c.currency) = 'EUR' THEN y.consumption ELSE 0 END) AS consumption_difference\nFROM bench_bird_debit_card_specializing.yearmonth AS y\nJOIN bench_bird_debit_card_specializing.customers AS c\n  ON y.customerid = c.customerid\nWHERE\n  SUBSTRING(y.date FROM 1 FOR 4) = '2012'",
+      "selected_tables": [
+        "customers",
+        "transactions_1k",
+        "yearmonth",
+        "gasstations",
+        "products"
+      ],
+      "n_selected_tables": 5,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "FAIL_ROWS",
+        "FAIL_ROWS",
+        "FAIL_ROWS"
+      ],
+      "trial_sql": [
+        "SELECT SUM(CASE WHEN UPPER(c.currency) = 'CZK' THEN y.consumption ELSE 0 END) - SUM(CASE WHEN UPPER(c.currency) = 'EUR' THEN y.consumption ELSE 0 END) AS consumption_difference FROM bench_bird_debit_card_specializing.yearmonth AS y JOIN bench_bird_debit_card_specializing.customers AS c ON y.customerid = c.customerid WHERE SUBSTRING(y.date FROM 1 FOR 4) = '2012'",
+        "SELECT SUM(CASE WHEN UPPER(c.currency) = 'CZK' THEN y.consumption ELSE 0 END) - SUM(CASE WHEN UPPER(c.currency) = 'EUR' THEN y.consumption ELSE 0 END) AS consumption_difference FROM bench_bird_debit_card_specializing.yearmonth AS y JOIN bench_bird_debit_card_specializing.customers AS c ON y.customerid = c.customerid WHERE SUBSTRING(y.date FROM 1 FOR 4) = '2012'",
+        "SELECT SUM(CASE WHEN UPPER(c.currency) = 'CZK' THEN y.consumption ELSE 0 END) - SUM(CASE WHEN UPPER(c.currency) = 'EUR' THEN y.consumption ELSE 0 END) AS consumption_difference FROM bench_bird_debit_card_specializing.yearmonth AS y JOIN bench_bird_debit_card_specializing.customers AS c ON y.customerid = c.customerid WHERE SUBSTRING(y.date FROM 1 FOR 4) = '2012'"
+      ],
+      "trial_details": [
+        "same shape and columns, but row values differ",
+        "same shape and columns, but row values differ",
+        "same shape and columns, but row values differ"
+      ],
+      "flips": 0,
+      "critic_verdict": "pass",
+      "critic_issues": [],
+      "data_quality_caveats": [],
+      "join_trace": [
+        {
+          "from_table": "transactions_1k",
+          "from_column": "customerid",
+          "to_table": "customers",
+          "to_column": "customerid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "1e9e81f6-8564-408b-ad18-a0afb762ba09",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "yearmonth",
+          "from_column": "customerid",
+          "to_table": "customers",
+          "to_column": "customerid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "c143e965-cd2b-494a-8083-81c519288155",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "transactions_1k",
+          "from_column": "gasstationid",
+          "to_table": "gasstations",
+          "to_column": "gasstationid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "493b3141-33e7-47cc-a269-d4108ffaef09",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "transactions_1k",
+          "from_column": "productid",
+          "to_table": "products",
+          "to_column": "productid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "bf4c3bf3-3e06-4d86-bb43-d7c8effc87eb",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        }
+      ],
+      "retrieval": {
+        "table_recall@5": 1.0,
+        "table_recall@8": 1.0,
+        "table_recall@12": 1.0,
+        "table_mrr": 0.6666666666666666,
+        "selected_recall": 1.0,
+        "column_recall": 1.0,
+        "bridge_recall": 1.0,
+        "candidate_precision": 0.4,
+        "prompt_chars": 33632,
+        "gold_tables": [
+          "CUSTOMERS",
+          "YEARMONTH"
+        ],
+        "gold_table_ranks": {
+          "CUSTOMERS": 1,
+          "YEARMONTH": 3
+        },
+        "missing_tables": [],
+        "code_domain_hits": [],
+        "code_row_hits": [
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:exact",
+          "products:similarity",
+          "products:similarity",
+          "products:similarity",
+          "products:lexical",
+          "products:similarity",
+          "products:lexical",
+          "products:similarity",
+          "products:lexical"
+        ],
+        "resolved_terms": [],
+        "appended_tables": []
+      },
+      "reference_drift": "reference result drifted since verification (sha256: 50a1f5c9a73f7745e588479fe5c9aeb6beeedcdb89bfe5cd3002ca4f74a2669b -> 4ec7f763224b2cecab160e190b9d35de6eac5f7706bbdfcdfe9b36491b116b23)",
+      "failure_layer": "critic_miss"
+    },
+    {
+      "case_id": "B1477",
+      "category": "simple",
+      "baseline_grade": "NA",
+      "tags": [
+        "bird-1477",
+        "debit_card_specializing"
+      ],
+      "grade_kind": "values",
+      "outcome": "FAIL_ROWS",
+      "partial": false,
+      "grade": "EXEC_OK_VALUES_WRONG",
+      "match_unordered": false,
+      "match_ordered": false,
+      "golden_rows": 1,
+      "actual_rows": 0,
+      "golden_cols": 1,
+      "actual_cols": 0,
+      "detail": "row count differs: golden=1 actual=0",
+      "pipeline_error": "",
+      "elapsed_s": 21.921,
+      "generated_sql": "SELECT\n  SUBSTRING(t.date FROM 1 FOR 4) AS year,\n  SUM(t.amount) AS total_gas_amount\nFROM bench_bird_debit_card_specializing.transactions_1k AS t\nJOIN bench_bird_debit_card_specializing.customers AS c\n  ON t.customerid = c.customerid\nWHERE\n  c.currency = 'EUR' AND t.productid IN (22, 116, 325, 117)\nGROUP BY\n  SUBSTRING(t.date FROM 1 FOR 4)\nORDER BY\n  total_gas_amount DESC\nLIMIT 1",
+      "selected_tables": [
+        "gasstations",
+        "transactions_1k",
+        "yearmonth",
+        "products",
+        "customers"
+      ],
+      "n_selected_tables": 5,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "FAIL_ROWS",
+        "FAIL_ROWS",
+        "FAIL_ROWS"
+      ],
+      "trial_sql": [
+        "SELECT SUBSTRING(t.date FROM 1 FOR 4) AS year, SUM(t.amount) AS total_gas_amount FROM bench_bird_debit_card_specializing.transactions_1k AS t JOIN bench_bird_debit_card_specializing.customers AS c ON t.customerid = c.customerid WHERE c.currency = 'EUR' AND t.productid IN (22, 116, 325, 117) GROUP BY SUBSTRING(t.date FROM 1 FOR 4) ORDER BY total_gas_amount DESC LIMIT 1",
+        "SELECT SUBSTRING(t.date FROM 1 FOR 4) AS year, SUM(t.amount) AS total_gas_amount FROM bench_bird_debit_card_specializing.transactions_1k AS t WHERE t.productid IN ('22', '116', '325') AND t.customerid IN ( SELECT c.customerid FROM bench_bird_debit_card_specializing.customers AS c WHERE c.currency = 'EUR' ) GROUP BY SUBSTRING(t.date FROM 1 FOR 4) ORDER BY total_gas_amount DESC LIMIT 1",
+        "SELECT SUBSTRING(t.date FROM 1 FOR 4) AS year, SUM(t.amount) AS total_gas_amount FROM bench_bird_debit_card_specializing.transactions_1k AS t JOIN bench_bird_debit_card_specializing.customers AS c ON t.customerid = c.customerid JOIN bench_bird_debit_card_specializing.products AS p ON t.productid = p.productid WHERE c.currency = 'EUR' AND UPPER(p.description) LIKE '%GAS%' GROUP BY SUBSTRING(t.date FROM 1 FOR 4) ORDER BY total_gas_amount DESC LIMIT 1"
+      ],
+      "trial_details": [
+        "row count differs: golden=1 actual=0",
+        "row count differs: golden=1 actual=0",
+        "row count differs: golden=1 actual=0"
+      ],
+      "flips": 0,
+      "critic_verdict": "advisory",
+      "critic_issues": [
+        "UNITS AND LITERALS \u2013 summing amount (units) instead of amount*price (EUR) does not answer the question about spend in EUR."
+      ],
+      "data_quality_caveats": [],
+      "join_trace": [
+        {
+          "from_table": "transactions_1k",
+          "from_column": "gasstationid",
+          "to_table": "gasstations",
+          "to_column": "gasstationid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "493b3141-33e7-47cc-a269-d4108ffaef09",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "transactions_1k",
+          "from_column": "productid",
+          "to_table": "products",
+          "to_column": "productid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "bf4c3bf3-3e06-4d86-bb43-d7c8effc87eb",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "transactions_1k",
+          "from_column": "customerid",
+          "to_table": "customers",
+          "to_column": "customerid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "1e9e81f6-8564-408b-ad18-a0afb762ba09",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "yearmonth",
+          "from_column": "customerid",
+          "to_table": "customers",
+          "to_column": "customerid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "c143e965-cd2b-494a-8083-81c519288155",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        }
+      ],
+      "retrieval": {
+        "table_recall@5": 1.0,
+        "table_recall@8": 1.0,
+        "table_recall@12": 1.0,
+        "table_mrr": 0.26666666666666666,
+        "selected_recall": 1.0,
+        "column_recall": 1.0,
+        "bridge_recall": 1.0,
+        "candidate_precision": 0.4,
+        "prompt_chars": 34137,
+        "gold_tables": [
+          "CUSTOMERS",
+          "YEARMONTH"
+        ],
+        "gold_table_ranks": {
+          "CUSTOMERS": 5,
+          "YEARMONTH": 3
+        },
+        "missing_tables": [],
+        "code_domain_hits": [],
+        "code_row_hits": [
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:similarity",
+          "products:lexical",
+          "products:similarity",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical"
+        ],
+        "resolved_terms": [],
+        "appended_tables": []
+      },
+      "reference_drift": "",
+      "failure_layer": "unrequested_filter"
+    },
+    {
+      "case_id": "B1478",
+      "category": "simple",
+      "baseline_grade": "NA",
+      "tags": [
+        "bird-1478",
+        "debit_card_specializing"
+      ],
+      "grade_kind": "values",
+      "outcome": "PASS",
+      "partial": false,
+      "grade": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 1,
+      "actual_rows": 1,
+      "golden_cols": 1,
+      "actual_cols": 2,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 5.71,
+      "generated_sql": "SELECT\n  c.segment AS segment,\n  SUM(ym.consumption) AS total_consumption\nFROM bench_bird_debit_card_specializing.yearmonth AS ym\nJOIN bench_bird_debit_card_specializing.customers AS c\n  ON c.customerid = ym.customerid\nGROUP BY\n  c.segment\nORDER BY\n  total_consumption ASC\nLIMIT 1",
+      "selected_tables": [
+        "customers",
+        "gasstations",
+        "yearmonth",
+        "transactions_1k",
+        "products"
+      ],
+      "n_selected_tables": 5,
+      "trials": 3,
+      "stability": 1.0,
+      "trial_outcomes": [
+        "PASS",
+        "PASS",
+        "PASS"
+      ],
+      "trial_sql": [
+        "SELECT c.segment AS segment, SUM(ym.consumption) AS total_consumption FROM bench_bird_debit_card_specializing.yearmonth AS ym JOIN bench_bird_debit_card_specializing.customers AS c ON c.customerid = ym.customerid GROUP BY c.segment ORDER BY total_consumption ASC LIMIT 1",
+        "SELECT c.segment AS segment, SUM(ym.consumption) AS total_consumption FROM bench_bird_debit_card_specializing.yearmonth AS ym JOIN bench_bird_debit_card_specializing.customers AS c ON ym.customerid = c.customerid GROUP BY c.segment ORDER BY total_consumption ASC LIMIT 1",
+        "SELECT c.segment AS segment, SUM(ym.consumption) AS total_consumption FROM bench_bird_debit_card_specializing.yearmonth AS ym JOIN bench_bird_debit_card_specializing.customers AS c ON ym.customerid = c.customerid GROUP BY c.segment ORDER BY total_consumption ASC LIMIT 1"
+      ],
+      "trial_details": [
+        "",
+        "",
+        ""
+      ],
+      "flips": 0,
+      "critic_verdict": "pass",
+      "critic_issues": [],
+      "data_quality_caveats": [],
+      "join_trace": [
+        {
+          "from_table": "yearmonth",
+          "from_column": "customerid",
+          "to_table": "customers",
+          "to_column": "customerid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "c143e965-cd2b-494a-8083-81c519288155",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "transactions_1k",
+          "from_column": "customerid",
+          "to_table": "customers",
+          "to_column": "customerid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "1e9e81f6-8564-408b-ad18-a0afb762ba09",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "transactions_1k",
+          "from_column": "gasstationid",
+          "to_table": "gasstations",
+          "to_column": "gasstationid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "493b3141-33e7-47cc-a269-d4108ffaef09",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "transactions_1k",
+          "from_column": "productid",
+          "to_table": "products",
+          "to_column": "productid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "bf4c3bf3-3e06-4d86-bb43-d7c8effc87eb",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        }
+      ],
+      "retrieval": {
+        "table_recall@5": 1.0,
+        "table_recall@8": 1.0,
+        "table_recall@12": 1.0,
+        "table_mrr": 0.6666666666666666,
+        "selected_recall": 1.0,
+        "column_recall": 1.0,
+        "bridge_recall": 1.0,
+        "candidate_precision": 0.4,
+        "prompt_chars": 30871,
+        "gold_tables": [
+          "CUSTOMERS",
+          "YEARMONTH"
+        ],
+        "gold_table_ranks": {
+          "CUSTOMERS": 1,
+          "YEARMONTH": 3
+        },
+        "missing_tables": [],
+        "code_domain_hits": [],
+        "code_row_hits": [
+          "products:lexical",
+          "products:lexical"
+        ],
+        "resolved_terms": [],
+        "appended_tables": []
+      },
+      "reference_drift": "",
+      "failure_layer": null
+    },
+    {
+      "case_id": "B1479",
+      "category": "moderate",
+      "baseline_grade": "NA",
+      "tags": [
+        "bird-1479",
+        "debit_card_specializing",
+        "evidence"
+      ],
+      "grade_kind": "values",
+      "outcome": "PASS",
+      "partial": false,
+      "grade": "PASS",
+      "match_unordered": true,
+      "match_ordered": true,
+      "golden_rows": 1,
+      "actual_rows": 1,
+      "golden_cols": 1,
+      "actual_cols": 2,
+      "detail": "",
+      "pipeline_error": "",
+      "elapsed_s": 11.083,
+      "generated_sql": "SELECT\n  SUBSTRING(ym.date FROM 1 FOR 4) AS year,\n  SUM(ym.consumption) AS total_consumption\nFROM bench_bird_debit_card_specializing.yearmonth AS ym\nJOIN bench_bird_debit_card_specializing.customers AS c\n  ON ym.customerid = c.customerid\nWHERE\n  c.currency = 'CZK'\nGROUP BY\n  SUBSTRING(ym.date FROM 1 FOR 4)\nORDER BY\n  total_consumption DESC\nLIMIT 1",
+      "selected_tables": [
+        "transactions_1k",
+        "yearmonth",
+        "gasstations",
+        "customers",
+        "products"
+      ],
+      "n_selected_tables": 5,
+      "trials": 3,
+      "stability": 0.67,
+      "trial_outcomes": [
+        "FAIL_ROWS",
+        "PASS",
+        "PASS"
+      ],
+      "trial_sql": [
+        "SELECT SUBSTRING(t.date FROM 1 FOR 4) AS year, SUM(t.amount) AS total_gas_consumption FROM bench_bird_debit_card_specializing.transactions_1k AS t JOIN bench_bird_debit_card_specializing.customers AS c ON t.customerid = c.customerid WHERE c.currency = 'CZK' AND t.productid IN ('22', '325', '116', '117') GROUP BY SUBSTRING(t.date FROM 1 FOR 4) ORDER BY total_gas_consumption DESC LIMIT 1",
+        "SELECT SUBSTRING(ym.date FROM 1 FOR 4) AS year, SUM(ym.consumption) AS total_consumption FROM bench_bird_debit_card_specializing.yearmonth AS ym JOIN bench_bird_debit_card_specializing.customers AS c ON ym.customerid = c.customerid WHERE c.currency = 'CZK' GROUP BY SUBSTRING(ym.date FROM 1 FOR 4) ORDER BY total_consumption DESC LIMIT 1",
+        "SELECT SUBSTRING(ym.date FROM 1 FOR 4) AS year, SUM(ym.consumption) AS total_consumption FROM bench_bird_debit_card_specializing.yearmonth AS ym JOIN bench_bird_debit_card_specializing.customers AS c ON ym.customerid = c.customerid WHERE c.currency = 'CZK' GROUP BY SUBSTRING(ym.date FROM 1 FOR 4) ORDER BY total_consumption DESC LIMIT 1"
+      ],
+      "trial_details": [
+        "1 golden column(s) (indices [0]) have no matching value-vector in the generated result \u2014 values differ",
+        "",
+        ""
+      ],
+      "flips": 1,
+      "critic_verdict": "advisory",
+      "critic_issues": [
+        "MISSING FILTER \u2013 the question asks for consumption of gas but the query does not filter for gas products"
+      ],
+      "data_quality_caveats": [],
+      "join_trace": [
+        {
+          "from_table": "transactions_1k",
+          "from_column": "gasstationid",
+          "to_table": "gasstations",
+          "to_column": "gasstationid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "493b3141-33e7-47cc-a269-d4108ffaef09",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "transactions_1k",
+          "from_column": "customerid",
+          "to_table": "customers",
+          "to_column": "customerid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "1e9e81f6-8564-408b-ad18-a0afb762ba09",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "transactions_1k",
+          "from_column": "productid",
+          "to_table": "products",
+          "to_column": "productid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "bf4c3bf3-3e06-4d86-bb43-d7c8effc87eb",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        },
+        {
+          "from_table": "yearmonth",
+          "from_column": "customerid",
+          "to_table": "customers",
+          "to_column": "customerid",
+          "source": "table_relationships",
+          "has_join_rule": false,
+          "relationship_id": "c143e965-cd2b-494a-8083-81c519288155",
+          "graph_source": "table_relationships",
+          "path_hops": 1
+        }
+      ],
+      "retrieval": {
+        "table_recall@5": 1.0,
+        "table_recall@8": 1.0,
+        "table_recall@12": 1.0,
+        "table_mrr": 0.375,
+        "selected_recall": 1.0,
+        "column_recall": 1.0,
+        "bridge_recall": 1.0,
+        "candidate_precision": 0.4,
+        "prompt_chars": 33165,
+        "gold_tables": [
+          "CUSTOMERS",
+          "YEARMONTH"
+        ],
+        "gold_table_ranks": {
+          "CUSTOMERS": 4,
+          "YEARMONTH": 2
+        },
+        "missing_tables": [],
+        "code_domain_hits": [],
+        "code_row_hits": [
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:lexical",
+          "products:similarity",
+          "products:lexical",
+          "products:similarity",
+          "products:similarity",
+          "products:similarity",
+          "products:lexical",
+          "products:similarity"
+        ],
+        "resolved_terms": [],
+        "appended_tables": []
+      },
+      "reference_drift": "",
+      "failure_layer": null
+    }
+  ]
+}

@@ -1,4 +1,11 @@
-# Public benchmarks — TPC-DS + JOB, SQL-only (2026-11-29)
+# Public benchmarks — TPC-DS + JOB + BIRD, SQL-only (2026-11-29)
+
+| Suite | Cases | Strict |
+| --- | --- | --- |
+| TPC-DS (configured) | 20 | 70.0% |
+| JOB (configured) | 16 | 75.0% |
+| BIRD dev, 3 databases | 33 | 45.5% |
+| **All** | **69** | **59.4%** (41/69) |
 
 Branch `spark-lakehouse-integration` (from `release/3.1.0` @ 3405fc8). Procedure
 and design decisions: [`eval/BENCHMARKS.md`](../../BENCHMARKS.md).
@@ -81,7 +88,61 @@ failure families the ORBHRM/EKYC work tracks as `unrequested_filter`.
 - One model only (`glm-5.3-flash`). Scorecards are comparable only under the
   same SQL model.
 
+## BIRD dev (with evidence + official descriptions)
+
+33 BIRD dev questions over three databases: question and evidence verbatim,
+BIRD's gold SQL translated to Postgres, and each question kept only if the
+translation reproduces the gold result exactly. Same pipeline, model and
+settings as above. Annotations: BIRD's official `database_description` text
+first, AI-generated fields second. Plus official FK relationships, dialect,
+query rules and lookup rows (`status`: 134; `products`: 500 of 591).
+
+| Database | Cases | Strict | Trial mean (min–max) | simple | moderate | challenging |
+| --- | --- | --- | --- | --- | --- | --- |
+| financial | 12 | 50.0% (6/12) | 47.2% (41.7–50.0%) | 3/4 | 3/4 | 0/4 |
+| formula_1 | 12 | 25.0% (3/12) | 22.2% (16.7–25.0%) | 1/4 | 2/4 | 0/4 |
+| debit_card_specializing | 9 | 66.7% (6/9) | 63.0% (55.6–66.7%) | 3/4 | 3/4 | 0/1 |
+| **BIRD total** | **33** | **45.5%** (15/33) | | 7/12 | 8/12 | 0/9 |
+
+selected_recall = 1.000 on all three: retrieval reached every needed table.
+
+### Why BIRD scores lower — the 18 failures
+
+| Group | Cases | What happened |
+| --- | --- | --- |
+| **Unrequested `ROUND(…, 2)`** | B0169, B0944, B0954 | Correct calculation, rounded. **Each passes when the ROUND is removed** (re-executed and re-scored). BIRD's exact-match scoring counts this wrong, as ours does |
+| **Arguably correct, scored wrong** | B1476, B0847, B0149 | B1476: right answer (402,524,570.17 vs …16999483), failed by an **eval-matcher bug** (below). B0847: **BIRD gold bug** — SQLite sorts the NULL `q2` first, so the gold names a driver with no q2 time; ours excludes NULLs. B0149: gold lists 461 duplicate rows of one value; ours returns it once (DISTINCT) |
+| Projection / shape | B0849, B0850, B0865, B0866, B1475 | Missing DISTINCT (76 race rows instead of 3 names), races.url instead of circuits.url, ids/codes instead of names, a spurious LIMIT 1, and GROUP BY without the outer COUNT (1,123 rows instead of one count) |
+| Wrong source | B1477 | Answered "gas use" from `transactions_1k` with product IDs taken from the grounded lookup rows, instead of `yearmonth` consumption. **The lookup-row grounding misled it here** |
+| Rule-induced | B0090 | Added `disp.type = 'OWNER'` for "eligible for loans", following the official documentation's "only owners can apply for loans" that the financial query rule repeats; BIRD's gold counts accounts that *have* a loan |
+| Hard / ambiguous | B0094, B0095, B0116, B0896, B0955 | Multi-step questions whose gold encodes one specific reading (e.g. B0955 parses time strings where ours uses the milliseconds column) |
+
+If the six cases in the first two groups are counted as correct, the result
+is **21/33 (63.6%)**. That figure is a diagnostic, not the score.
+
+**Eval-matcher bug (found here, not fixed on this branch).**
+`eval/matcher._col_key` buckets floats with `round(v, 6)`, i.e. six *decimal
+places*, while the documented tolerance is *relative* 1e-6. For large sums, two
+float-summation orders differing at 1e-11 relative land in different buckets
+and a correct answer scores `FAIL_ROWS`. Re-scoring every failure of all five
+runs with relative bucketing flips only B1476. Fixing it changes scoring for
+every suite, including the EKYC/ORBHRM baselines, so it is left for a
+separate, reviewed change.
+
+### Context
+
+Published BIRD dev numbers (with evidence) range from about 55% for
+GPT-4-class prompting to about 75–80% for the best agentic systems, on all
+1,534 questions in SQLite. These 33 questions are a small, Postgres-translated
+sample answered by `glm-5.3-flash`, so they are not directly comparable and
+are only a check on how this pipeline behaves on externally written questions.
+The clearest lesson is the gap to TPC-DS/JOB (70–75%): BIRD grades the exact
+projection and literal reading of terse questions, and this pipeline's habits
+— rounding, adding DISTINCT/LIMIT or not, choosing names over ids — cost points
+there that the other suites forgive.
+
 ## Files
 
 - `tpcds_configured.{json,md}`, `job_configured.{json,md}` — the scored runs
 - `tpcds_cold.{json,md}` — the 16-case run before dialect/rules/lookup rows
+- `bird_financial.{json,md}`, `bird_formula_1.{json,md}`, `bird_debit_card_specializing.{json,md}` — BIRD runs

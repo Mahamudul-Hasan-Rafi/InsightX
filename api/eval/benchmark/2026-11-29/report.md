@@ -1,11 +1,14 @@
 # Public benchmarks — TPC-DS + JOB + BIRD, SQL-only (2026-11-29)
 
-| Suite | Cases | Strict |
-| --- | --- | --- |
-| TPC-DS (configured) | 20 | 70.0% |
-| JOB (configured) | 16 | 75.0% |
-| BIRD dev, 3 databases | 33 | 45.5% |
-| **All** | **69** | **59.4%** (41/69) |
+| Suite | Cases | First run | After both fixes |
+| --- | --- | --- | --- |
+| TPC-DS (configured) | 20 | 70.0% | **75.0%** |
+| JOB (configured) | 16 | 75.0% | **75.0%** |
+| BIRD dev, 3 databases | 33 | 45.5% | **54.5%** |
+| **All** | **69** | **59.4%** (41/69) | **65.2%** (45/69) |
+
+"After both fixes" = the eval-matcher float fix (`9227bdf`) plus the SQL-prompt
+precision rule (`861b6ec`), re-run in full; see the last section.
 
 Branch `spark-lakehouse-integration` (from `release/3.1.0` @ 3405fc8). Procedure
 and design decisions: [`eval/BENCHMARKS.md`](../../BENCHMARKS.md).
@@ -141,8 +144,55 @@ projection and literal reading of terse questions, and this pipeline's habits
 — rounding, adding DISTINCT/LIMIT or not, choosing names over ids — cost points
 there that the other suites forgive.
 
+## Re-run after the two fixes
+
+| Fix | Commit | Change |
+| --- | --- | --- |
+| Eval matcher | `9227bdf` | float buckets are relative (9 significant digits), and rows that miss a bucket are paired with `values_equal()`, so the documented 1e-6 relative tolerance applies to rows |
+| SQL prompt | `861b6ec` | CORE_RULES rule 9: keep computed values at full precision; no ROUND/TRUNC unless the question asks |
+
+Measured in two steps:
+
+1. **Matcher only** (`--rescore` of the first runs' stored SQL, no LLM):
+   exactly one change, BIRD B1476 FAIL → PASS (debit_card 66.7% → 77.8%).
+2. **Both fixes**, full re-run (3 trials, same model, settings and data):
+
+| Suite | Before (rescored) | After | Fixed | Regressed | Trial spread after |
+| --- | --- | --- | --- | --- | --- |
+| TPC-DS | 14/20 | **15/20** (75.0%) | T08, T15, T17 | T05, T16 | 20.0 pp |
+| JOB | 12/16 | **12/16** (75.0%) | J01, J07 | J10, J12 | 0.0 pp |
+| BIRD financial | 6/12 | **7/12** (58.3%) | B0169 | — | 25.0 pp |
+| BIRD formula_1 | 3/12 | **4/12** (33.3%) | B0954 | — | 16.7 pp |
+| BIRD debit_card | 7/9 | **7/9** (77.8%) | — | — | 11.1 pp |
+| **Total** | **42/69** (60.9%) | **45/69** (65.2%) | | | |
+
+**The precision rule did what it targets.** Generated SQL containing `ROUND(`
+fell from 7 cases to 1 (B0944, still failing). Four of the five cases that
+failed only on rounding now pass: T15, T17 and B0169 in 3/3 trials, B0954 in
+2/3.
+
+**The four regressions are unrelated to rounding.** T16 summed
+`ext_sales_price` instead of unit `sales_price` in all three trials (the same
+measure-choice failure as T08/T20 earlier). T05 grouped by the surrogate
+`item_sk` as well as the item ID (5,172 vs 5,159 rows). J12 read "rating" from
+`movie_info` instead of `movie_info_idx`, as J08 did earlier. J10 split the
+MINs into independent subqueries. All four were flagged as unstable before or
+recur across runs, so they are trial noise in known failure families, not
+effects of the change.
+
+**Caveat.** +3 cases on 69 (+4.3 pp) is within the per-suite trial spreads
+(0–25 pp), so by the harness rule the *aggregate* is not a measurable
+improvement. The targeted effect is: the specific rounding failures were fixed
+and stayed fixed across trials.
+
+**Still open, in order of frequency:** measure choice between line totals and
+unit prices (TPC-DS T08/T16/T20), unrequested filters or fuzzy `UPPER … LIKE`
+matching, rating read from the wrong typed-info table (JOB), projection and
+DISTINCT choices on BIRD, and B0944's rounding.
+
 ## Files
 
 - `tpcds_configured.{json,md}`, `job_configured.{json,md}` — the scored runs
 - `tpcds_cold.{json,md}` — the 16-case run before dialect/rules/lookup rows
 - `bird_financial.{json,md}`, `bird_formula_1.{json,md}`, `bird_debit_card_specializing.{json,md}` — BIRD runs
+- `*_fixed.{json,md}` — the re-run of all five suites after both fixes

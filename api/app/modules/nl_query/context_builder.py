@@ -3407,7 +3407,17 @@ def build_sql_prompt(
         f"full combination of both, not a truncated slice of one). When in doubt, "
         f"don't add a limit — an oversized result still renders as a table; a "
         f"truncated one silently hides real data.\n"
-        f"9. Output ONLY the complete SQL query — no explanation, no markdown "
+        # Measured 2026-11-29 on public benchmarks (eval/benchmark/2026-11-29):
+        # the model wrapped percentages and ratios in ROUND(..., 2) that no
+        # question asked for in 7 of 69 cases; 5 of them were otherwise
+        # correct and failed only on the rounding. Rounding is presentation —
+        # the result table and chart format numbers for display — while a
+        # rounded value is a different number to anything that consumes it.
+        f"9. NUMERIC PRECISION — return computed values (percentages, ratios, "
+        f"averages, differences) at full precision. Do NOT wrap them in ROUND, TRUNC "
+        f"or a cast to fewer decimal places unless the question explicitly asks for "
+        f"rounding or a number of decimal places.\n"
+        f"10. Output ONLY the complete SQL query — no explanation, no markdown "
         f"fences, no preamble."
     )
 

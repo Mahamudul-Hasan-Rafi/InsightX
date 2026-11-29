@@ -29,6 +29,23 @@ def test_clean_suggestion_drops_empty_and_enforces_limits():
     assert len(out["synonyms"]) == MAX_SYNONYMS
 
 
+def test_reply_matched_by_prompt_row_id_first():
+    folded = {"r1": {"annotation": "by label"}, "1": {"annotation": "by value"}}
+    assert rg.reply_for_row(folded, "r1", {"id": "1"}) == {"annotation": "by label"}
+
+
+def test_reply_keyed_by_single_column_key_value_is_accepted():
+    # IMDB lookups: "r1: id=1, kind=movie" — the model answered {"1": ...}.
+    folded = {"1": {"annotation": "movie"}, "2": {"annotation": "tv series"}}
+    assert rg.reply_for_row(folded, "r2", {"id": "2"}) == {"annotation": "tv series"}
+    assert rg.reply_for_row(folded, "r3", {"id": "3"}) is None
+
+
+def test_reply_for_composite_key_is_never_guessed():
+    folded = {"a": {"annotation": "x"}}
+    assert rg.reply_for_row(folded, "r1", {"k1": "a", "k2": "b"}) is None
+
+
 def test_prompt_renders_only_the_columns_it_is_given():
     prompt = rg.build_row_prompt(
         table_name="LEAVE_TYPE", schema_name="HR", table_description="Leave codes.",

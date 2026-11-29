@@ -1,0 +1,119 @@
+{
+  "suite": "job",
+  "generated_at": "2026-11-29T10:38:28.712618+00:00",
+  "note": "Fingerprints only \u2014 no result values are stored. Regenerate with `python -m eval.verify_golden --suite job`.",
+  "cases": {
+    "J01": {
+      "row_count": 1,
+      "col_count": 3,
+      "sha256": "035f418ce2ac26ef19d349fd9830f633086814a546026b4fab995e62e6d38980",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:40.934031+00:00"
+    },
+    "J02": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "8335a126ce8ca7cba6fedcb1fae046b7efb7985d537a0e09b2582411ff434113",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:40.934031+00:00"
+    },
+    "J03": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "958f7f7176e39adebb0d52c7ee50e99342f808618b83a78a9d3a0e634e937e54",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:40.934031+00:00"
+    },
+    "J04": {
+      "row_count": 1,
+      "col_count": 2,
+      "sha256": "e897eb20afbbeca916aba99f2087eafc0bd00833f20b44ca5c0f774ce08899f0",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:40.934031+00:00"
+    },
+    "J05": {
+      "row_count": 1,
+      "col_count": 3,
+      "sha256": "4a3426de311d3d66f0d8337dc986db316f580194bf3e9391854889db33733806",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:40.934031+00:00"
+    },
+    "J06": {
+      "row_count": 1,
+      "col_count": 2,
+      "sha256": "457696783d4020c53016a0dbbfe6d2de3d3996dc7a24e5bc4d4bb9f83555b644",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:40.934031+00:00"
+    },
+    "J07": {
+      "row_count": 1,
+      "col_count": 3,
+      "sha256": "0e58f14d9866a6a2650de43763e71f0c8fc19b83d79f2a80c331258ca6ffb934",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:40.934031+00:00"
+    },
+    "J08": {
+      "row_count": 1,
+      "col_count": 3,
+      "sha256": "3f639eec3e36b120b957345ace867e7cebe502c939932342000afc309e17c40c",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:40.934031+00:00"
+    },
+    "J09": {
+      "row_count": 1,
+      "col_count": 2,
+      "sha256": "b0e47cff3d01a5a0d1cc0db37049619c3058f38e6f8861771a1834ca878afc7f",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:40.934031+00:00"
+    },
+    "J10": {
+      "row_count": 1,
+      "col_count": 3,
+      "sha256": "0acedf6ff5baac85e8e3de36fe0b5bcf837a54a2170418950fd772a8189f6c23",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:40.934031+00:00"
+    },
+    "J11": {
+      "row_count": 1,
+      "col_count": 2,
+      "sha256": "3fbc47fb78be867807d96c15f297eee55d78ada0fd71c70e3e0caab93c7bbe80",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:40.934031+00:00"
+    },
+    "J12": {
+      "row_count": 1,
+      "col_count": 2,
+      "sha256": "94cd62b28ad98f969462c7d60e8a7285de675009f5e0c7e9586c245f5f23b0fe",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:40.934031+00:00"
+    },
+    "J13": {
+      "row_count": 1,
+      "col_count": 2,
+      "sha256": "95964364716e82308f8c519dd990a19314d6db697322b3aa8a277c856b6a2998",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:40.934031+00:00"
+    },
+    "J14": {
+      "row_count": 1,
+      "col_count": 3,
+      "sha256": "d2cc07ce514702c4b44d5cf4d18d8b3b183e3d7b0dc0fda57450e0d2347df932",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:40.934031+00:00"
+    },
+    "J15": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "3e9950deeda3d34cb6330bd22435a7864f3f022070667ce7c4024b2e63ce66f6",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:40.934031+00:00"
+    },
+    "J16": {
+      "row_count": 1,
+      "col_count": 4,
+      "sha256": "e702cae8ab321808010b16236e5b8f3adfd501b5a5426cf34aec3e99e0813f7b",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:40.934031+00:00"
+    }
+  }
+}

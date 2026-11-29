@@ -62,7 +62,19 @@ def get_suite(name: str) -> Suite:
         return Suite("orbhrm_codelookup", m.ORBHRM_DATASOURCE_ID, m.ORBHRM_SCHEMA, m.ORBHRM_TENANT,
                      m.cases_for, ("simple", "join", "nested", "analytical"),
                      "baseline_orbhrm_codelookup.json", m.ORBHRM_DATASOURCE_NAME)
+    if name == "tpcds":
+        # Public benchmark (scripts/benchmarks/): 16 TPC-DS SF1 queries with
+        # questions written from their business intent. Run with --sql-only.
+        m = importlib.import_module("eval.datasets.tpcds_golden")
+        return Suite("tpcds", m.TPCDS_DATASOURCE_ID, m.TPCDS_SCHEMA, m.TPCDS_TENANT, m.cases_for,
+                     m.CATEGORIES, "baseline_tpcds.json", m.TPCDS_DATASOURCE_NAME)
+    if name == "job":
+        # Public benchmark: 10 Join Order Benchmark queries over IMDB with
+        # questions written from each query's filters. Run with --sql-only.
+        m = importlib.import_module("eval.datasets.job_golden")
+        return Suite("job", m.JOB_DATASOURCE_ID, m.JOB_SCHEMA, m.JOB_TENANT, m.cases_for,
+                     m.CATEGORIES, "baseline_job.json", m.JOB_DATASOURCE_NAME)
     raise ValueError(f"Unknown suite {name!r} (expected: {', '.join(SUITE_NAMES)})")
 
 
-SUITE_NAMES = ("ekyc", "orbhrm", "orbhrm_dump", "orbhrm_codelookup")
+SUITE_NAMES = ("ekyc", "orbhrm", "orbhrm_dump", "orbhrm_codelookup", "tpcds", "job")

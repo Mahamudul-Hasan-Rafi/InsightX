@@ -154,6 +154,13 @@ _MODEL_SEEN: dict[str, Any] = {}
 # whose numbers can be misattributed later.
 _LAYOUT_SEEN: dict[str, str] = {}
 
+# Which compiled graph answers each case: "full" (agent/graph.py, exactly what
+# chat runs) or "sql_only" (eval/sql_only_graph.py — the same SQL path with the
+# conversation routing and the chart/narrative steps removed; --sql-only).
+# Module-level for the same reason as _LAYOUT_SEEN, and recorded in the
+# scorecard so a sql-only number is never compared against a full-graph one.
+_PIPELINE_MODE: dict[str, str] = {"mode": "full"}
+
 # Outcomes that count as passing for accuracy purposes: every value-graded
 # pass-like outcome the matcher defines (PASS and PASS_COLUMN_SUBSET — a
 # faithful projection of the golden result) plus a caveat-graded trap pass.
@@ -286,9 +293,16 @@ async def _run_pipeline(question: str, suite: Suite, db=None,
     # MEASURED in eval/leak_runner.py: one shared session was poisoned by a single
     # failed statement (PendingRollbackError) and every later run then failed its
     # config lookups — two-thirds of a benchmark scored as a pipeline failure.
+    # --sql-only swaps in the benchmark graph; every node it runs is the
+    # production node function (see eval/sql_only_graph.py).
+    if _PIPELINE_MODE["mode"] == "sql_only":
+        from eval.sql_only_graph import get_sql_only_graph
+        graph = get_sql_only_graph()
+    else:
+        graph = get_graph()
     async with AsyncSessionLocal() as run_db:
         try:
-            out = await get_graph().ainvoke(state, config=RunnableConfig(configurable={"db": run_db}))
+            out = await graph.ainvoke(state, config=RunnableConfig(configurable={"db": run_db}))
         except Exception as exc:
             await run_db.rollback()
             return "", [], f"{type(exc).__name__}: {exc}", time.perf_counter() - t0, {}
@@ -730,6 +744,8 @@ def _build_scorecard(records: list[dict], suite: Suite, repeat: int = 1,
         # Which SQL-prompt section ordering produced these numbers. Recorded
         # even when unset, so an old scorecard cannot be mistaken for a v2 one.
         "prompt_layout": _LAYOUT_SEEN.get("sql") or settings.sql_prompt_layout,
+        # full = the chat graph; sql_only = eval/sql_only_graph.py (--sql-only).
+        "pipeline_mode": _PIPELINE_MODE["mode"],
         "repeat": repeat,
         "retrieval_only": retrieval_only,
         "retrieval": retrieval_agg,
@@ -941,6 +957,7 @@ def _render_markdown(sc: dict, categories: tuple[str, ...] = ()) -> str:
         # Which SQL-prompt ordering produced the numbers below; "unrecorded"
         # only for a scorecard written before layouts existed.
         f"- SQL prompt layout: `{sc.get('prompt_layout') or 'unrecorded'}`",
+        f"- Pipeline: `{sc.get('pipeline_mode') or 'full'}`",
         f"- Datasource: **{sc['datasource']}**",
     ]
     if sc.get("retrieval_only"):
@@ -1155,7 +1172,11 @@ async def _amain(args) -> int:
     if not cases:
         print("No cases matched the filter.")
         return 2
+    if getattr(args, "sql_only", False):
+        _PIPELINE_MODE["mode"] = "sql_only"
     mode = "retrieval-only" if args.retrieval_only else "end-to-end"
+    if _PIPELINE_MODE["mode"] == "sql_only" and not args.retrieval_only:
+        mode += ", sql-only graph"
     print(f"Running {len(cases)} case(s) against {suite.datasource_name} ({suite.schema}) ({mode}) …\n")
     sc = await run_cases(cases, suite, verbose=args.verbose, repeat=max(1, args.repeat),
                          retrieval_only=args.retrieval_only, layout=args.layout)
@@ -1251,6 +1272,14 @@ def main() -> int:
             "this flag behaves exactly as before it existed. See "
             "agent/prompt_layout.py; eval/layout_experiment.py drives the A/B."
         ),
+    )
+    p.add_argument(
+        "--sql-only", action="store_true",
+        help=("Answer every case with eval/sql_only_graph.py: the production SQL "
+              "path (retrieval, pruning, context build, all validators, the "
+              "semantic critic and every retry loop) without the conversation "
+              "routing in front or the chart/narrative steps after it. Each "
+              "question is treated as standalone. Recorded as pipeline_mode."),
     )
     p.add_argument("-v", "--verbose", action="store_true", help="Print SQL/tables for non-passing cases.")
     args = p.parse_args()

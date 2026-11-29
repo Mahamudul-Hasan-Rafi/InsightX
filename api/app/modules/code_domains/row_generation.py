@@ -119,6 +119,28 @@ def clean_suggestion(raw: Any) -> Optional[dict[str, Any]]:
     return {"annotation": annotation, "synonyms": synonyms or None}
 
 
+def reply_for_row(folded: dict[str, Any], rid: str, row_key: dict[str, Any]) -> Any:
+    """
+    The model's entry for one prompt row, from a reply whose keys were
+    lower-cased (`folded`).
+
+    The prompt labels rows r1, r2, ... and asks for one entry per label. When
+    the table's key column is itself named like an id (IMDB's lookups:
+    "r1: id=1, kind=movie"), models frequently key the reply by the row's own
+    key VALUE — {"1": {...}} — instead. Measured 2026-11-29 on the six IMDB
+    lookup tables: every suggestion of five of them was silently dropped
+    ("generated: 0", no warning). A single-column key value identifies its
+    row unambiguously, so it is accepted as a fallback; composite keys are
+    not guessed.
+    """
+    raw = folded.get(rid)
+    if raw is None and len(row_key) == 1:
+        only = next(iter(row_key.values()))
+        if only is not None:
+            raw = folded.get(str(only).strip().lower())
+    return raw
+
+
 def build_row_prompt(
     *,
     table_name: str,
@@ -252,8 +274,11 @@ async def generate_row_annotations(
             table_desc, column_notes = await _documentation(
                 datasource_id, schema_name, shape.table, tenant_id, db)
             examples = [a for a in stored if not a["is_stale"]][:_STYLE_EXAMPLES]
+            # timeout_seconds, not timeout: get_chat() has no `timeout` keyword
+            # (see its own comment on the rename), so the old spelling raised
+            # TypeError and every "Generate with AI" run for lookup rows failed.
             llm = await get_chat(purpose="annotation", tenant_id=tenant_id, db=db,
-                                 temperature=0.2, format="json", timeout=180)
+                                 temperature=0.2, format="json", timeout_seconds=180)
 
             generated = 0
             failed = 0
@@ -280,7 +305,7 @@ async def generate_row_annotations(
                     raw_rows = {}
                 folded = {str(k).lower(): v for k, v in raw_rows.items()}
                 for rid, (r, key, h) in zip(ids, chunk):
-                    cleaned = clean_suggestion(folded.get(rid))
+                    cleaned = clean_suggestion(reply_for_row(folded, rid, key))
                     if cleaned is None:
                         continue
                     generated += 1

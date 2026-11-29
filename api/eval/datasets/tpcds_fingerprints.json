@@ -1,0 +1,147 @@
+{
+  "suite": "tpcds",
+  "generated_at": "2026-11-29T10:37:39.413930+00:00",
+  "note": "Fingerprints only \u2014 no result values are stored. Regenerate with `python -m eval.verify_golden --suite tpcds`.",
+  "cases": {
+    "T01": {
+      "row_count": 89,
+      "col_count": 4,
+      "sha256": "f0d138362baae52e94e56dbb31dcb2faa52ca1205d6491c31544fec823fa4bf1",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:22.168915+00:00"
+    },
+    "T02": {
+      "row_count": 10,
+      "col_count": 4,
+      "sha256": "b3f889b32f7c02f6f38dc07b91070f2b460c5753d7e8bf9665a6b727c122bd8b",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:22.168915+00:00"
+    },
+    "T03": {
+      "row_count": 104,
+      "col_count": 3,
+      "sha256": "e795389dfdf13a548aa30d2522dd23c9fdb4ea4910a36a7303fec6abef7609ef",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:22.168915+00:00"
+    },
+    "T04": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "4c8172b7658d037beac6b23c0304fd6946de255a165436b541ff2db2d2cdc1f1",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:22.168915+00:00"
+    },
+    "T05": {
+      "row_count": 5159,
+      "col_count": 5,
+      "sha256": "ea20464a870441c6d692e469bb6c68620bca635aa49c897cb56d84f10c82833f",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:22.168915+00:00"
+    },
+    "T06": {
+      "row_count": 160,
+      "col_count": 5,
+      "sha256": "fdc879e8bcaeef36ba188d3f0acce956d50bdbeeb613b28a8abec3d54d16e2d2",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:22.168915+00:00"
+    },
+    "T07": {
+      "row_count": 3201,
+      "col_count": 5,
+      "sha256": "e0b2087fd05905fac65d0819a74c0cecb8b817a3146652e827f9f00c714e6d95",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:22.168915+00:00"
+    },
+    "T08": {
+      "row_count": 202,
+      "col_count": 2,
+      "sha256": "63e1176f6876be1624b2e49cc27d9f90032932e264a72b80995e7b79a9ecea78",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:22.168915+00:00"
+    },
+    "T09": {
+      "row_count": 1,
+      "col_count": 3,
+      "sha256": "f7fc55ec04a90d9e9ee806072a386a8fb657ec210fbc82c90ffa5e6bf805b2c4",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:22.168915+00:00"
+    },
+    "T10": {
+      "row_count": 7169,
+      "col_count": 2,
+      "sha256": "16bdddcc83c04e8c0ca7f97d61c1c5cfcce596064bfdcd2121d6b0911c577b8f",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:22.168915+00:00"
+    },
+    "T11": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "b7f489cfd7d59dd4b2dc2719b2a2daeb5a977559f51b7dd558ab53b6153850f6",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:22.168915+00:00"
+    },
+    "T12": {
+      "row_count": 1,
+      "col_count": 3,
+      "sha256": "3b1e884feb9c1cb9400813c9d390a9e83fa9dc5023adc9aed5aa531018a205da",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:22.168915+00:00"
+    },
+    "T13": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "1a1f5ca6ac8e68d849530246b627923b0e103cf0d008fe2a7192b0dc1d3c5da6",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:22.168915+00:00"
+    },
+    "T14": {
+      "row_count": 6,
+      "col_count": 14,
+      "sha256": "22569383bcf17cdf4005fbc4ffcf48fcab2e037c2363bdc0de3197d118ee30e4",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:22.168915+00:00"
+    },
+    "T15": {
+      "row_count": 2521,
+      "col_count": 7,
+      "sha256": "520ec3274c1455f16357b95bb5954b455a6e0cb23c4ba360207634c0a224ff48",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:22.168915+00:00"
+    },
+    "T16": {
+      "row_count": 2735,
+      "col_count": 8,
+      "sha256": "1409e16e87d3a06b0504c555c12d275e0107c029837bd310b74ef334158b4c20",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:22.168915+00:00"
+    },
+    "T17": {
+      "row_count": 1407,
+      "col_count": 7,
+      "sha256": "b6c5629977372224b4125eb5248464a4f53769a7c1fd3e351b6f1ede1c9c86bb",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:22.168915+00:00"
+    },
+    "T18": {
+      "row_count": 1,
+      "col_count": 3,
+      "sha256": "7991c42f4259f037375ebaf29316f982f765fe81adcfaed2d0d1a48eb9f28ba1",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:22.168915+00:00"
+    },
+    "T19": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "e343b09a73130c68f70e1a79ac309ca666ab9663a00e37ef8b19776b521ce43b",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:22.168915+00:00"
+    },
+    "T20": {
+      "row_count": 121,
+      "col_count": 6,
+      "sha256": "26af15f86e198fad653048820c5d03145259e13930b88d8ff3c93aa6868a72a5",
+      "status": "verified",
+      "verified_at": "2026-11-29T10:37:22.168915+00:00"
+    }
+  }
+}

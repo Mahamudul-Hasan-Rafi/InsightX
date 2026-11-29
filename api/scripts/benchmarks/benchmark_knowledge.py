@@ -299,9 +299,132 @@ JOB_RULES: list[dict] = [
 # The six flat lookup tables of the IMDB schema (id -> label).
 JOB_LOOKUPS = ["info_type", "kind_type", "role_type", "company_type", "comp_cast_type", "link_type"]
 
+# ═════════════════════════════════════════════════════════════════════════════
+# BIRD dev databases (bench_bird_<db>)
+# Source: BIRD's official database_description/*.csv (the documentation BIRD
+# ships for every system) and the stored data formats. Per-question "evidence"
+# is NOT used here — it travels with each question, as in BIRD's own setting.
+# ═════════════════════════════════════════════════════════════════════════════
+
+BIRD_FINANCIAL_SYNTAX = """\
+  - PostgreSQL. Every table lives in schema bench_bird_financial; always
+    qualify it. Identifiers are lowercase. The table "order" is a reserved
+    word: always write bench_bird_financial."order".
+  - Dates are stored as ISO TEXT 'YYYY-MM-DD' (account.date, loan.date,
+    trans.date, card.issued, client.birth_date). Compare them as strings
+    ('1996-01-01') or CAST(col AS DATE) for date arithmetic.
+  - district's attribute columns are named a2 ... a16 (see the column
+    annotations for what each one holds)."""
+
+BIRD_FINANCIAL_RULES_TEXT = """\
+HOW THIS BANK DATABASE IS BUILT (BIRD financial — a Czech bank)
+client and account are many-to-many through disp (one row per client's right
+on an account). account.district_id is the branch's district; client.district_id
+is where the client lives; both reference district. loan, "order" (permanent
+payment orders) and trans belong to an account; card belongs to a disp row.
+Code values are Czech (meanings are in the column annotations)."""
+
+BIRD_FINANCIAL_RULES: list[dict] = [
+    {"title": "Clients, accounts and dispositions", "scope": "tables",
+     "trigger_tables": ["disp", "client", "account"], "priority": 10,
+     "rule_text": ("disp links a client to an account: disp.client_id -> client.client_id, "
+                   "disp.account_id -> account.account_id. disp.type is the client's right on the account: "
+                   "'OWNER' owns it, 'DISPONENT' may use it. Only an account's owner can issue permanent "
+                   "orders or apply for loans. Join client to account through disp.")},
+    {"title": "District attributes", "scope": "tables", "trigger_tables": ["district"], "priority": 20,
+     "rule_text": ("district columns: a2 district name, a3 region, a4 number of inhabitants, a5-a8 number "
+                   "of municipalities by size, a10 ratio of urban inhabitants, a11 average salary, a12 "
+                   "unemployment rate 1995, a13 unemployment rate 1996, a14 entrepreneurs per 1000 "
+                   "inhabitants, a15 crimes committed 1995, a16 crimes committed 1996.")},
+    {"title": "Cards", "scope": "tables", "trigger_tables": ["card"], "priority": 30,
+     "rule_text": ("card.disp_id -> disp.disp_id (a card is issued to a client's disposition, not directly "
+                   "to an account). card.type is the card class (junior, classic, gold).")},
+    {"title": "Transactions", "scope": "tables", "trigger_tables": ["trans"], "priority": 40,
+     "rule_text": ("trans is one transaction on an account: trans.type is the direction (credit or "
+                   "withdrawal), trans.operation the mode, trans.k_symbol the purpose (Czech codes; see the "
+                   "column annotations). trans.amount is the amount, trans.balance the account balance "
+                   "AFTER the transaction.")},
+]
+
+BIRD_F1_SYNTAX = """\
+  - PostgreSQL. Every table lives in schema bench_bird_formula_1; always
+    qualify it. Identifiers are LOWERCASE: BIRD's camelCase names are stored
+    as driverid, raceid, circuitid, constructorid, positionorder, fastestlaptime,
+    statusid, laptimes, pitstops, driverstandings, constructorstandings, ...
+  - Dates are ISO TEXT 'YYYY-MM-DD' (races.date, drivers.dob). Lap and
+    qualifying times are TEXT like '1:27.452' (minutes:seconds.milliseconds);
+    use the *milliseconds integer columns for arithmetic where they exist."""
+
+BIRD_F1_RULES_TEXT = """\
+HOW THIS FORMULA 1 DATABASE IS BUILT (BIRD formula_1)
+races (year, round, name, date) take place at circuits (name, location,
+country). For each race: results (one row per driver), qualifying (q1/q2/q3
+times), laptimes (per lap), pitstops, and the cumulative driverstandings /
+constructorstandings after that race. drivers and constructors are the
+participants; status describes how a result ended (results.statusid)."""
+
+BIRD_F1_RULES: list[dict] = [
+    {"title": "Race results and finishing", "scope": "tables", "trigger_tables": ["results"], "priority": 10,
+     "rule_text": ("results.time is present only when the driver finished the race. Only the winner's time "
+                   "is an absolute race time ('H:MM:SS.mmm'); every other finisher's time is the gap to the "
+                   "winner ('+S.mmm'). results.milliseconds is the actual finishing time. results.position "
+                   "is the finishing position (NULL when not classified); positionorder is always set. "
+                   "results.statusid -> status.statusid explains how the race ended for that driver.")},
+    {"title": "Qualifying periods", "scope": "tables", "trigger_tables": ["qualifying"], "priority": 20,
+     "rule_text": ("qualifying has one row per driver per race with q1, q2, q3 lap times. Every driver "
+                   "sets q1; only the top 15 of q1 have q2; only the top 10 of q2 have q3. The five slowest "
+                   "in q1 are eliminated in the first period (q2 is NULL for them); the five outside the "
+                   "top 10 in q2 are eliminated in the second period.")},
+    {"title": "Circuits and races", "scope": "tables", "trigger_tables": ["races", "circuits"], "priority": 30,
+     "rule_text": ("races.circuitid -> circuits.circuitid. circuits.name is the circuit's full name, "
+                   "circuits.location its city/place and circuits.country its country. races.name is the "
+                   "Grand Prix name, races.year its season, races.url / circuits.url / drivers.url the "
+                   "introduction web pages.")},
+    {"title": "Standings", "scope": "tables", "trigger_tables": ["driverstandings", "constructorstandings"],
+     "priority": 40,
+     "rule_text": ("driverstandings / constructorstandings hold the cumulative championship standing AFTER "
+                   "each race (raceid): points, position and wins so far in that season.")},
+]
+
+BIRD_DEBIT_SYNTAX = """\
+  - PostgreSQL. Every table lives in schema bench_bird_debit_card_specializing;
+    always qualify it. Identifiers are LOWERCASE (customerid, gasstationid,
+    productid, chainid, transactionid, ...).
+  - yearmonth.date is TEXT 'YYYYMM' (e.g. '201309'): its first 4 characters
+    are the year and the last 2 the month. transactions_1k.date is ISO TEXT
+    'YYYY-MM-DD'; transactions_1k.time is TEXT 'HH:MM:SS'."""
+
+BIRD_DEBIT_RULES_TEXT = """\
+HOW THIS FUEL-CARD DATABASE IS BUILT (BIRD debit_card_specializing)
+customers (segment, currency) have monthly consumption totals in yearmonth
+(one row per customer per month) and individual card transactions in
+transactions_1k, made at gasstations (country, chain segment) for products."""
+
+BIRD_DEBIT_RULES: list[dict] = [
+    {"title": "Monthly consumption", "scope": "tables", "trigger_tables": ["yearmonth"], "priority": 10,
+     "rule_text": ("yearmonth holds one row per customer per month: customerid -> customers.customerid, "
+                   "date 'YYYYMM' text, consumption = that month's total consumption. Filter a year with "
+                   "SUBSTRING(date FROM 1 FOR 4) or a month range on the text value.")},
+    {"title": "Transactions", "scope": "tables", "trigger_tables": ["transactions_1k"], "priority": 20,
+     "rule_text": ("transactions_1k is one card transaction: customerid -> customers, gasstationid -> "
+                   "gasstations, productid -> products. amount is the quantity and price the unit price; "
+                   "the total price of a transaction is amount * price.")},
+    {"title": "Two different segments", "scope": "tables", "trigger_tables": ["customers", "gasstations"],
+     "priority": 30,
+     "rule_text": ("customers.segment is the CLIENT segment; gasstations.segment is the gas-station CHAIN "
+                   "segment. They are unrelated vocabularies — use the one the question's noun refers to. "
+                   "customers.currency is the currency the customer pays in.")},
+]
+
 KNOWLEDGE = {
     "tpcds": {"syntax": TPCDS_SYNTAX, "business_rules": TPCDS_BUSINESS_RULES,
               "rules": TPCDS_RULES, "lookups": TPCDS_LOOKUPS},
     "job":   {"syntax": JOB_SYNTAX, "business_rules": JOB_BUSINESS_RULES,
               "rules": JOB_RULES, "lookups": JOB_LOOKUPS},
+    "bird_financial": {"syntax": BIRD_FINANCIAL_SYNTAX, "business_rules": BIRD_FINANCIAL_RULES_TEXT,
+                       "rules": BIRD_FINANCIAL_RULES, "lookups": []},
+    "bird_formula_1": {"syntax": BIRD_F1_SYNTAX, "business_rules": BIRD_F1_RULES_TEXT,
+                       "rules": BIRD_F1_RULES, "lookups": ["status"]},
+    "bird_debit_card_specializing": {"syntax": BIRD_DEBIT_SYNTAX, "business_rules": BIRD_DEBIT_RULES_TEXT,
+                                     "rules": BIRD_DEBIT_RULES, "lookups": ["products"]},
 }

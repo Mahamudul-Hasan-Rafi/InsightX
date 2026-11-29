@@ -71,7 +71,18 @@ CREATED_BY = "benchmark-setup"  # audit value on the datasource row
 BENCHMARKS = {
     "tpcds": {"name": "Benchmark TPC-DS SF1", "schema": "bench_tpcds"},
     "job":   {"name": "Benchmark JOB IMDB",   "schema": "bench_imdb"},
+    # BIRD dev databases (load_bird.py). `bird_db` is the BIRD db_id; their
+    # relationships and official column documentation are read from the
+    # extracted BIRD dev folder (--bird-dir).
+    "bird_financial": {"name": "Benchmark BIRD financial", "schema": "bench_bird_financial",
+                       "bird_db": "financial"},
+    "bird_formula_1": {"name": "Benchmark BIRD formula_1", "schema": "bench_bird_formula_1",
+                       "bird_db": "formula_1"},
+    "bird_debit_card_specializing": {"name": "Benchmark BIRD debit_card_specializing",
+                                     "schema": "bench_bird_debit_card_specializing",
+                                     "bird_db": "debit_card_specializing"},
 }
+BIRD_DIR: Path | None = None   # set from --bird-dir
 
 # How many tables are annotated at once. Each is one model call per column
 # batch; three in flight keeps a 24-table schema to a few minutes without
@@ -87,8 +98,116 @@ def _relationships(benchmark: str) -> list[dict]:
         rels += [dict(from_table=a, from_column=b, to_table=c, to_column=d, join_condition=j)
                  for a, b, c, d, j in COMPOSITE_RELATIONSHIPS]
         return rels
-    from scripts.benchmarks.job_schema import FOREIGN_KEYS
-    return [dict(from_table=a, from_column=b, to_table=c, to_column=d) for a, b, c, d in FOREIGN_KEYS]
+    if benchmark == "job":
+        from scripts.benchmarks.job_schema import FOREIGN_KEYS
+        return [dict(from_table=a, from_column=b, to_table=c, to_column=d) for a, b, c, d in FOREIGN_KEYS]
+    # BIRD: the official dev_tables.json foreign_keys — pairs of column
+    # indices, (referencing column, referenced column). Names are lower-cased
+    # to match load_bird.py.
+    import json
+    meta = {t["db_id"]: t for t in json.loads((_bird_dir() / "dev_tables.json").read_text(encoding="utf-8"))}
+    m = meta[BENCHMARKS[benchmark]["bird_db"]]
+    cols, tables = m["column_names_original"], m["table_names_original"]
+    out, seen = [], set()
+    for a, b in m["foreign_keys"]:
+        (ta, ca), (tb, cb) = cols[a], cols[b]
+        rel = (tables[ta].lower(), ca.lower(), tables[tb].lower(), cb.lower())
+        if rel not in seen and rel[0] != rel[2]:
+            seen.add(rel)
+            out.append(dict(from_table=rel[0], from_column=rel[1], to_table=rel[2], to_column=rel[3]))
+    for rel in BIRD_EXTRA_RELATIONSHIPS.get(BENCHMARKS[benchmark]["bird_db"], []):
+        if rel not in seen:
+            seen.add(rel)
+            out.append(dict(from_table=rel[0], from_column=rel[1], to_table=rel[2], to_column=rel[3]))
+    return out
+
+
+# Keys BIRD's dev_tables.json leaves undeclared although the schema plainly
+# uses them: debit_card_specializing declares only yearmonth -> customers, yet
+# transactions_1k carries customerid / gasstationid / productid, each the
+# primary key of its own table (and BIRD's gold SQL joins on exactly these).
+# A steward onboarding the database would enter them, so they are added as
+# manual relationships — never inferred from the eval questions.
+BIRD_EXTRA_RELATIONSHIPS: dict[str, list[tuple[str, str, str, str]]] = {
+    "debit_card_specializing": [
+        ("transactions_1k", "customerid", "customers", "customerid"),
+        ("transactions_1k", "gasstationid", "gasstations", "gasstationid"),
+        ("transactions_1k", "productid", "products", "productid"),
+    ],
+}
+
+
+def _bird_dir() -> Path:
+    if BIRD_DIR is None:
+        raise SystemExit("--bird-dir is required for the BIRD benchmarks")
+    return BIRD_DIR
+
+
+def _official_bird_annotations(bird_db: str) -> dict[str, dict[str, str]]:
+    """
+    BIRD's database_description/<table>.csv → {table: {column: annotation}}.
+
+    Each CSV row documents one column: original_column_name, column_name (an
+    expanded human name), column_description, data_format, value_description
+    (code meanings, units, caveats). The annotation keeps all of it, in that
+    order, because the value description is where BIRD puts the facts a
+    reader cannot infer ('A' = contract finished, no problems; unit: month).
+    Files mix encodings and carry stray spaces in names, so both are cleaned.
+    """
+    import csv
+    import io
+    import re as _re
+
+    folder = _bird_dir() / "dev_databases" / bird_db / "database_description"
+    out: dict[str, dict[str, str]] = {}
+    for f in sorted(folder.glob("*.csv")):
+        raw = f.read_bytes()
+        try:
+            text_ = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text_ = raw.decode("cp1252", errors="replace")
+        cols: dict[str, str] = {}
+        for row in csv.DictReader(io.StringIO(text_)):
+            row = {(k or "").strip().lower(): (v or "") for k, v in row.items()}
+            name = row.get("original_column_name", "").strip()
+            if not name:
+                continue
+            clean = lambda s: _re.sub(r"\s+", " ", s or "").strip(" ,")
+            parts = []
+            human, desc = clean(row.get("column_name")), clean(row.get("column_description"))
+            if human and human.lower() != name.lower() and human.lower() != desc.lower():
+                parts.append(f"{human}:")
+            if desc:
+                parts.append(desc.rstrip(".") + ".")
+            if clean(row.get("data_format")):
+                parts.append(f"Format: {clean(row.get('data_format'))}.")
+            if clean(row.get("value_description")):
+                parts.append(f"Values: {clean(row.get('value_description'))}")
+            if parts:
+                cols[name.lower()] = " ".join(parts)[:2000]
+        out[f.stem.lower()] = cols
+    return out
+
+
+async def step_official_descriptions(ds_id: str, cfg: dict) -> None:
+    """Save BIRD's official column documentation as the column annotations."""
+    from app.modules.annotations import service as ann_service
+    from app.modules.annotations.schemas import ColumnAnnotationItem, TableAnnotationPutPayload
+
+    docs = _official_bird_annotations(cfg["bird_db"])
+    live = set(await _tables(cfg["schema"]))
+    saved = 0
+    for table, cols in docs.items():
+        if table not in live or not cols:
+            print(f"official_descriptions: skip {table} (not a loaded table)" if table not in live else "")
+            continue
+        payload = TableAnnotationPutPayload(
+            annotations=[ColumnAnnotationItem(column_name=c, annotation=a) for c, a in cols.items()])
+        async with AsyncSessionLocal() as db:
+            await ann_service.put_table_annotations(ds_id, cfg["schema"], table, TENANT, payload, db)
+            await db.commit()
+        saved += len(cols)
+    print(f"official_descriptions: {saved} column annotation(s) from BIRD's database_description")
 
 
 async def _datasource_id(name: str) -> str | None:
@@ -359,6 +478,8 @@ async def amain(args) -> None:
         raise SystemExit(f"datasource {cfg['name']!r} not registered — run --steps create first")
     if "retest" in steps:
         await step_retest(ds_id)
+    if "official_descriptions" in steps:
+        await step_official_descriptions(ds_id, cfg)
     if "annotate" in steps:
         await step_annotate(ds_id, cfg, args.reannotate)
     if "relationships" in steps:
@@ -381,7 +502,11 @@ def main() -> None:
                          "code_domains, index, deactivate")
     ap.add_argument("--reannotate", action="store_true", help="regenerate tables already annotated")
     ap.add_argument("--force-index", action="store_true", help="re-embed everything")
-    asyncio.run(amain(ap.parse_args()))
+    ap.add_argument("--bird-dir", type=Path, help="extracted BIRD dev folder (BIRD benchmarks only)")
+    args = ap.parse_args()
+    global BIRD_DIR
+    BIRD_DIR = args.bird_dir
+    asyncio.run(amain(args))
 
 
 if __name__ == "__main__":

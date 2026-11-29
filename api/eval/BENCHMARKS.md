@@ -16,6 +16,33 @@ registered through the service layer, which publishes no Keycloak roles.
 
 ---
 
+| `bird_financial` | Benchmark BIRD financial | `bench_bird_financial` | 8 | 12 | BIRD dev (Li et al., NeurIPS 2023): question + evidence + gold SQL, verbatim |
+| `bird_formula_1` | Benchmark BIRD formula_1 | `bench_bird_formula_1` | 13 | 12 | 〃 |
+| `bird_debit_card_specializing` | Benchmark BIRD debit_card_specializing | `bench_bird_debit_card_specializing` | 5 | 9 | 〃 |
+
+**BIRD specifics.**
+- Data: `dev.zip` (346 MB) from `bird-bench.oss-cn-beijing.aliyuncs.com`.
+- Loading: `load_bird.py --bird-dir <extracted dev folder> --db <db_id>`
+  copies each SQLite database into Postgres with lower-cased identifiers.
+  Dates stay ISO text, exactly as in SQLite, because BIRD's gold SQL relies on
+  text semantics.
+- Questions: each carries BIRD's **evidence** ("External knowledge: …"), the
+  standard leaderboard setting.
+- Annotations: BIRD's **official column documentation**
+  (`database_description/*.csv`: description, format, value meanings) is saved
+  first by the `official_descriptions` step. The AI generator then fills only
+  the empty fields.
+- Reference SQL: BIRD's gold, translated SQLite→Postgres by sqlglot. A
+  question is kept only if the translation reproduces the gold result on
+  SQLite exactly and the result is non-empty.
+- Selection: the first 4 valid questions per difficulty per database, in
+  question order.
+
+```bash
+STEPS=create,official_descriptions,annotate,relationships,knowledge,code_domains,index
+python scripts/benchmarks/register_datasources.py --benchmark bird_financial --bird-dir <dir> --steps $STEPS
+```
+
 ## 1. Load the data (one-off)
 
 ```bash

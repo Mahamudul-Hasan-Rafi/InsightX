@@ -1,0 +1,91 @@
+{
+  "suite": "bird_formula_1",
+  "generated_at": "2026-11-29T11:41:17.448418+00:00",
+  "note": "Fingerprints only \u2014 no result values are stored. Regenerate with `python -m eval.verify_golden --suite bird_formula_1`.",
+  "cases": {
+    "B0846": {
+      "row_count": 5,
+      "col_count": 1,
+      "sha256": "1b3b0b9a97f5ac5e80e9d76b7e06ed662940a3b3d4854bb7f543ecbdeba59a83",
+      "status": "verified",
+      "verified_at": "2026-11-29T11:41:17.217210+00:00"
+    },
+    "B0847": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "718cc6c4fada4c4aebbfca1aaea890905485ae7e60bca1503983bca6babde6ab",
+      "status": "verified",
+      "verified_at": "2026-11-29T11:41:17.217210+00:00"
+    },
+    "B0848": {
+      "row_count": 14,
+      "col_count": 1,
+      "sha256": "276bb803fc3e10f2b7c3de356d37bca8e100d23a48e61fcfc46a7a57f11adfdc",
+      "status": "verified",
+      "verified_at": "2026-11-29T11:41:17.217210+00:00"
+    },
+    "B0849": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "fd0e1527b1b47d6b6c1ef11677ce3485f58ae725433ccbd234ff8dd5241462f4",
+      "status": "verified",
+      "verified_at": "2026-11-29T11:41:17.217210+00:00"
+    },
+    "B0850": {
+      "row_count": 3,
+      "col_count": 1,
+      "sha256": "2ec7359411b1a3f7e4b1acdaee6f1a8bee6e9254675246b9dc076dc6352f117a",
+      "status": "verified",
+      "verified_at": "2026-11-29T11:41:17.217210+00:00"
+    },
+    "B0852": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "d32774d82b6be19160791ef8e76213c986b3bb81fae089f827d7d79b037c364a",
+      "status": "verified",
+      "verified_at": "2026-11-29T11:41:17.217210+00:00"
+    },
+    "B0865": {
+      "row_count": 1,
+      "col_count": 2,
+      "sha256": "0587e78ddbf0168ba8bb7aa5924bc34a07440a03e6a583e778337d7a996d4bf2",
+      "status": "verified",
+      "verified_at": "2026-11-29T11:41:17.217210+00:00"
+    },
+    "B0866": {
+      "row_count": 9,
+      "col_count": 3,
+      "sha256": "d99d162ecf3d1a93bd5fd9e45e92b3ad8546ae35711caad22b6918420379beff",
+      "status": "verified",
+      "verified_at": "2026-11-29T11:41:17.217210+00:00"
+    },
+    "B0896": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "a4c80c8cc7743fc6609a14f99f35a0347f57ab813778b6f85c879f8cbd74b760",
+      "status": "verified",
+      "verified_at": "2026-11-29T11:41:17.217210+00:00"
+    },
+    "B0944": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "c9f7c080c07fff55de8e7473839387d85b0d3e287fd6f7d707acc64d08210b15",
+      "status": "verified",
+      "verified_at": "2026-11-29T11:41:17.217210+00:00"
+    },
+    "B0954": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "12d733a6b179ac88fc91331bedf01e062679fe273c77a9a4b6cd27fa64c4188d",
+      "status": "verified",
+      "verified_at": "2026-11-29T11:41:17.217210+00:00"
+    },
+    "B0955": {
+      "row_count": 25,
+      "col_count": 2,
+      "sha256": "ff30ed5e0274ccdbc5ea7583ead8d0e7f909911a5c89228d313c6547d3d72735",
+      "status": "verified",
+      "verified_at": "2026-11-29T11:41:17.217210+00:00"
+    }
+  }
+}

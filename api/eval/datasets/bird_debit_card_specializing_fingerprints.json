@@ -1,0 +1,70 @@
+{
+  "suite": "bird_debit_card_specializing",
+  "generated_at": "2026-11-29T11:41:19.675184+00:00",
+  "note": "Fingerprints only \u2014 no result values are stored. Regenerate with `python -m eval.verify_golden --suite bird_debit_card_specializing`.",
+  "cases": {
+    "B1470": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "a37770605539078f0cc461a40fbc3cc4a56f7d3b70700d74076240b5ca636311",
+      "status": "verified",
+      "verified_at": "2026-11-29T11:41:18.970749+00:00"
+    },
+    "B1471": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "f658af0e00f593580d4b530c15cb195c0d2dbc41ea75ad3b685b5f4a7312c541",
+      "status": "verified",
+      "verified_at": "2026-11-29T11:41:18.970749+00:00"
+    },
+    "B1472": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "3f9bfbd3907b70f62bf432fd6e1a00cf0bd2df792a665fc03b40f43fe3340bef",
+      "status": "verified",
+      "verified_at": "2026-11-29T11:41:18.970749+00:00"
+    },
+    "B1473": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "91ee79ca7d2f98dc044343c431b4f2462ede5aadede3f71531a533b501c053ff",
+      "status": "verified",
+      "verified_at": "2026-11-29T11:41:18.970749+00:00"
+    },
+    "B1475": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "44aaaabb952295e78b3969b6ffd19f73c88711b02d238f32204e5d890641e25b",
+      "status": "verified",
+      "verified_at": "2026-11-29T11:41:18.970749+00:00"
+    },
+    "B1476": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "50a1f5c9a73f7745e588479fe5c9aeb6beeedcdb89bfe5cd3002ca4f74a2669b",
+      "status": "verified",
+      "verified_at": "2026-11-29T11:41:18.970749+00:00"
+    },
+    "B1477": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "de2768db73299926b6ea2438bc8f68c0eb8670e884ef7ee4e52c79eec3df301f",
+      "status": "verified",
+      "verified_at": "2026-11-29T11:41:18.970749+00:00"
+    },
+    "B1478": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "8aa79394b17d53b3bf528b9ef9407c64ac5244d6c1e45e56584d152a8f44b291",
+      "status": "verified",
+      "verified_at": "2026-11-29T11:41:18.970749+00:00"
+    },
+    "B1479": {
+      "row_count": 1,
+      "col_count": 1,
+      "sha256": "de2768db73299926b6ea2438bc8f68c0eb8670e884ef7ee4e52c79eec3df301f",
+      "status": "verified",
+      "verified_at": "2026-11-29T11:41:18.970749+00:00"
+    }
+  }
+}

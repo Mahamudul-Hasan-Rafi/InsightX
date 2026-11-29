@@ -74,7 +74,17 @@ def get_suite(name: str) -> Suite:
         m = importlib.import_module("eval.datasets.job_golden")
         return Suite("job", m.JOB_DATASOURCE_ID, m.JOB_SCHEMA, m.JOB_TENANT, m.cases_for,
                      m.CATEGORIES, "baseline_job.json", m.JOB_DATASOURCE_NAME)
+    if name.startswith("bird_"):
+        # BIRD dev (Li et al., NeurIPS 2023): one suite per database, all
+        # defined in bird_golden.py. Questions carry BIRD's evidence.
+        m = importlib.import_module("eval.datasets.bird_golden")
+        db = name[len("bird_"):]
+        if db in m.DATABASES:
+            schema, ds_name, ds_id = m.DATABASES[db]
+            return Suite(name, ds_id, schema, m.BIRD_TENANT, m.cases_for_db(db),
+                         m.CATEGORIES, f"baseline_{name}.json", ds_name)
     raise ValueError(f"Unknown suite {name!r} (expected: {', '.join(SUITE_NAMES)})")
 
 
-SUITE_NAMES = ("ekyc", "orbhrm", "orbhrm_dump", "orbhrm_codelookup", "tpcds", "job")
+SUITE_NAMES = ("ekyc", "orbhrm", "orbhrm_dump", "orbhrm_codelookup", "tpcds", "job",
+               "bird_financial", "bird_formula_1", "bird_debit_card_specializing")

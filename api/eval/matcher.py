@@ -109,19 +109,42 @@ def values_equal(a: Any, b: Any) -> bool:
     return a == b
 
 
+def _quantise(v: Any) -> Any:
+    """
+    Bucket key for ONE cell. Floats are quantised to 9 SIGNIFICANT digits — a
+    RELATIVE grid, like the tolerance itself (REL_TOL) — so two cells in the
+    same bucket always differ by far less than the tolerance; everything else
+    is returned as-is.
+
+    WHY NOT round(v, 6) (the previous rule, fixed 2026-11-29): six DECIMAL
+    places is an ABSOLUTE grid, wrong in both directions:
+      * too strict for large numbers — BIRD B1476's correct 402,524,570.16999483
+        vs the reference's 402,524,570.17 (a 1e-11 relative float-summation
+        difference) landed in different buckets, and the row comparison, which
+        compared buckets only, scored a correct answer FAIL_ROWS;
+      * too loose for tiny ones — 1e-8 and 2e-8 both became 0.0, so the bucket
+        comparison PASSED values values_equal() itself rejects.
+    A bucket is only a fast path: cells that land in different buckets are
+    still compared with values_equal() (see _rows_equal), so the tolerance
+    decides, exactly as README §1.4 says.
+    """
+    if isinstance(v, float):
+        if math.isnan(v):
+            return "\x00__NaN__"   # NaN != NaN would never match in a Counter
+        if math.isinf(v):
+            return v
+        return float(f"{v:.9g}")
+    return v
+
+
 def _col_key(values: Sequence[Any]) -> tuple:
     """
     Hashable fingerprint of a column's value-vector, used for fast candidate
-    lookup. Floats are quantised so that values differing only within tolerance
-    land in the same bucket; exact comparison still happens in values_equal().
+    lookup. Floats are quantised (_quantise) so that values differing only by
+    float noise usually land in the same bucket; a miss falls back to the
+    tolerance-aware scan in _align_columns, so quantisation never decides.
     """
-    out = []
-    for v in values:
-        if isinstance(v, float):
-            out.append(round(v, 6))
-        else:
-            out.append(v)
-    return tuple(out)
+    return tuple(_quantise(v) for v in values)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -181,8 +204,64 @@ def _align_columns(
 
 
 def _row_multiset(rows: list[list[Any]], cols: list[int]) -> Counter:
-    """Bag of rows projected onto `cols`, for order-insensitive comparison."""
-    return Counter(tuple(_col_key([r[c]])[0] for c in cols) for r in rows)
+    """Bag of rows projected onto `cols`, bucketed per cell (_quantise)."""
+    return Counter(tuple(_quantise(r[c]) for c in cols) for r in rows)
+
+
+# Rows left over after the bucket fast path are matched pairwise; beyond this
+# many the comparison stays strict (bucket-only) rather than going quadratic.
+# Real residuals are a handful of float-noise rows; 2,000 is generous.
+_MAX_TOLERANT_RESIDUAL = 2000
+
+
+def _rows_equal(left_rows: list[list[Any]], left_cols: list[int],
+                right_rows: list[list[Any]], right_cols: list[int]) -> bool:
+    """
+    Order-insensitive row-bag equality of two results projected onto aligned
+    columns, with the README §1.4 float tolerance actually applied.
+
+      1. Fast path: the bucketed multisets (_row_multiset) are equal.
+      2. Otherwise the rows NOT matched by bucket — normally a few rows whose
+         floats differ by summation noise — are matched one-to-one with
+         values_equal() on every projected cell. Any unmatched row → False.
+
+    Greedy pairing is exact for the residuals that occur in practice (each
+    leftover row has one tolerant partner). It could only miss a valid
+    pairing if several leftover rows were mutually within tolerance of each
+    other in conflicting ways, which would make them indistinguishable to a
+    reader too.
+    """
+    if len(left_rows) != len(right_rows):
+        return False
+    lk = [tuple(_quantise(r[c]) for c in left_cols) for r in left_rows]
+    rk = [tuple(_quantise(r[c]) for c in right_cols) for r in right_rows]
+    lc, rc = Counter(lk), Counter(rk)
+    if lc == rc:
+        return True
+    only_l, only_r = lc - rc, rc - lc
+    if sum(only_l.values()) > _MAX_TOLERANT_RESIDUAL:
+        return False
+
+    def residual(rows, cols, keys, extra):
+        left = dict(extra)
+        out = []
+        for r, k in zip(rows, keys):
+            if left.get(k, 0) > 0:
+                left[k] -= 1
+                out.append([r[c] for c in cols])
+        return out
+
+    res_l = residual(left_rows, left_cols, lk, only_l)
+    res_r = residual(right_rows, right_cols, rk, only_r)
+    used = [False] * len(res_r)
+    for row in res_l:
+        for j, other in enumerate(res_r):
+            if not used[j] and all(values_equal(x, y) for x, y in zip(row, other)):
+                used[j] = True
+                break
+        else:
+            return False
+    return True
 
 
 def has_top_level_order_by(sql: str) -> bool:
@@ -254,7 +333,7 @@ def partial_match(golden_rows: list[list[Any]], actual_rows: list[list[Any]]) ->
     matched = [i for i, j in enumerate(mapping) if j >= 0]
     if not matched or any(_is_numeric_col(g_cols[i]) for i in unmatched):
         return False
-    return _row_multiset(g_rows, matched) == _row_multiset(a_rows, [mapping[i] for i in matched])
+    return _rows_equal(g_rows, matched, a_rows, [mapping[i] for i in matched])
 
 
 def compare_results(
@@ -329,8 +408,8 @@ def _compare_strict(
         # Reversed arguments: match every ACTUAL column to a distinct GOLDEN
         # one, which is the subset direction.
         mapping_sub, unmatched_actual = _align_columns(a_cols_sub, g_cols_sub)
-        if not unmatched_actual and _row_multiset(a_rows, list(range(a_ncols))) == \
-                _row_multiset(g_rows, [j for j in mapping_sub if j >= 0]):
+        if not unmatched_actual and _rows_equal(a_rows, list(range(a_ncols)),
+                                                g_rows, [j for j in mapping_sub if j >= 0]):
             kept = sorted(j for j in mapping_sub if j >= 0)
             dropped = [j for j in range(g_ncols) if j not in kept]
             res.outcome = PASS_COLUMN_SUBSET
@@ -365,7 +444,7 @@ def _compare_strict(
     # which is order-insensitive, then verify with a row multiset comparison.
     if ordered_ok:
         cols_idx = [j for j in mapping_ord if j >= 0]
-        unordered_ok = _row_multiset(g_rows, list(range(g_ncols))) == _row_multiset(a_rows, cols_idx)
+        unordered_ok = _rows_equal(g_rows, list(range(g_ncols)), a_rows, cols_idx)
     else:
         g_sorted = [sorted(c, key=lambda x: (str(type(x)), str(x))) for c in g_cols]
         a_sorted = [sorted(c, key=lambda x: (str(type(x)), str(x))) for c in a_cols]
@@ -387,7 +466,7 @@ def _compare_strict(
             )
             return res
         cols_idx = [j for j in mapping_un if j >= 0]
-        unordered_ok = _row_multiset(g_rows, list(range(g_ncols))) == _row_multiset(a_rows, cols_idx)
+        unordered_ok = _rows_equal(g_rows, list(range(g_ncols)), a_rows, cols_idx)
 
     res.match_unordered = unordered_ok
     # `match_ordered` is only meaningful when the golden query actually pins an

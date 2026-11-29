@@ -98,6 +98,27 @@ def test_float_tolerance_does_not_mask_real_arithmetic_errors():
     assert compare_results([[1.0]], [[1000.0]]).outcome == matcher.FAIL_ROWS
 
 
+def test_float_tolerance_is_relative_for_large_numbers():
+    """BIRD B1476 (2026-11-29): the same SUM in two summation orders differs at
+    1e-11 relative. The old absolute round(v, 6) bucketing scored it FAIL_ROWS."""
+    assert compare_results([[Decimal("402524570.17")]], [[402524570.16999483]]).outcome == matcher.PASS
+    # ...and in a multi-row result, where only the row-bag comparison sees it.
+    golden = [["CZK", 402524570.17], ["EUR", 18.5]]
+    actual = [["EUR", 18.5], ["CZK", 402524570.16999483]]
+    assert compare_results(golden, actual).outcome == matcher.PASS
+
+
+def test_tiny_values_are_not_collapsed_by_bucketing():
+    """round(v, 6) turned 1e-8 and 2e-8 into the same 0.0 bucket and PASSED a
+    100% difference that values_equal() itself rejects."""
+    assert compare_results([[1e-8]], [[2e-8]]).outcome == matcher.FAIL_ROWS
+
+
+def test_nan_matches_nan_in_row_comparison():
+    nan = float("nan")
+    assert compare_results([["a", nan]], [["a", nan]]).outcome == matcher.PASS
+
+
 def test_null_equals_null_but_not_zero_or_empty_string():
     assert compare_results([[None]], [[None]]).outcome == matcher.PASS
     assert compare_results([[None]], [[0]]).outcome == matcher.FAIL_ROWS

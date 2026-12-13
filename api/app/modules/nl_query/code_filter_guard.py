@@ -102,7 +102,7 @@ def ungrounded_lookup_filters(sql: str, question: str, annotations: dict[tuple[s
     derived expressions are skipped. There is no row-value guessing or SQL
     mutation, and subquery-based lookup resolution is allowed.
     """
-    dialect = {"postgresql": "postgres", "mssql": "tsql"}.get(engine, engine)
+    dialect = {"postgresql": "postgres", "mssql": "tsql", "delta_lakehouse": "spark"}.get(engine, engine)
     try:
         tree = sqlglot.parse_one(sql, read=dialect)
     except Exception:

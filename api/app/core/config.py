@@ -770,6 +770,13 @@ class Settings(BaseSettings):
     # PostgreSQL statement_timeout for NL query execution (seconds).
     nl_query_statement_timeout_seconds: int = 150
 
+    # KG-guided Spark optimizer (nl_query/spark_kg_optimizer.py): per-query
+    # shuffle partitions, broadcast hints and inner-join reordering for
+    # delta_lakehouse datasources. Off by default so an ordinary deployment
+    # runs exactly the SQL the model wrote, and so a benchmark's baseline arm
+    # is the default behaviour.
+    spark_kg_optimizer_enabled: bool = False
+
     # asyncpg connection timeout (seconds).
     nl_query_connection_timeout_seconds: int = 10
 

@@ -1579,10 +1579,147 @@ class MSSQLDriver(EngineDriver):
         finally:
             conn.close()
 
+# ---------------------------------------------------------------------------
+# Delta Lakehouse (Spark Connect) Metadata Driver
+# ---------------------------------------------------------------------------
+#
+#   Spark catalog (config["database"], normally `spark_catalog`)
+#       └── Spark database  (= "schema" everywhere else in InsightX)
+#             ├── Delta table
+#             └── View
+#
+# Uses SHOW TABLES / DESCRIBE only: a Spark catalog has no information_schema.
+# Delta stores no primary or foreign keys, so key roles and relationships come
+# back empty and are declared in the data dictionary instead.
+#
+# Every call runs on the driver's bounded daemon thread, because the Spark
+# client is synchronous and its own retries can outlast a request.
+class SparkDeltaDriver(EngineDriver):
+    def __init__(self, config: dict):
+        super().__init__(config)
+        self._catalog = (config.get("database") or "spark_catalog").strip()
+
+    async def _run(self, fn, *args, timeout: float = 60.0):
+        from app.modules.datasources.drivers.spark_delta_driver import (
+            _get_or_create_session, _run_bounded, drop_session, is_stale_session_error,
+        )
+        session = await _get_or_create_session(self.config)
+        try:
+            return await _run_bounded(fn, session, *args, timeout=timeout)
+        except Exception as exc:
+            # The Spark server was restarted: reconnect once.
+            if not self.datasource_id or not is_stale_session_error(exc):
+                raise
+            await drop_session(str(self.datasource_id))
+            session = await _get_or_create_session(self.config)
+            return await _run_bounded(fn, session, *args, timeout=timeout)
+
+    def _qualified(self, *parts: str) -> str:
+        # A backtick inside a name is doubled, so a name can never end the quote.
+        return ".".join("`" + p.replace("`", "``") + "`" for p in (self._catalog, *parts))
+
+    def _tables(self, session, schema_name: str) -> list[str]:
+        """Names of the permanent tables and views in one database."""
+        rows = session.sql(f"SHOW TABLES IN {self._qualified(schema_name)}").collect()
+        return sorted(r["tableName"] for r in rows if not r["isTemporary"])
+
+    def _describe(self, session, schema_name: str, table: str) -> tuple[str, list[dict]]:
+        """("TABLE" | "VIEW", [{name, type, comment}, ...]) in ONE round trip."""
+        rows = session.sql(
+            f"DESCRIBE TABLE EXTENDED {self._qualified(schema_name, table)}").collect()
+        kind, columns, in_columns = "TABLE", [], True
+        for r in rows:
+            name = r["col_name"] or ""
+            # Columns come first; a blank or "# ..." row starts the metadata.
+            if not name or name.startswith("#"):
+                in_columns = False
+            elif in_columns:
+                columns.append({"name": name, "type": str(r["data_type"] or "").upper(),
+                                "comment": (r["comment"] or "").strip()})
+            elif name == "Type" and "VIEW" in str(r["data_type"]).upper():
+                kind = "VIEW"
+        return kind, columns
+
+    async def inspect(self, schema_name: str | None = None) -> dict:
+        def work(session):
+            names = [schema_name] if schema_name else [
+                r["namespace"] for r in session.sql(f"SHOW DATABASES IN `{self._catalog}`").collect()]
+            rows = []
+            for db in names:
+                for table in self._tables(session, db):
+                    kind, cols = self._describe(session, db, table)
+                    rows.append({"schema_name": db, "object_name": table,
+                                 "object_type": kind, "column_count": len(cols)})
+            return _build_result(rows, schema_col="schema_name", name_col="object_name",
+                                 type_col="object_type", count_col="column_count")
+        return await self._run(work, timeout=90.0)
+
+    def _object(self, session, schema_name: str, table: str) -> dict:
+        kind, cols = self._describe(session, schema_name, table)
+        rows = 0
+        if kind == "TABLE":
+            # Delta answers COUNT(*) from its transaction log, without a scan.
+            rows = int(session.sql(
+                f"SELECT COUNT(*) FROM {self._qualified(schema_name, table)}").collect()[0][0])
+        return {"name": table, "type": kind, "column_count": len(cols), "row_count": rows}
+
+    async def browse(self, schema_name: str, offset: int, limit: int) -> dict:
+        def work(session):
+            names = self._tables(session, schema_name)
+            views = {r["viewName"] for r in session.sql(
+                f"SHOW VIEWS IN {self._qualified(schema_name)}").collect() if not r["isTemporary"]}
+            page = [self._object(session, schema_name, t) for t in names[offset:offset + limit]]
+            return _build_browse_result(page, len(names) - len(views), len(views), offset, limit)
+        return await self._run(work)
+
+    async def search(self, schema_name: str, search_query: str) -> dict:
+        def work(session):
+            # Filtered here, not with SHOW TABLES LIKE: the user's text would
+            # otherwise be a pattern (and a quote in it would break the SQL).
+            needle = search_query.lower()
+            hits = [t for t in self._tables(session, schema_name) if needle in t.lower()]
+            objects = [self._object(session, schema_name, t) for t in hits]
+            return {"objects": objects, "total": len(objects)}
+        return await self._run(work, timeout=30.0)
+
+    async def columns(self, schema_name: str, table_name: str) -> list[dict]:
+        _, cols = await self._run(self._describe_for(schema_name, table_name), timeout=30.0)
+        return [{"name": c["name"], "type": c["type"], "nullable": True,
+                 "is_primary_key": False, "is_foreign_key": False,
+                 "fk_table": None, "fk_column": None} for c in cols]
+
+    def _describe_for(self, schema_name: str, table_name: str):
+        return lambda session: self._describe(session, schema_name, table_name)
+
+    async def schema_columns(self, schema_name: str) -> dict[str, list[dict]]:
+        # One DESCRIBE per table: Spark has no bulk form. Types come from the
+        # same _describe() as columns(), which the drift contract requires.
+        def work(session):
+            return {t: [{"name": c["name"], "type": c["type"]}
+                        for c in self._describe(session, schema_name, t)[1]]
+                    for t in self._tables(session, schema_name)}
+        return await self._run(work)
+
+    async def column_comments(self, schema_name: str) -> dict[str, dict[str, str]]:
+        def work(session):
+            out = {t: {c["name"]: c["comment"] for c in self._describe(session, schema_name, t)[1]
+                       if c["comment"]}
+                   for t in self._tables(session, schema_name)}
+            return {t: cols for t, cols in out.items() if cols}
+        return await self._run(work)
+
+    async def key_columns(self, schema_name: str) -> dict[tuple[str, str], tuple[bool, bool]]:
+        return {}   # Delta has no keys
+
+    async def discover_relationships(self, schema_name: str) -> list[dict]:
+        return []   # Delta has no keys
+
+
 _DRIVERS: dict[str, type[EngineDriver]] = {
     "postgresql": PostgresDriver,
     "oracle": OracleDriver,
     "mssql": MSSQLDriver,
+    "delta_lakehouse": SparkDeltaDriver,
 }
 
 # Entry point used by:

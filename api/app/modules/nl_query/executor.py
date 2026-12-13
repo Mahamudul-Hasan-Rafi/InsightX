@@ -30,7 +30,7 @@ import asyncio
 import logging
 import re
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 import uuid as _uuid_module
@@ -83,6 +83,8 @@ async def execute_sql(
         return await _execute_oracle(config, sql, max_rows)
     elif engine == "mssql":
         return await _execute_mssql(config, sql, max_rows)
+    elif engine == "delta_lakehouse":
+        return await _execute_spark_delta(config, sql, max_rows)
     elif engine == "mysql":
         raise NotImplementedError(
             "MySQL executor is not yet implemented. "
@@ -928,6 +930,96 @@ async def _execute_mssql(config: dict, sql: str, max_rows: int) -> dict:
     exec_ms = int(time.time() * 1000) - start_ms
     logger.info("MSSQL query done in %dms — %d rows.", exec_ms, result["row_count"])
     return {**result, "exec_ms": exec_ms}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Delta Lakehouse  (Spark Connect)
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Session handling, time limits and server-side cancellation live in
+# drivers/spark_delta_driver.py (this module never opens a session itself).
+#
+# WRITE PROTECTION: Spark has no read-only transaction, so unlike PostgreSQL
+# and Oracle the only guards are the SQL validators upstream and the
+# permissions of the Spark Connect server's own user. Do not point this engine
+# at tables that server can damage.
+
+def _normalize_sql_for_spark(sql: str) -> str:
+    """
+    Rewrite foreign syntax (e.g. FETCH FIRST n ROWS ONLY) into Spark SQL.
+
+    A RECOVERY step only, after Spark has rejected the original. Run up front
+    it corrupted valid SQL: the generic reader turned DATE_TRUNC('DAY', ts)
+    into TRUNC(ts, 'DAY'), which Spark evaluates to NULL — one group instead of
+    one per day, with no error.
+    """
+    try:
+        return sqlglot.transpile(sql, read=None, write="spark")[0].strip()
+    except Exception as e:
+        logger.warning("Spark SQL normalisation failed (%s) — keeping the original.", e)
+        return sql
+
+
+async def _optimize_for_spark(config: dict, sql: str) -> tuple[str, dict[str, str]]:
+    """
+    KG optimizer hook. Any failure returns the SQL unchanged: an optimization
+    must never cost the user an answer.
+    """
+    from app.modules.nl_query.spark_kg_optimizer import load_row_counts, optimize_sql_for_spark
+    try:
+        counts = await load_row_counts(config, sql)
+        optimized, conf = optimize_sql_for_spark(sql, counts)
+    except Exception:
+        logger.warning("Spark KG optimizer failed — running the original SQL.", exc_info=True)
+        return sql, {}
+    meta = conf.pop("_kg_optimizer_meta", None)
+    logger.info("Spark KG optimizer: conf=%s meta=%s", conf, meta)
+    return optimized, {k: str(v) for k, v in conf.items()}
+
+
+async def _execute_spark_delta(config: dict, sql: str, max_rows: int) -> dict:
+    from app.modules.datasources.drivers.spark_delta_driver import conf_lock, run_query
+
+    sql = sql.rstrip().rstrip(";").rstrip()
+    timeout = settings.nl_query_statement_timeout_seconds
+    start_ms = int(time.time() * 1000)
+
+    async def _run(statement: str, conf: dict[str, str]) -> tuple[list[str], list[list]]:
+        logger.info("Spark SQL to execute:\n%s", statement)
+        return await run_query(config, statement, max_rows, timeout=timeout, conf=conf)
+
+    async def _run_with_recovery(statement: str, conf: dict[str, str]) -> tuple[list[str], list[list]]:
+        try:
+            return await _run(statement, conf)
+        except Exception as e:
+            # Only a genuine syntax rejection is worth a dialect rewrite.
+            if "PARSE_SYNTAX_ERROR" not in str(e) and "ParseException" not in str(e):
+                raise
+            rewritten = _normalize_sql_for_spark(statement)
+            if rewritten == statement:
+                raise
+            logger.warning("Spark rejected the SQL syntax — retrying with rewritten SQL.")
+            return await _run(rewritten, conf)
+
+    try:
+        if settings.spark_kg_optimizer_enabled:
+            async with conf_lock(config["datasource_id"]):
+                optimized, conf = await _optimize_for_spark(config, sql)
+                columns, raw = await _run_with_recovery(optimized, conf)
+        else:
+            columns, raw = await _run_with_recovery(sql, {})
+    except (asyncio.TimeoutError, TimeoutError):
+        raise RuntimeError(timeout_message(timeout))
+    except Exception as e:
+        raise RuntimeError(f"Spark SQL execution error: {e}\nSQL that failed:\n{sql}") from e
+
+    # Spark returns `timestamp - timestamp` as a timedelta; seconds are usable
+    # in charts and comparisons, "3 days, 1:02:03" is not.
+    rows = [_serialise_row([v.total_seconds() if isinstance(v, timedelta) else v for v in r])
+            for r in raw]
+    exec_ms = int(time.time() * 1000) - start_ms
+    logger.info("Spark query done in %dms — %d rows.", exec_ms, len(rows))
+    return {"columns": columns, "rows": rows, "row_count": len(rows), "exec_ms": exec_ms}
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Row serialisation  (shared by all engines)

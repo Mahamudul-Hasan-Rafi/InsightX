@@ -1,0 +1,66 @@
+# InsightX research cluster: HDFS 3.4.2 + Spark 4.1.2 (standalone) + Spark Connect + Delta.
+# One file for every node; nodes/<ip>.env supplies the per-node values.
+# Profile "master" = NameNode, Spark master, Spark Connect. Profile "worker" = DataNode, Spark worker.
+name: insightx-spark
+x-common: &common
+  image: eclipse-temurin:17-jre
+  network_mode: host            # Spark/HDFS need direct node-to-node traffic
+  user: "1000:1000"
+  restart: unless-stopped
+  oom_score_adj: 800            # under memory pressure the kernel stops these before live services
+  logging: { driver: json-file, options: { max-size: "20m", max-file: "3" } }
+  environment: &env
+    HADOOP_HOME: /opt/hadoop
+    HADOOP_CONF_DIR: /conf
+    HADOOP_LOG_DIR: /data/logs
+    HADOOP_USER_NAME: spark
+    SPARK_HOME: /opt/spark
+    SPARK_CONF_DIR: /conf
+    SPARK_LOCAL_IP: ${NODE_IP}
+    SPARK_PUBLIC_DNS: ${NODE_IP}
+    SPARK_DAEMON_MEMORY: 256m
+    SPARK_NO_DAEMONIZE: "1"
+    SPARK_LOG_DIR: /data/logs
+    HOME: /data/home
+  volumes: &vols
+    - ${BASE}/hadoop:/opt/hadoop:ro
+    - ${BASE}/spark:/opt/spark:ro
+    - ${BASE}/conf:/conf:ro
+    - ${BASE}/conf/passwd:/etc/passwd:ro
+    - ${BASE}/data:/data
+services:
+  namenode:
+    <<: *common
+    profiles: [master]
+    container_name: ixspark-namenode
+    mem_limit: 1g
+    environment: { <<: *env, HDFS_NAMENODE_OPTS: "-Xmx512m" }
+    command: bash -c '[ -f /data/nn/current/VERSION ] || /opt/hadoop/bin/hdfs namenode -format -nonInteractive -clusterId ixspark; exec /opt/hadoop/bin/hdfs namenode'
+  master:
+    <<: *common
+    profiles: [master]
+    container_name: ixspark-master
+    mem_limit: 768m
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master --host ${NODE_IP} --port 17077 --webui-port 18081
+  connect:
+    <<: *common
+    profiles: [master]
+    container_name: ixspark-connect
+    mem_limit: 5g
+    depends_on: [master, namenode]
+    environment: { <<: *env, SPARK_DAEMON_MEMORY: 4g }   # for Connect this, not spark.driver.memory, sets the driver heap
+    command: /opt/spark/sbin/start-connect-server.sh ${CONNECT_ARGS:-}
+  datanode:
+    <<: *common
+    profiles: [worker]
+    container_name: ixspark-datanode
+    mem_limit: 768m
+    environment: { <<: *env, HDFS_DATANODE_OPTS: "-Xmx256m -Ddn.ip=${NODE_IP} -Ddn.reserved=${HDFS_RESERVED_BYTES}" }
+    command: /opt/hadoop/bin/hdfs datanode
+  worker:
+    <<: *common
+    profiles: [worker]
+    container_name: ixspark-worker
+    mem_limit: ${WORKER_LIMIT}
+    cpus: ${WORKER_CORES}
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker --host ${NODE_IP} --port 17079 --webui-port 18082 --cores ${WORKER_CORES} --memory ${WORKER_MEM} --work-dir /data/work spark://10.11.200.37:17077

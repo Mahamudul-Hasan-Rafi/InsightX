@@ -56,7 +56,7 @@ def requested_limit_issue(question, sql, engine):
     if len(requests) != 1 or int(requests[0]) < 1:
         return []
     try:
-        tree = sqlglot.parse_one(sql, dialect={"postgresql":"postgres","mssql":"tsql"}.get(engine, engine))
+        tree = sqlglot.parse_one(sql, dialect={"postgresql":"postgres","mssql":"tsql","delta_lakehouse":"spark"}.get(engine, engine))
         if not isinstance(tree, exp.Select):
             return []
         # Rank/ROWNUM predicates, set operations, scalar aggregates and percent/

@@ -52,7 +52,7 @@ def _tables_in(sql: str, engine: str = "oracle") -> set[str]:
     """
     if not sql.strip():
         return set()
-    dialect = {"postgresql": "postgres", "mssql": "tsql"}.get(engine, engine)
+    dialect = {"postgresql": "postgres", "mssql": "tsql", "delta_lakehouse": "spark"}.get(engine, engine)
     try:
         statements = sqlglot.parse(sql, read=dialect, error_level=sqlglot.ErrorLevel.RAISE)
         if len(statements) != 1 or not isinstance(statements[0], exp.Query):

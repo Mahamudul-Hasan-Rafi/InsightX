@@ -162,9 +162,22 @@ def _quote_ident(name: str, engine: str) -> str:
     _safe(name)
     if engine == "mssql":
         return f"[{name}]"
+    if engine == "delta_lakehouse":
+        # Backticks are mandatory, not style: Spark reads "name" as a STRING
+        # literal, so every column would "contain" the same constant and every
+        # candidate relationship would verify at 100%, without an error.
+        return f"`{name}`"
     # Oracle, PostgreSQL, and any other engine we haven't special-cased:
     # standard SQL uses double quotes for identifier delimiters.
     return f'"{name}"'
+
+
+def _table_ref(config: dict, table: str, engine: str) -> str:
+    """The FROM target. Spark sessions have no per-datasource default schema."""
+    schema = config.get("schema_name")
+    if engine == "delta_lakehouse" and schema:
+        return f"{_quote_ident(schema, engine)}.{_quote_ident(table, engine)}"
+    return _quote_ident(table, engine)
 
 
 def _is_lob_incompatible_error(exc: Exception) -> bool:
@@ -388,7 +401,7 @@ async def _get_distinct_count(config: dict, table: str, col: str, engine: str) -
     fallback that Oracle then rejects. See `_quote_ident` docstring for
     the full backstory.
     """
-    t = _quote_ident(table, engine)
+    t = _table_ref(config, table, engine)
     c = _quote_ident(col,   engine)
     sql = f"SELECT COUNT(DISTINCT {c}) AS n FROM {t} WHERE {c} IS NOT NULL"
     result = await execute_sql(config, sql, max_rows=1)
@@ -423,7 +436,7 @@ async def _fetch_values(
 
     Identifiers pre-quoted (see `_quote_ident`).
     """
-    t = _quote_ident(table, engine)
+    t = _table_ref(config, table, engine)
     c = _quote_ident(col,   engine)
 
     if random_order:

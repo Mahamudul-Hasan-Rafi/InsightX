@@ -179,6 +179,9 @@ def build_sample_sql(
     if engine == "oracle":
         sample = f" SAMPLE ({percent})" if percent else ""
         return f"SELECT {cols} FROM {source}{sample} FETCH FIRST {n} ROWS ONLY"
+    if engine == "delta_lakehouse":
+        sample = f" TABLESAMPLE ({percent} PERCENT)" if percent else ""
+        return f"SELECT {cols} FROM {source}{sample} LIMIT {n}"
     raise ValueError(f"Data profiling is not supported for engine {engine!r}")
 
 

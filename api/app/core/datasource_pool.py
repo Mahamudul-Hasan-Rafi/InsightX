@@ -795,7 +795,15 @@ class DatasourcePoolManager:
         fails, the entry is dropped anyway to avoid handing out connections
         from a pool we've decided is invalid, but it is logged as a leak
         rather than as a success so it is visible instead of silent.
+
+        Delta Lakehouse keeps a Spark Connect session instead of a pool, in
+        its own driver. It is dropped here because every caller that must not
+        keep talking to the OLD database (deactivate, delete, repoint, the
+        preview key) already calls invalidate(), so none can forget it.
         """
+        from app.modules.datasources.drivers.spark_delta_driver import drop_session
+        await drop_session(datasource_id)
+
         entry = self._pools.get(datasource_id)
         if entry is None:
             return
@@ -817,6 +825,10 @@ class DatasourcePoolManager:
         """Closes every pool. Called once, from app/main.py's lifespan shutdown."""
         for datasource_id in list(self._pools.keys()):
             await self.invalidate(datasource_id)
+        # Spark Connect sessions and their managed IAP tunnels (a gcloud child
+        # process would otherwise outlive the API).
+        from app.modules.datasources.drivers.spark_delta_driver import drop_all_sessions
+        await drop_all_sessions()
 
     async def reap_idle(self, max_idle_seconds: float) -> int:
         """Closes pools unused for longer than max_idle_seconds. Returns the count closed."""

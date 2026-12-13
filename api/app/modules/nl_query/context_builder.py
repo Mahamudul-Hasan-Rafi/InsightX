@@ -345,6 +345,7 @@ _DB_DISPLAY_NAMES: dict[str, str] = {
     "oracle":     "Oracle Database",
     "mssql":      "Microsoft SQL Server (T-SQL)",
     "mysql":      "MySQL",
+    "delta_lakehouse": "Apache Spark SQL (Delta Lake tables)",
 }
 
 # Static notes for non-Oracle engines.
@@ -395,6 +396,23 @@ _DB_SQL_NOTES_STATIC: dict[str, str] = {
         "    UPPER: WHERE status_code = 'A'.\n"
         "  - Row limits: LIMIT N at end of query\n"
         "  - Backtick identifiers if column names conflict with MySQL keywords"
+    ),
+    "delta_lakehouse": (
+        "Use Apache Spark SQL syntax:\n"
+        "  - STRING COMPARISONS — for FREE TEXT and LABELS (names, descriptions,\n"
+        "    words the user typed) wrap BOTH column and value in UPPER() for\n"
+        "    case-insensitive matching. Spark string comparisons are case-sensitive.\n"
+        "    CODES, STATUSES, FLAGS and IDENTIFIERS are compared EXACTLY, without\n"
+        "    UPPER: WHERE status_code = 'A'.\n"
+        "  - Row limits: LIMIT N at end of query (never FETCH FIRST)\n"
+        "  - Current datetime: current_timestamp(); current date: current_date()\n"
+        "  - Date arithmetic: date_add(d, n), date_sub(d, n), datediff(end, start),\n"
+        "    add_months(d, n); calendar truncation: date_trunc('MONTH', ts)\n"
+        "  - Date formatting: date_format(d, 'yyyy-MM')  (not TO_CHAR)\n"
+        "  - String concat: concat(col1, col2) or col1 || col2\n"
+        "  - Casts: CAST(x AS DOUBLE); do not use ::type\n"
+        "  - Quote identifiers with backticks, never double quotes: a double-quoted\n"
+        "    word is a STRING in Spark"
     ),
 }
 

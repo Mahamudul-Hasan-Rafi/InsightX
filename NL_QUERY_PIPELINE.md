@@ -2863,6 +2863,40 @@ one with messages, reasoning, usage and cost; an 11-call turn likewise.
 `tests/test_langfuse_tracing.py` asserts the trace shape offline against an
 in-memory exporter.
 
+## Delta Lakehouse engine (Spark Connect, 2026-12-12)
+
+`delta_lakehouse` is the fourth engine: Delta tables queried through a Spark Connect server.
+
+- **Files:** `executors/spark_delta.py` (registered in `_REGISTRY`), `executor.py::_execute_spark_delta`,
+  `datasources/drivers/spark_delta_driver.py` (sessions, timeouts) and `SparkDeltaDriver` in
+  `schema_inspector.py`. The research cluster is described in `infra/spark-cluster/README.md`.
+- **Quoting:** in Spark SQL `"x"` is a STRING; identifiers need backticks. Any code that builds SQL for
+  a target database must handle this (containment verifier, code domains, data profile do).
+- **sqlglot dialect:** every engine-to-dialect map needs `"delta_lakehouse": "spark"`. A missing entry
+  parses Spark SQL with the wrong grammar, which can weaken the safety and masking checks.
+- **Read-only:** Spark has no read-only transaction, so that layer is absent. Protection is the parser
+  checks plus the permissions of the Spark server's own user. The research cluster has no login; keep
+  real customer data off it.
+- **Sessions:** one per datasource, created with `.create()`. `getOrCreate()` returns the process's
+  existing session whatever the URL, so a second datasource would query the first one's cluster.
+- **Settings are per session, not per query:** runs on one datasource take `conf_lock`, so one query's
+  shuffle partitions cannot leak into another.
+- **Timeout:** each query is tagged and interrupted on the cluster when
+  `nl_query_statement_timeout_seconds` passes.
+- **Syntax recovery:** SQL is rewritten by sqlglot only after Spark rejects it. Rewriting up front
+  changed the meaning of valid SQL (`DATE_TRUNC` became a `TRUNC` that returns NULL).
+- **Join-path optimizer (`spark_kg_optimizer.py`):** off by default (`SPARK_KG_OPTIMIZER_ENABLED`).
+  Its docstring lists the faults corrected while porting, which matter for any earlier measurement.
+  Compare settings with `scripts/benchmarks/spark_optimizer_bench.py`; load data with
+  `scripts/benchmarks/load_delta.py`, and register it with `register_delta.py`.
+  **Measured 2026-12-13** (36 queries: TPC-DS SF1 and JOB, 5 randomised rounds, identical results): per
+  query it ran at 0.88x the speed of `shuffle.partitions` = core count (95% CI 0.83-0.94) and level with
+  the 1000-partition baseline (1.03x, CI 0.97-1.09). Keep it off. Raw times: `api/eval/benchmark/spark/`.
+- **No statistics on Delta:** open-source Delta 4.4 rejects `ANALYZE TABLE`, so Spark's cost-based
+  optimizer has no row or column statistics for these tables.
+
+Tests: `tests/test_spark_delta.py` (no cluster needed).
+
 ## Executors (`nl_query/executors/`) — MSSQL, row caps, timeouts
 
 Three per-engine `SQLExecutor` implementations behind `get_executor(engine)`

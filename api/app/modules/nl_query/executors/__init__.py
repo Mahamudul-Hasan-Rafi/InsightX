@@ -2,6 +2,7 @@ from app.modules.nl_query.executors.base import ExecutionResult, SQLExecutor
 from app.modules.nl_query.executors.mssql import MSSQLExecutor
 from app.modules.nl_query.executors.oracle import OracleExecutor
 from app.modules.nl_query.executors.postgresql import PostgreSQLExecutor
+from app.modules.nl_query.executors.spark_delta import SparkDeltaExecutor
 
 # The engine keys must match `datasources.engine` values exactly — that column
 # is what get_executor() is called with.
@@ -16,6 +17,7 @@ _REGISTRY: dict[str, type[SQLExecutor]] = {
     "postgresql": PostgreSQLExecutor,
     "oracle":     OracleExecutor,
     "mssql":      MSSQLExecutor,
+    "delta_lakehouse": SparkDeltaExecutor,
 }
 
 

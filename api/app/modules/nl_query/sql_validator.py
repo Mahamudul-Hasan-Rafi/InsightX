@@ -54,6 +54,8 @@ _DIALECT_MAP: dict[str, str] = {
     "mssql":      "tsql",
     "oracle":     "oracle",
     "mysql":      "mysql",
+    # Delta Lakehouse runs Spark SQL.
+    "delta_lakehouse": "spark",
 }
 
 # ─────────────────────────────────────────────────────────────────────────────

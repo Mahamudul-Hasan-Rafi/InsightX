@@ -1,0 +1,1137 @@
+{
+ "args": {
+  "benchmark": "job",
+  "database": "job_imdb",
+  "host": "10.11.200.37",
+  "port": 15002,
+  "reps": 5,
+  "cores": 12,
+  "arms": "paper1000,default200,cores,pq,pq_cbo,sizing,kg",
+  "only": null,
+  "seed": 7,
+  "parquet": true,
+  "out": null
+ },
+ "cases": [
+  {
+   "id": "J01",
+   "sql": "SELECT MIN(mc.note) AS production_note, MIN(t.title) AS movie_title, MIN(t.production_year) AS movie_year FROM job_imdb.company_type AS ct JOIN job_imdb.movie_companies AS mc ON ct.id = mc.company_type_id JOIN job_imdb.movie_info_idx AS mi_idx ON mc.movie_id = mi_idx.movie_id JOIN job_imdb.info_type AS it ON it.id = mi_idx.info_type_id JOIN job_imdb.title AS t ON t.id = mc.movie_id AND t.id = mi_idx.movie_id WHERE ct.kind = 'production companies' AND it.info = 'top 250 rank' AND mc.note NOT LIKE '%(as Metro-Goldwyn-Mayer Pictures)%' AND (mc.note LIKE '%(co-production)%' OR mc.note LIKE '%(presents)%')",
+   "category": "join",
+   "kg_sql": "SELECT /*+ BROADCAST(ct), BROADCAST(it) */ MIN(mc.note) AS production_note, MIN(t.title) AS movie_title, MIN(t.production_year) AS movie_year FROM job_imdb.company_type AS ct JOIN job_imdb.movie_companies AS mc ON ct.id = mc.company_type_id JOIN job_imdb.movie_info_idx AS mi_idx ON mc.movie_id = mi_idx.movie_id JOIN job_imdb.info_type AS it ON it.id = mi_idx.info_type_id JOIN job_imdb.title AS t ON t.id = mc.movie_id AND t.id = mi_idx.movie_id WHERE ct.kind = 'production companies' AND it.info = 'top 250 rank' AND mc.note NOT LIKE '%(as Metro-Goldwyn-Mayer Pictures)%' AND (mc.note LIKE '%(co-production)%' OR mc.note LIKE '%(presents)%')",
+   "kg_partitions": 18,
+   "meta": {
+    "has_window": false,
+    "joins_reordered": false,
+    "skew_join_kg_signal": false,
+    "shuffle_volume_estimate": 2609129
+   },
+   "hints": 2,
+   "count_seconds": 2.562,
+   "rewrite_seconds": 0.0023,
+   "times": {
+    "paper1000": [
+     6.1923,
+     6.5059,
+     5.1938,
+     5.2893,
+     4.776
+    ],
+    "default200": [
+     3.9347,
+     4.8765,
+     4.633,
+     5.1351,
+     3.6926
+    ],
+    "cores": [
+     5.4214,
+     4.0945,
+     4.1494,
+     4.1933,
+     4.5897
+    ],
+    "pq": [
+     2.9771,
+     2.5088,
+     2.7935,
+     3.3393,
+     3.34
+    ],
+    "pq_cbo": [
+     4.6214,
+     4.7418,
+     4.6576,
+     4.6548,
+     4.284
+    ],
+    "sizing": [
+     4.1681,
+     4.1278,
+     4.7868,
+     4.1764,
+     4.1296
+    ],
+    "kg": [
+     3.5139,
+     4.2557,
+     5.5608,
+     4.6685,
+     3.9248
+    ]
+   },
+   "mismatches": [],
+   "errors": [],
+   "rows": 1
+  },
+  {
+   "id": "J02",
+   "sql": "SELECT MIN(t.title) AS movie_title FROM job_imdb.company_name AS cn JOIN job_imdb.movie_companies AS mc ON cn.id = mc.company_id JOIN job_imdb.movie_keyword AS mk ON mc.movie_id = mk.movie_id JOIN job_imdb.keyword AS k ON mk.keyword_id = k.id JOIN job_imdb.title AS t ON mc.movie_id = t.id AND t.id = mk.movie_id WHERE cn.country_code = '[de]' AND k.keyword = 'character-name-in-title'",
+   "category": "join",
+   "kg_sql": "SELECT MIN(t.title) AS movie_title FROM job_imdb.company_name AS cn JOIN job_imdb.movie_companies AS mc ON cn.id = mc.company_id JOIN job_imdb.movie_keyword AS mk ON mc.movie_id = mk.movie_id JOIN job_imdb.keyword AS k ON mk.keyword_id = k.id JOIN job_imdb.title AS t ON mc.movie_id = t.id AND t.id = mk.movie_id WHERE cn.country_code = '[de]' AND k.keyword = 'character-name-in-title'",
+   "kg_partitions": 31,
+   "meta": {
+    "has_window": false,
+    "joins_reordered": false,
+    "skew_join_kg_signal": false,
+    "shuffle_volume_estimate": 4523930
+   },
+   "hints": 0,
+   "count_seconds": 1.598,
+   "rewrite_seconds": 0.0017,
+   "times": {
+    "paper1000": [
+     5.8059,
+     4.5741,
+     4.7403,
+     4.1903,
+     4.3457
+    ],
+    "default200": [
+     3.9853,
+     3.6011,
+     4.1612,
+     3.5571,
+     4.2497
+    ],
+    "cores": [
+     3.6231,
+     4.0967,
+     3.4976,
+     3.5976,
+     3.6383
+    ],
+    "pq": [
+     2.6412,
+     3.5032,
+     2.3436,
+     2.1613,
+     2.41
+    ],
+    "pq_cbo": [
+     2.6326,
+     2.3773,
+     2.7673,
+     2.6254,
+     3.0616
+    ],
+    "sizing": [
+     4.8957,
+     3.1425,
+     3.8373,
+     5.5689,
+     5.3916
+    ],
+    "kg": [
+     4.0321,
+     5.1891,
+     5.7479,
+     3.9049,
+     3.2933
+    ]
+   },
+   "mismatches": [],
+   "errors": [],
+   "rows": 1
+  },
+  {
+   "id": "J03",
+   "sql": "SELECT MIN(t.title) AS movie_title FROM job_imdb.keyword AS k JOIN job_imdb.movie_keyword AS mk ON k.id = mk.keyword_id JOIN job_imdb.movie_info AS mi ON mk.movie_id = mi.movie_id JOIN job_imdb.title AS t ON t.id = mi.movie_id AND t.id = mk.movie_id WHERE k.keyword LIKE '%sequel%' AND mi.info IN ('Sweden', 'Norway', 'Germany', 'Denmark', 'Swedish', 'Denish', 'Norwegian', 'German') AND t.production_year > 2005",
+   "category": "join",
+   "kg_sql": "SELECT MIN(t.title) AS movie_title FROM job_imdb.keyword AS k JOIN job_imdb.movie_keyword AS mk ON k.id = mk.keyword_id JOIN job_imdb.movie_info AS mi ON mk.movie_id = mi.movie_id JOIN job_imdb.title AS t ON t.id = mi.movie_id AND t.id = mk.movie_id WHERE k.keyword LIKE '%sequel%' AND mi.info IN ('Sweden', 'Norway', 'Germany', 'Denmark', 'Swedish', 'Denish', 'Norwegian', 'German') AND t.production_year > 2005",
+   "kg_partitions": 99,
+   "meta": {
+    "has_window": false,
+    "joins_reordered": false,
+    "skew_join_kg_signal": false,
+    "shuffle_volume_estimate": 14835720
+   },
+   "hints": 0,
+   "count_seconds": 0.375,
+   "rewrite_seconds": 0.0016,
+   "times": {
+    "paper1000": [
+     6.7163,
+     3.6868,
+     5.4599,
+     3.8292,
+     5.137
+    ],
+    "default200": [
+     3.943,
+     6.8484,
+     3.7791,
+     5.5973,
+     4.0686
+    ],
+    "cores": [
+     3.7367,
+     4.1815,
+     3.3135,
+     4.0255,
+     5.3173
+    ],
+    "pq": [
+     3.4369,
+     3.7724,
+     2.9157,
+     3.3301,
+     2.5715
+    ],
+    "pq_cbo": [
+     4.4244,
+     4.1189,
+     4.2203,
+     4.2335,
+     4.1931
+    ],
+    "sizing": [
+     3.7856,
+     4.1553,
+     6.0172,
+     4.0197,
+     4.3222
+    ],
+    "kg": [
+     4.1229,
+     3.5049,
+     3.4944,
+     4.7785,
+     3.9791
+    ]
+   },
+   "mismatches": [],
+   "errors": [],
+   "rows": 1
+  },
+  {
+   "id": "J04",
+   "sql": "SELECT MIN(mi_idx.info) AS rating, MIN(t.title) AS movie_title FROM job_imdb.info_type AS it JOIN job_imdb.movie_info_idx AS mi_idx ON it.id = mi_idx.info_type_id JOIN job_imdb.movie_keyword AS mk ON mk.movie_id = mi_idx.movie_id JOIN job_imdb.keyword AS k ON k.id = mk.keyword_id JOIN job_imdb.title AS t ON t.id = mi_idx.movie_id AND t.id = mk.movie_id WHERE it.info = 'rating' AND k.keyword LIKE '%sequel%' AND mi_idx.info > '5.0' AND t.production_year > 2005",
+   "category": "join",
+   "kg_sql": "SELECT /*+ BROADCAST(it) */ MIN(mi_idx.info) AS rating, MIN(t.title) AS movie_title FROM job_imdb.info_type AS it JOIN job_imdb.movie_info_idx AS mi_idx ON it.id = mi_idx.info_type_id JOIN job_imdb.movie_keyword AS mk ON mk.movie_id = mi_idx.movie_id JOIN job_imdb.keyword AS k ON k.id = mk.keyword_id JOIN job_imdb.title AS t ON t.id = mi_idx.movie_id AND t.id = mk.movie_id WHERE it.info = 'rating' AND k.keyword LIKE '%sequel%' AND mi_idx.info > '5.0' AND t.production_year > 2005",
+   "kg_partitions": 31,
+   "meta": {
+    "has_window": false,
+    "joins_reordered": false,
+    "skew_join_kg_signal": false,
+    "shuffle_volume_estimate": 4523930
+   },
+   "hints": 1,
+   "count_seconds": 0.001,
+   "rewrite_seconds": 0.0017,
+   "times": {
+    "paper1000": [
+     6.3297,
+     5.3833,
+     5.0669,
+     5.0531,
+     4.9864
+    ],
+    "default200": [
+     4.1424,
+     4.0048,
+     4.6771,
+     3.7515,
+     5.1653
+    ],
+    "cores": [
+     4.1622,
+     3.4669,
+     3.9703,
+     3.454,
+     3.2584
+    ],
+    "pq": [
+     2.0311,
+     2.4819,
+     2.192,
+     2.4413,
+     2.4025
+    ],
+    "pq_cbo": [
+     2.0273,
+     1.844,
+     2.622,
+     1.9589,
+     1.9714
+    ],
+    "sizing": [
+     3.4523,
+     4.7618,
+     4.5731,
+     4.0605,
+     3.7607
+    ],
+    "kg": [
+     4.6753,
+     4.5755,
+     3.8734,
+     4.788,
+     4.7473
+    ]
+   },
+   "mismatches": [],
+   "errors": [],
+   "rows": 1
+  },
+  {
+   "id": "J05",
+   "sql": "SELECT MIN(k.keyword) AS movie_keyword, MIN(n.name) AS actor_name, MIN(t.title) AS marvel_movie FROM job_imdb.cast_info AS ci JOIN job_imdb.movie_keyword AS mk ON ci.movie_id = mk.movie_id JOIN job_imdb.keyword AS k ON k.id = mk.keyword_id JOIN job_imdb.name AS n ON n.id = ci.person_id JOIN job_imdb.title AS t ON t.id = mk.movie_id AND t.id = ci.movie_id WHERE k.keyword = 'marvel-cinematic-universe' AND n.name LIKE '%Downey%Robert%' AND t.production_year > 2010",
+   "category": "join",
+   "kg_sql": "SELECT MIN(k.keyword) AS movie_keyword, MIN(n.name) AS actor_name, MIN(t.title) AS marvel_movie FROM job_imdb.cast_info AS ci JOIN job_imdb.name AS n ON n.id = ci.person_id JOIN job_imdb.movie_keyword AS mk ON ci.movie_id = mk.movie_id JOIN job_imdb.keyword AS k ON k.id = mk.keyword_id JOIN job_imdb.title AS t ON t.id = mk.movie_id AND t.id = ci.movie_id WHERE k.keyword = 'marvel-cinematic-universe' AND n.name LIKE '%Downey%Robert%' AND t.production_year > 2010",
+   "kg_partitions": 242,
+   "meta": {
+    "has_window": false,
+    "joins_reordered": true,
+    "skew_join_kg_signal": false,
+    "shuffle_volume_estimate": 36244344
+   },
+   "hints": 0,
+   "count_seconds": 1.061,
+   "rewrite_seconds": 0.0023,
+   "times": {
+    "paper1000": [
+     21.5539,
+     18.109,
+     18.2636,
+     16.7407,
+     19.1039
+    ],
+    "default200": [
+     15.2629,
+     18.5325,
+     15.8607,
+     14.2076,
+     15.0878
+    ],
+    "cores": [
+     12.2113,
+     12.2073,
+     13.197,
+     13.5802,
+     15.6873
+    ],
+    "pq": [
+     11.7379,
+     12.4344,
+     12.5914,
+     13.7944,
+     13.4212
+    ],
+    "pq_cbo": [
+     9.3638,
+     9.1345,
+     8.7939,
+     9.4168,
+     9.7619
+    ],
+    "sizing": [
+     16.6165,
+     15.3927,
+     15.482,
+     18.4583,
+     15.828
+    ],
+    "kg": [
+     13.5484,
+     13.5124,
+     12.8354,
+     14.6996,
+     15.0889
+    ]
+   },
+   "mismatches": [],
+   "errors": [],
+   "rows": 1
+  },
+  {
+   "id": "J06",
+   "sql": "SELECT MIN(chn.name) AS uncredited_voiced_character, MIN(t.title) AS russian_movie FROM job_imdb.char_name AS chn JOIN job_imdb.cast_info AS ci ON chn.id = ci.person_role_id JOIN job_imdb.movie_companies AS mc ON ci.movie_id = mc.movie_id JOIN job_imdb.company_name AS cn ON cn.id = mc.company_id JOIN job_imdb.company_type AS ct ON ct.id = mc.company_type_id JOIN job_imdb.role_type AS rt ON rt.id = ci.role_id JOIN job_imdb.title AS t ON t.id = mc.movie_id AND t.id = ci.movie_id WHERE ci.note LIKE '%(voice)%' AND ci.note LIKE '%(uncredited)%' AND cn.country_code = '[ru]' AND rt.role = 'actor' AND t.production_year > 2005",
+   "category": "join",
+   "kg_sql": "SELECT /*+ BROADCAST(ct), BROADCAST(rt) */ MIN(chn.name) AS uncredited_voiced_character, MIN(t.title) AS russian_movie FROM job_imdb.char_name AS chn JOIN job_imdb.cast_info AS ci ON chn.id = ci.person_role_id JOIN job_imdb.role_type AS rt ON rt.id = ci.role_id JOIN job_imdb.movie_companies AS mc ON ci.movie_id = mc.movie_id JOIN job_imdb.company_type AS ct ON ct.id = mc.company_type_id JOIN job_imdb.company_name AS cn ON cn.id = mc.company_id JOIN job_imdb.title AS t ON t.id = mc.movie_id AND t.id = ci.movie_id WHERE ci.note LIKE '%(voice)%' AND ci.note LIKE '%(uncredited)%' AND cn.country_code = '[ru]' AND rt.role = 'actor' AND t.production_year > 2005",
+   "kg_partitions": 242,
+   "meta": {
+    "has_window": false,
+    "joins_reordered": true,
+    "skew_join_kg_signal": false,
+    "shuffle_volume_estimate": 36244344
+   },
+   "hints": 2,
+   "count_seconds": 0.855,
+   "rewrite_seconds": 0.0033,
+   "times": {
+    "paper1000": [
+     8.7467,
+     5.909,
+     7.3409,
+     5.7643,
+     7.0135
+    ],
+    "default200": [
+     6.3667,
+     5.8247,
+     8.2482,
+     8.4968,
+     7.0398
+    ],
+    "cores": [
+     4.8084,
+     8.6457,
+     4.8806,
+     5.4454,
+     8.8734
+    ],
+    "pq": [
+     3.0195,
+     3.6729,
+     4.6496,
+     3.8268,
+     3.984
+    ],
+    "pq_cbo": [
+     8.0931,
+     7.8046,
+     7.6997,
+     7.9295,
+     7.2611
+    ],
+    "sizing": [
+     4.8359,
+     5.355,
+     5.5182,
+     5.7801,
+     5.7316
+    ],
+    "kg": [
+     7.1438,
+     7.9786,
+     7.2359,
+     6.8116,
+     7.9742
+    ]
+   },
+   "mismatches": [],
+   "errors": [],
+   "rows": 1
+  },
+  {
+   "id": "J07",
+   "sql": "SELECT MIN(cn.name) AS from_company, MIN(lt.link) AS movie_link_type, MIN(t.title) AS non_polish_sequel_movie FROM job_imdb.company_name AS cn JOIN job_imdb.movie_companies AS mc ON mc.company_id = cn.id JOIN job_imdb.company_type AS ct ON mc.company_type_id = ct.id JOIN job_imdb.movie_keyword AS mk ON mk.movie_id = mc.movie_id JOIN job_imdb.keyword AS k ON mk.keyword_id = k.id JOIN job_imdb.movie_link AS ml ON ml.movie_id = mk.movie_id AND ml.movie_id = mc.movie_id JOIN job_imdb.link_type AS lt ON lt.id = ml.link_type_id JOIN job_imdb.title AS t ON ml.movie_id = t.id AND t.id = mk.movie_id AND t.id = mc.movie_id WHERE cn.country_code <> '[pl]' AND (cn.name LIKE '%Film%' OR cn.name LIKE '%Warner%') AND ct.kind = 'production companies' AND k.keyword = 'sequel' AND lt.link LIKE '%follow%' AND mc.note IS NULL AND t.production_year BETWEEN 1950 AND 2000",
+   "category": "nested",
+   "kg_sql": "SELECT /*+ BROADCAST(ct), BROADCAST(lt), BROADCAST(ml) */ MIN(cn.name) AS from_company, MIN(lt.link) AS movie_link_type, MIN(t.title) AS non_polish_sequel_movie FROM job_imdb.company_name AS cn JOIN job_imdb.movie_companies AS mc ON mc.company_id = cn.id JOIN job_imdb.company_type AS ct ON mc.company_type_id = ct.id JOIN job_imdb.movie_keyword AS mk ON mk.movie_id = mc.movie_id JOIN job_imdb.movie_link AS ml ON ml.movie_id = mk.movie_id AND ml.movie_id = mc.movie_id JOIN job_imdb.link_type AS lt ON lt.id = ml.link_type_id JOIN job_imdb.keyword AS k ON mk.keyword_id = k.id JOIN job_imdb.title AS t ON ml.movie_id = t.id AND t.id = mk.movie_id AND t.id = mc.movie_id WHERE cn.country_code <> '[pl]' AND (cn.name LIKE '%Film%' OR cn.name LIKE '%Warner%') AND ct.kind = 'production companies' AND k.keyword = 'sequel' AND lt.link LIKE '%follow%' AND mc.note IS NULL AND t.production_year BETWEEN 1950 AND 2000",
+   "kg_partitions": 31,
+   "meta": {
+    "has_window": false,
+    "joins_reordered": true,
+    "skew_join_kg_signal": false,
+    "shuffle_volume_estimate": 4523930
+   },
+   "hints": 3,
+   "count_seconds": 0.889,
+   "rewrite_seconds": 0.0035,
+   "times": {
+    "paper1000": [
+     5.6025,
+     5.8961,
+     6.3427,
+     5.5641,
+     6.6718
+    ],
+    "default200": [
+     6.4324,
+     8.8897,
+     5.4309,
+     5.173,
+     5.0007
+    ],
+    "cores": [
+     5.727,
+     5.3698,
+     5.2407,
+     6.6305,
+     7.0093
+    ],
+    "pq": [
+     3.4461,
+     3.2211,
+     3.2948,
+     4.582,
+     2.9219
+    ],
+    "pq_cbo": [
+     9.1226,
+     8.5212,
+     8.2988,
+     8.4652,
+     9.0719
+    ],
+    "sizing": [
+     5.8484,
+     6.2408,
+     5.8404,
+     5.112,
+     5.7745
+    ],
+    "kg": [
+     7.1575,
+     5.7846,
+     7.0169,
+     5.3937,
+     5.8809
+    ]
+   },
+   "mismatches": [],
+   "errors": [],
+   "rows": 1
+  },
+  {
+   "id": "J08",
+   "sql": "SELECT MIN(mi.info) AS release_date, MIN(miidx.info) AS rating, MIN(t.title) AS german_movie FROM job_imdb.company_name AS cn JOIN job_imdb.movie_companies AS mc ON cn.id = mc.company_id JOIN job_imdb.company_type AS ct ON ct.id = mc.company_type_id JOIN job_imdb.movie_info AS mi ON mi.movie_id = mc.movie_id JOIN job_imdb.info_type AS it2 ON it2.id = mi.info_type_id JOIN job_imdb.movie_info_idx AS miidx ON mi.movie_id = miidx.movie_id AND miidx.movie_id = mc.movie_id JOIN job_imdb.info_type AS it ON it.id = miidx.info_type_id JOIN job_imdb.title AS t ON mi.movie_id = t.id AND mc.movie_id = t.id AND miidx.movie_id = t.id JOIN job_imdb.kind_type AS kt ON kt.id = t.kind_id WHERE cn.country_code = '[de]' AND ct.kind = 'production companies' AND it.info = 'rating' AND it2.info = 'release dates' AND kt.kind = 'movie'",
+   "category": "nested",
+   "kg_sql": "SELECT /*+ BROADCAST(ct), BROADCAST(it), BROADCAST(it2), BROADCAST(kt) */ MIN(mi.info) AS release_date, MIN(miidx.info) AS rating, MIN(t.title) AS german_movie FROM job_imdb.company_name AS cn JOIN job_imdb.movie_companies AS mc ON cn.id = mc.company_id JOIN job_imdb.company_type AS ct ON ct.id = mc.company_type_id JOIN job_imdb.movie_info AS mi ON mi.movie_id = mc.movie_id JOIN job_imdb.info_type AS it2 ON it2.id = mi.info_type_id JOIN job_imdb.movie_info_idx AS miidx ON mi.movie_id = miidx.movie_id AND miidx.movie_id = mc.movie_id JOIN job_imdb.info_type AS it ON it.id = miidx.info_type_id JOIN job_imdb.title AS t ON mi.movie_id = t.id AND mc.movie_id = t.id AND miidx.movie_id = t.id JOIN job_imdb.kind_type AS kt ON kt.id = t.kind_id WHERE cn.country_code = '[de]' AND ct.kind = 'production companies' AND it.info = 'rating' AND it2.info = 'release dates' AND kt.kind = 'movie'",
+   "kg_partitions": 99,
+   "meta": {
+    "has_window": false,
+    "joins_reordered": false,
+    "skew_join_kg_signal": false,
+    "shuffle_volume_estimate": 14835720
+   },
+   "hints": 4,
+   "count_seconds": 0.429,
+   "rewrite_seconds": 0.0035,
+   "times": {
+    "paper1000": [
+     16.8703,
+     13.0632,
+     16.9728,
+     17.4256,
+     16.9991
+    ],
+    "default200": [
+     18.9698,
+     14.6493,
+     17.527,
+     14.992,
+     17.3708
+    ],
+    "cores": [
+     11.4376,
+     13.5602,
+     11.5549,
+     14.7702,
+     14.5066
+    ],
+    "pq": [
+     13.0893,
+     12.3013,
+     12.9899,
+     11.9153,
+     9.568
+    ],
+    "pq_cbo": [
+     18.6576,
+     17.2336,
+     16.5316,
+     16.3914,
+     17.0623
+    ],
+    "sizing": [
+     14.9345,
+     14.0658,
+     11.1489,
+     17.1748,
+     12.6365
+    ],
+    "kg": [
+     11.3443,
+     16.6213,
+     15.2169,
+     15.2839,
+     9.4518
+    ]
+   },
+   "mismatches": [],
+   "errors": [],
+   "rows": 1
+  },
+  {
+   "id": "J09",
+   "sql": "SELECT MIN(n.name) AS member_in_charnamed_american_movie, MIN(n.name) AS a1 FROM job_imdb.cast_info AS ci JOIN job_imdb.movie_companies AS mc ON ci.movie_id = mc.movie_id JOIN job_imdb.company_name AS cn ON mc.company_id = cn.id JOIN job_imdb.movie_keyword AS mk ON ci.movie_id = mk.movie_id AND mc.movie_id = mk.movie_id JOIN job_imdb.keyword AS k ON mk.keyword_id = k.id JOIN job_imdb.name AS n ON n.id = ci.person_id JOIN job_imdb.title AS t ON ci.movie_id = t.id AND t.id = mk.movie_id AND t.id = mc.movie_id WHERE cn.country_code = '[us]' AND k.keyword = 'character-name-in-title' AND n.name LIKE 'B%'",
+   "category": "join",
+   "kg_sql": "SELECT MIN(n.name) AS member_in_charnamed_american_movie, MIN(n.name) AS a1 FROM job_imdb.cast_info AS ci JOIN job_imdb.movie_companies AS mc ON ci.movie_id = mc.movie_id JOIN job_imdb.company_name AS cn ON mc.company_id = cn.id JOIN job_imdb.name AS n ON n.id = ci.person_id JOIN job_imdb.movie_keyword AS mk ON ci.movie_id = mk.movie_id AND mc.movie_id = mk.movie_id JOIN job_imdb.keyword AS k ON mk.keyword_id = k.id JOIN job_imdb.title AS t ON ci.movie_id = t.id AND t.id = mk.movie_id AND t.id = mc.movie_id WHERE cn.country_code = '[us]' AND k.keyword = 'character-name-in-title' AND n.name LIKE 'B%'",
+   "kg_partitions": 242,
+   "meta": {
+    "has_window": false,
+    "joins_reordered": true,
+    "skew_join_kg_signal": false,
+    "shuffle_volume_estimate": 36244344
+   },
+   "hints": 0,
+   "count_seconds": 0.001,
+   "rewrite_seconds": 0.0024,
+   "times": {
+    "paper1000": [
+     33.007,
+     35.1266,
+     31.5677,
+     33.7265,
+     32.9057
+    ],
+    "default200": [
+     32.8109,
+     39.2684,
+     28.6485,
+     28.7179,
+     27.143
+    ],
+    "cores": [
+     34.7751,
+     26.5433,
+     24.7642,
+     31.8181,
+     32.9586
+    ],
+    "pq": [
+     23.7687,
+     23.8937,
+     26.4904,
+     22.8666,
+     23.3197
+    ],
+    "pq_cbo": [
+     14.1384,
+     12.2554,
+     12.7311,
+     11.8281,
+     12.8209
+    ],
+    "sizing": [
+     34.0628,
+     31.5716,
+     31.7362,
+     30.8414,
+     31.6361
+    ],
+    "kg": [
+     36.0696,
+     33.4825,
+     31.4464,
+     30.766,
+     33.4244
+    ]
+   },
+   "mismatches": [],
+   "errors": [],
+   "rows": 1
+  },
+  {
+   "id": "J10",
+   "sql": "SELECT MIN(lt.link) AS link_type, MIN(t1.title) AS first_movie, MIN(t2.title) AS second_movie FROM job_imdb.keyword AS k JOIN job_imdb.movie_keyword AS mk ON mk.keyword_id = k.id JOIN job_imdb.title AS t1 ON t1.id = mk.movie_id AND mk.movie_id = t1.id JOIN job_imdb.movie_link AS ml ON ml.movie_id = t1.id JOIN job_imdb.link_type AS lt ON lt.id = ml.link_type_id JOIN job_imdb.title AS t2 ON ml.linked_movie_id = t2.id WHERE k.keyword = 'character-name-in-title'",
+   "category": "join",
+   "kg_sql": "SELECT /*+ BROADCAST(lt), BROADCAST(ml) */ MIN(lt.link) AS link_type, MIN(t1.title) AS first_movie, MIN(t2.title) AS second_movie FROM job_imdb.keyword AS k JOIN job_imdb.movie_keyword AS mk ON mk.keyword_id = k.id JOIN job_imdb.title AS t1 ON t1.id = mk.movie_id AND mk.movie_id = t1.id JOIN job_imdb.movie_link AS ml ON ml.movie_id = t1.id JOIN job_imdb.link_type AS lt ON lt.id = ml.link_type_id JOIN job_imdb.title AS t2 ON ml.linked_movie_id = t2.id WHERE k.keyword = 'character-name-in-title'",
+   "kg_partitions": 31,
+   "meta": {
+    "has_window": false,
+    "joins_reordered": false,
+    "skew_join_kg_signal": false,
+    "shuffle_volume_estimate": 4523930
+   },
+   "hints": 2,
+   "count_seconds": 0.001,
+   "rewrite_seconds": 0.0018,
+   "times": {
+    "paper1000": [
+     4.7598,
+     4.9519,
+     3.9017,
+     3.7687,
+     3.7681
+    ],
+    "default200": [
+     4.1823,
+     3.8222,
+     5.0493,
+     4.6082,
+     3.2924
+    ],
+    "cores": [
+     5.384,
+     3.5645,
+     3.2649,
+     3.261,
+     3.7449
+    ],
+    "pq": [
+     2.1054,
+     1.6336,
+     2.4827,
+     2.553,
+     3.5885
+    ],
+    "pq_cbo": [
+     3.2614,
+     4.2591,
+     3.2198,
+     3.4697,
+     3.4321
+    ],
+    "sizing": [
+     3.5648,
+     3.9807,
+     3.2587,
+     3.9635,
+     3.7099
+    ],
+    "kg": [
+     3.6428,
+     3.1999,
+     3.2072,
+     3.0482,
+     3.0647
+    ]
+   },
+   "mismatches": [],
+   "errors": [],
+   "rows": 1
+  },
+  {
+   "id": "J11",
+   "sql": "SELECT MIN(an1.name) AS actress_pseudonym, MIN(t.title) AS japanese_movie_dubbed FROM job_imdb.aka_name AS an1 JOIN job_imdb.cast_info AS ci ON an1.person_id = ci.person_id JOIN job_imdb.movie_companies AS mc ON ci.movie_id = mc.movie_id JOIN job_imdb.company_name AS cn ON mc.company_id = cn.id JOIN job_imdb.name AS n1 ON an1.person_id = n1.id AND n1.id = ci.person_id JOIN job_imdb.role_type AS rt ON ci.role_id = rt.id JOIN job_imdb.title AS t ON ci.movie_id = t.id AND t.id = mc.movie_id WHERE ci.note = '(voice: English version)' AND cn.country_code = '[jp]' AND mc.note LIKE '%(Japan)%' AND mc.note NOT LIKE '%(USA)%' AND n1.name LIKE '%Yo%' AND n1.name NOT LIKE '%Yu%' AND rt.role = 'actress'",
+   "category": "join",
+   "kg_sql": "SELECT /*+ BROADCAST(rt) */ MIN(an1.name) AS actress_pseudonym, MIN(t.title) AS japanese_movie_dubbed FROM job_imdb.aka_name AS an1 JOIN job_imdb.cast_info AS ci ON an1.person_id = ci.person_id JOIN job_imdb.role_type AS rt ON ci.role_id = rt.id JOIN job_imdb.movie_companies AS mc ON ci.movie_id = mc.movie_id JOIN job_imdb.company_name AS cn ON mc.company_id = cn.id JOIN job_imdb.title AS t ON ci.movie_id = t.id AND t.id = mc.movie_id JOIN job_imdb.name AS n1 ON an1.person_id = n1.id AND n1.id = ci.person_id WHERE ci.note = '(voice: English version)' AND cn.country_code = '[jp]' AND mc.note LIKE '%(Japan)%' AND mc.note NOT LIKE '%(USA)%' AND n1.name LIKE '%Yo%' AND n1.name NOT LIKE '%Yu%' AND rt.role = 'actress'",
+   "kg_partitions": 242,
+   "meta": {
+    "has_window": false,
+    "joins_reordered": true,
+    "skew_join_kg_signal": false,
+    "shuffle_volume_estimate": 36244344
+   },
+   "hints": 1,
+   "count_seconds": 0.434,
+   "rewrite_seconds": 0.0028,
+   "times": {
+    "paper1000": [
+     8.9715,
+     6.4401,
+     5.3033,
+     6.4977,
+     6.041
+    ],
+    "default200": [
+     6.4275,
+     5.9564,
+     7.0957,
+     5.6748,
+     8.3581
+    ],
+    "cores": [
+     4.6905,
+     7.9374,
+     4.5826,
+     7.7537,
+     5.5545
+    ],
+    "pq": [
+     3.3513,
+     3.4711,
+     3.0793,
+     4.1601,
+     4.6761
+    ],
+    "pq_cbo": [
+     5.9365,
+     6.349,
+     4.9364,
+     4.8441,
+     5.1712
+    ],
+    "sizing": [
+     9.9985,
+     6.3285,
+     7.511,
+     6.2743,
+     6.1376
+    ],
+    "kg": [
+     5.758,
+     6.1239,
+     5.5152,
+     5.5821,
+     6.6474
+    ]
+   },
+   "mismatches": [],
+   "errors": [],
+   "rows": 1
+  },
+  {
+   "id": "J12",
+   "sql": "SELECT MIN(mi_idx.info) AS rating, MIN(t.title) AS northern_dark_movie FROM job_imdb.info_type AS it1 JOIN job_imdb.movie_info AS mi ON it1.id = mi.info_type_id JOIN job_imdb.movie_info_idx AS mi_idx ON mi.movie_id = mi_idx.movie_id JOIN job_imdb.info_type AS it2 ON it2.id = mi_idx.info_type_id JOIN job_imdb.movie_keyword AS mk ON mk.movie_id = mi.movie_id AND mk.movie_id = mi_idx.movie_id JOIN job_imdb.keyword AS k ON k.id = mk.keyword_id JOIN job_imdb.title AS t ON t.id = mi.movie_id AND t.id = mk.movie_id AND t.id = mi_idx.movie_id JOIN job_imdb.kind_type AS kt ON kt.id = t.kind_id WHERE it1.info = 'countries' AND it2.info = 'rating' AND k.keyword IN ('murder', 'murder-in-title', 'blood', 'violence') AND kt.kind = 'movie' AND mi.info IN ('Sweden', 'Norway', 'Germany', 'Denmark', 'Swedish', 'Denish', 'Norwegian', 'German', 'USA', 'American') AND mi_idx.info < '8.5' AND t.production_year > 2010",
+   "category": "nested",
+   "kg_sql": "SELECT /*+ BROADCAST(it1), BROADCAST(it2), BROADCAST(kt) */ MIN(mi_idx.info) AS rating, MIN(t.title) AS northern_dark_movie FROM job_imdb.info_type AS it1 JOIN job_imdb.movie_info AS mi ON it1.id = mi.info_type_id JOIN job_imdb.movie_info_idx AS mi_idx ON mi.movie_id = mi_idx.movie_id JOIN job_imdb.info_type AS it2 ON it2.id = mi_idx.info_type_id JOIN job_imdb.movie_keyword AS mk ON mk.movie_id = mi.movie_id AND mk.movie_id = mi_idx.movie_id JOIN job_imdb.keyword AS k ON k.id = mk.keyword_id JOIN job_imdb.title AS t ON t.id = mi.movie_id AND t.id = mk.movie_id AND t.id = mi_idx.movie_id JOIN job_imdb.kind_type AS kt ON kt.id = t.kind_id WHERE it1.info = 'countries' AND it2.info = 'rating' AND k.keyword IN ('murder', 'murder-in-title', 'blood', 'violence') AND kt.kind = 'movie' AND mi.info IN ('Sweden', 'Norway', 'Germany', 'Denmark', 'Swedish', 'Denish', 'Norwegian', 'German', 'USA', 'American') AND mi_idx.info < '8.5' AND t.production_year > 2010",
+   "kg_partitions": 99,
+   "meta": {
+    "has_window": false,
+    "joins_reordered": false,
+    "skew_join_kg_signal": false,
+    "shuffle_volume_estimate": 14835720
+   },
+   "hints": 3,
+   "count_seconds": 0.002,
+   "rewrite_seconds": 0.0051,
+   "times": {
+    "paper1000": [
+     9.1207,
+     9.0498,
+     9.1934,
+     13.2336,
+     9.6106
+    ],
+    "default200": [
+     8.9831,
+     9.5304,
+     8.8648,
+     9.1113,
+     13.3788
+    ],
+    "cores": [
+     10.3509,
+     10.6059,
+     7.4777,
+     11.3174,
+     8.4144
+    ],
+    "pq": [
+     8.915,
+     6.7564,
+     6.8461,
+     6.6814,
+     7.1117
+    ],
+    "pq_cbo": [
+     6.8066,
+     10.0371,
+     8.4779,
+     8.0156,
+     8.7516
+    ],
+    "sizing": [
+     9.1166,
+     13.0521,
+     11.6299,
+     8.9842,
+     7.8954
+    ],
+    "kg": [
+     14.426,
+     9.3146,
+     7.4045,
+     11.2104,
+     8.5272
+    ]
+   },
+   "mismatches": [],
+   "errors": [],
+   "rows": 1
+  },
+  {
+   "id": "J13",
+   "sql": "SELECT MIN(an.name) AS cool_actor_pseudonym, MIN(t.title) AS series_named_after_char FROM job_imdb.aka_name AS an JOIN job_imdb.cast_info AS ci ON an.person_id = ci.person_id JOIN job_imdb.movie_companies AS mc ON ci.movie_id = mc.movie_id JOIN job_imdb.company_name AS cn ON mc.company_id = cn.id JOIN job_imdb.movie_keyword AS mk ON ci.movie_id = mk.movie_id AND mc.movie_id = mk.movie_id JOIN job_imdb.keyword AS k ON mk.keyword_id = k.id JOIN job_imdb.name AS n ON an.person_id = n.id AND n.id = ci.person_id JOIN job_imdb.title AS t ON ci.movie_id = t.id AND t.id = mk.movie_id AND t.id = mc.movie_id WHERE cn.country_code = '[us]' AND k.keyword = 'character-name-in-title' AND t.episode_nr >= 50 AND t.episode_nr < 100",
+   "category": "join",
+   "kg_sql": "SELECT MIN(an.name) AS cool_actor_pseudonym, MIN(t.title) AS series_named_after_char FROM job_imdb.aka_name AS an JOIN job_imdb.cast_info AS ci ON an.person_id = ci.person_id JOIN job_imdb.movie_companies AS mc ON ci.movie_id = mc.movie_id JOIN job_imdb.company_name AS cn ON mc.company_id = cn.id JOIN job_imdb.name AS n ON an.person_id = n.id AND n.id = ci.person_id JOIN job_imdb.movie_keyword AS mk ON ci.movie_id = mk.movie_id AND mc.movie_id = mk.movie_id JOIN job_imdb.keyword AS k ON mk.keyword_id = k.id JOIN job_imdb.title AS t ON ci.movie_id = t.id AND t.id = mk.movie_id AND t.id = mc.movie_id WHERE cn.country_code = '[us]' AND k.keyword = 'character-name-in-title' AND t.episode_nr >= 50 AND t.episode_nr < 100",
+   "kg_partitions": 242,
+   "meta": {
+    "has_window": false,
+    "joins_reordered": true,
+    "skew_join_kg_signal": false,
+    "shuffle_volume_estimate": 36244344
+   },
+   "hints": 0,
+   "count_seconds": 0.001,
+   "rewrite_seconds": 0.0027,
+   "times": {
+    "paper1000": [
+     55.2301,
+     60.914,
+     53.2241,
+     54.22,
+     54.993
+    ],
+    "default200": [
+     49.9914,
+     47.7289,
+     49.7729,
+     47.7927,
+     48.2635
+    ],
+    "cores": [
+     45.8618,
+     42.6798,
+     49.6826,
+     54.1772,
+     51.1243
+    ],
+    "pq": [
+     41.5875,
+     43.2269,
+     48.5889,
+     43.3289,
+     48.2864
+    ],
+    "pq_cbo": [
+     19.6056,
+     22.5077,
+     11.802,
+     18.9277,
+     18.0426
+    ],
+    "sizing": [
+     75.2106,
+     60.6013,
+     56.6268,
+     60.144,
+     54.4043
+    ],
+    "kg": [
+     81.473,
+     87.5456,
+     80.6339,
+     81.629,
+     79.4975
+    ]
+   },
+   "mismatches": [],
+   "errors": [],
+   "rows": 1
+  },
+  {
+   "id": "J14",
+   "sql": "SELECT MIN(mi.info) AS movie_budget, MIN(mi_idx.info) AS movie_votes, MIN(t.title) AS movie_title FROM job_imdb.cast_info AS ci JOIN job_imdb.movie_info AS mi ON ci.movie_id = mi.movie_id JOIN job_imdb.info_type AS it1 ON it1.id = mi.info_type_id JOIN job_imdb.movie_info_idx AS mi_idx ON ci.movie_id = mi_idx.movie_id AND mi.movie_id = mi_idx.movie_id JOIN job_imdb.info_type AS it2 ON it2.id = mi_idx.info_type_id JOIN job_imdb.name AS n ON n.id = ci.person_id JOIN job_imdb.title AS t ON t.id = mi.movie_id AND t.id = mi_idx.movie_id AND t.id = ci.movie_id WHERE ci.note IN ('(producer)', '(executive producer)') AND it1.info = 'budget' AND it2.info = 'votes' AND n.gender = 'm' AND n.name LIKE '%Tim%'",
+   "category": "nested",
+   "kg_sql": "SELECT /*+ BROADCAST(it1), BROADCAST(it2) */ MIN(mi.info) AS movie_budget, MIN(mi_idx.info) AS movie_votes, MIN(t.title) AS movie_title FROM job_imdb.cast_info AS ci JOIN job_imdb.name AS n ON n.id = ci.person_id JOIN job_imdb.movie_info AS mi ON ci.movie_id = mi.movie_id JOIN job_imdb.info_type AS it1 ON it1.id = mi.info_type_id JOIN job_imdb.movie_info_idx AS mi_idx ON ci.movie_id = mi_idx.movie_id AND mi.movie_id = mi_idx.movie_id JOIN job_imdb.info_type AS it2 ON it2.id = mi_idx.info_type_id JOIN job_imdb.title AS t ON t.id = mi.movie_id AND t.id = mi_idx.movie_id AND t.id = ci.movie_id WHERE ci.note IN ('(producer)', '(executive producer)') AND it1.info = 'budget' AND it2.info = 'votes' AND n.gender = 'm' AND n.name LIKE '%Tim%'",
+   "kg_partitions": 242,
+   "meta": {
+    "has_window": false,
+    "joins_reordered": true,
+    "skew_join_kg_signal": false,
+    "shuffle_volume_estimate": 36244344
+   },
+   "hints": 2,
+   "count_seconds": 0.001,
+   "rewrite_seconds": 0.0025,
+   "times": {
+    "paper1000": [
+     22.203,
+     16.3314,
+     18.923,
+     18.0751,
+     19.4469
+    ],
+    "default200": [
+     12.5225,
+     17.3765,
+     15.6205,
+     15.0394,
+     20.4781
+    ],
+    "cores": [
+     11.6922,
+     12.9142,
+     13.5004,
+     13.9898,
+     14.721
+    ],
+    "pq": [
+     11.3465,
+     13.4998,
+     17.872,
+     13.9792,
+     11.4587
+    ],
+    "pq_cbo": [
+     21.4416,
+     22.4027,
+     19.7501,
+     20.2421,
+     19.9765
+    ],
+    "sizing": [
+     12.6363,
+     15.9644,
+     15.3671,
+     14.2104,
+     15.5122
+    ],
+    "kg": [
+     18.9656,
+     18.3781,
+     17.7315,
+     19.6156,
+     12.9
+    ]
+   },
+   "mismatches": [],
+   "errors": [],
+   "rows": 1
+  },
+  {
+   "id": "J15",
+   "sql": "SELECT MIN(t.title) AS complete_downey_ironman_movie FROM job_imdb.complete_cast AS cc JOIN job_imdb.comp_cast_type AS cct1 ON cct1.id = cc.subject_id JOIN job_imdb.comp_cast_type AS cct2 ON cct2.id = cc.status_id JOIN job_imdb.cast_info AS ci ON ci.movie_id = cc.movie_id JOIN job_imdb.char_name AS chn ON chn.id = ci.person_role_id JOIN job_imdb.movie_keyword AS mk ON mk.movie_id = ci.movie_id AND mk.movie_id = cc.movie_id JOIN job_imdb.keyword AS k ON k.id = mk.keyword_id JOIN job_imdb.name AS n ON n.id = ci.person_id JOIN job_imdb.title AS t ON t.id = mk.movie_id AND t.id = ci.movie_id AND t.id = cc.movie_id JOIN job_imdb.kind_type AS kt ON kt.id = t.kind_id WHERE cct1.kind = 'cast' AND cct2.kind LIKE '%complete%' AND chn.name NOT LIKE '%Sherlock%' AND (chn.name LIKE '%Tony%Stark%' OR chn.name LIKE '%Iron%Man%') AND k.keyword IN ('superhero', 'sequel', 'second-part', 'marvel-comics', 'based-on-comic', 'tv-special', 'fight', 'violence') AND kt.kind = 'movie' AND t.production_year > 1950",
+   "category": "nested",
+   "kg_sql": "SELECT /*+ BROADCAST(cct1), BROADCAST(cct2), BROADCAST(kt) */ MIN(t.title) AS complete_downey_ironman_movie FROM job_imdb.complete_cast AS cc JOIN job_imdb.comp_cast_type AS cct1 ON cct1.id = cc.subject_id JOIN job_imdb.comp_cast_type AS cct2 ON cct2.id = cc.status_id JOIN job_imdb.cast_info AS ci ON ci.movie_id = cc.movie_id JOIN job_imdb.char_name AS chn ON chn.id = ci.person_role_id JOIN job_imdb.name AS n ON n.id = ci.person_id JOIN job_imdb.movie_keyword AS mk ON mk.movie_id = ci.movie_id AND mk.movie_id = cc.movie_id JOIN job_imdb.keyword AS k ON k.id = mk.keyword_id JOIN job_imdb.title AS t ON t.id = mk.movie_id AND t.id = ci.movie_id AND t.id = cc.movie_id JOIN job_imdb.kind_type AS kt ON kt.id = t.kind_id WHERE cct1.kind = 'cast' AND cct2.kind LIKE '%complete%' AND chn.name NOT LIKE '%Sherlock%' AND (chn.name LIKE '%Tony%Stark%' OR chn.name LIKE '%Iron%Man%') AND k.keyword IN ('superhero', 'sequel', 'second-part', 'marvel-comics', 'based-on-comic', 'tv-special', 'fight', 'violence') AND kt.kind = 'movie' AND t.production_year > 1950",
+   "kg_partitions": 242,
+   "meta": {
+    "has_window": false,
+    "joins_reordered": true,
+    "skew_join_kg_signal": false,
+    "shuffle_volume_estimate": 36244344
+   },
+   "hints": 3,
+   "count_seconds": 0.799,
+   "rewrite_seconds": 0.0038,
+   "times": {
+    "paper1000": [
+     16.6224,
+     16.6898,
+     15.1514,
+     14.3918,
+     18.0974
+    ],
+    "default200": [
+     15.0564,
+     13.4123,
+     10.0686,
+     13.8401,
+     9.6608
+    ],
+    "cores": [
+     12.1026,
+     12.0285,
+     10.7082,
+     11.3118,
+     12.1212
+    ],
+    "pq": [
+     8.1825,
+     9.0175,
+     10.1138,
+     8.7264,
+     6.7543
+    ],
+    "pq_cbo": [
+     24.4785,
+     21.8835,
+     21.4563,
+     22.0093,
+     22.828
+    ],
+    "sizing": [
+     18.2262,
+     14.0815,
+     18.4401,
+     14.1207,
+     14.7852
+    ],
+    "kg": [
+     11.9226,
+     18.1056,
+     15.4186,
+     16.1169,
+     15.874
+    ]
+   },
+   "mismatches": [],
+   "errors": [],
+   "rows": 1
+  },
+  {
+   "id": "J16",
+   "sql": "SELECT MIN(mi.info) AS movie_budget, MIN(mi_idx.info) AS movie_votes, MIN(n.name) AS male_writer, MIN(t.title) AS violent_movie_title FROM job_imdb.cast_info AS ci JOIN job_imdb.movie_info AS mi ON ci.movie_id = mi.movie_id JOIN job_imdb.info_type AS it1 ON it1.id = mi.info_type_id JOIN job_imdb.movie_info_idx AS mi_idx ON ci.movie_id = mi_idx.movie_id AND mi.movie_id = mi_idx.movie_id JOIN job_imdb.info_type AS it2 ON it2.id = mi_idx.info_type_id JOIN job_imdb.movie_keyword AS mk ON ci.movie_id = mk.movie_id AND mi.movie_id = mk.movie_id AND mi_idx.movie_id = mk.movie_id JOIN job_imdb.keyword AS k ON k.id = mk.keyword_id JOIN job_imdb.name AS n ON n.id = ci.person_id JOIN job_imdb.title AS t ON t.id = mi.movie_id AND t.id = mi_idx.movie_id AND t.id = ci.movie_id AND t.id = mk.movie_id WHERE ci.note IN ('(writer)', '(head writer)', '(written by)', '(story)', '(story editor)') AND it1.info = 'genres' AND it2.info = 'votes' AND k.keyword IN ('murder', 'blood', 'gore', 'death', 'female-nudity') AND mi.info = 'Horror' AND n.gender = 'm'",
+   "category": "nested",
+   "kg_sql": "SELECT /*+ BROADCAST(it1), BROADCAST(it2) */ MIN(mi.info) AS movie_budget, MIN(mi_idx.info) AS movie_votes, MIN(n.name) AS male_writer, MIN(t.title) AS violent_movie_title FROM job_imdb.cast_info AS ci JOIN job_imdb.name AS n ON n.id = ci.person_id JOIN job_imdb.movie_info AS mi ON ci.movie_id = mi.movie_id JOIN job_imdb.info_type AS it1 ON it1.id = mi.info_type_id JOIN job_imdb.movie_info_idx AS mi_idx ON ci.movie_id = mi_idx.movie_id AND mi.movie_id = mi_idx.movie_id JOIN job_imdb.info_type AS it2 ON it2.id = mi_idx.info_type_id JOIN job_imdb.movie_keyword AS mk ON ci.movie_id = mk.movie_id AND mi.movie_id = mk.movie_id AND mi_idx.movie_id = mk.movie_id JOIN job_imdb.keyword AS k ON k.id = mk.keyword_id JOIN job_imdb.title AS t ON t.id = mi.movie_id AND t.id = mi_idx.movie_id AND t.id = ci.movie_id AND t.id = mk.movie_id WHERE ci.note IN ('(writer)', '(head writer)', '(written by)', '(story)', '(story editor)') AND it1.info = 'genres' AND it2.info = 'votes' AND k.keyword IN ('murder', 'blood', 'gore', 'death', 'female-nudity') AND mi.info = 'Horror' AND n.gender = 'm'",
+   "kg_partitions": 242,
+   "meta": {
+    "has_window": false,
+    "joins_reordered": true,
+    "skew_join_kg_signal": false,
+    "shuffle_volume_estimate": 36244344
+   },
+   "hints": 2,
+   "count_seconds": 0.002,
+   "rewrite_seconds": 0.0039,
+   "times": {
+    "paper1000": [
+     12.9078,
+     10.9093,
+     11.7626,
+     8.785,
+     13.5845
+    ],
+    "default200": [
+     8.9372,
+     10.5859,
+     12.0354,
+     14.4926,
+     10.359
+    ],
+    "cores": [
+     9.7576,
+     11.0457,
+     8.9523,
+     9.4337,
+     9.6773
+    ],
+    "pq": [
+     7.4118,
+     7.6348,
+     8.3674,
+     6.7754,
+     7.2122
+    ],
+    "pq_cbo": [
+     11.1296,
+     10.6252,
+     10.3066,
+     10.6642,
+     9.6898
+    ],
+    "sizing": [
+     11.3416,
+     14.4446,
+     9.0976,
+     11.0326,
+     9.2323
+    ],
+    "kg": [
+     12.184,
+     13.1103,
+     12.4449,
+     11.4137,
+     11.2892
+    ]
+   },
+   "mismatches": [],
+   "errors": [],
+   "rows": 1
+  }
+ ]
+}

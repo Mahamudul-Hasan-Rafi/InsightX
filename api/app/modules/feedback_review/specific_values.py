@@ -51,7 +51,7 @@ _SHOWN_LITERAL = 40
 
 
 def _dialect(engine: str) -> str:
-    return {"postgresql": "postgres", "mssql": "tsql"}.get(engine, engine)
+    return {"postgresql": "postgres", "mssql": "tsql", "delta_lakehouse": "spark"}.get(engine, engine)
 
 
 def _column_in(node: exp.Expression) -> Optional[exp.Column]:

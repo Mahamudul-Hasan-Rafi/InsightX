@@ -206,7 +206,7 @@ def table_ref(engine: str, schema: Optional[str], table: str) -> str:
     executor issues ALTER SESSION SET CURRENT_SCHEMA, and its transpiler
     canonicalises the owner's case — qualifying here would bypass that.
     """
-    if engine in ("postgresql", "mssql") and schema:
+    if engine in ("postgresql", "mssql", "delta_lakehouse") and schema:
         return f"{quote_ident(schema, engine)}.{quote_ident(table, engine)}"
     return quote_ident(table, engine)
 
@@ -226,7 +226,7 @@ def _where_clauses(
         col, needle = contains
         needle = (needle or "").strip()[:FILTER_TEXT_MAX]
         if needle:
-            cast = {"postgresql": "TEXT", "oracle": "VARCHAR2(4000)", "mssql": "NVARCHAR(4000)"}.get(engine, "VARCHAR(4000)")
+            cast = {"postgresql": "TEXT", "oracle": "VARCHAR2(4000)", "mssql": "NVARCHAR(4000)", "delta_lakehouse": "STRING"}.get(engine, "VARCHAR(4000)")
             pattern = "'%" + needle.upper().replace("'", "''") + "%'"
             out.append(f"UPPER(CAST({quote_ident(col, engine)} AS {cast})) LIKE {pattern}")
     return out
@@ -265,7 +265,7 @@ def build_page_sql(
     direction = " DESC" if descending else ""
     order_sql = (" ORDER BY " + ", ".join(f"{quote_ident(c, engine)}{direction}" for c in order)) if order else ""
     off, lim = max(0, int(offset)), max(1, min(int(limit), MAX_PAGE_ROWS)) + 1
-    if engine == "postgresql":
+    if engine in ("postgresql", "delta_lakehouse"):
         return f"SELECT {sel} FROM {tbl}{where_sql}{order_sql} LIMIT {lim} OFFSET {off}"
     if engine == "mssql":
         order_sql = order_sql or " ORDER BY (SELECT NULL)"

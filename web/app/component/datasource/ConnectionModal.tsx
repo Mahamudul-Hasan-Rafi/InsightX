@@ -108,7 +108,9 @@ export default function ConnectionModal({
   >({});
 
   // TLS
-  const [useTls, setUseTls] = useState(existing ? existing.tls_enabled : true);
+  // Spark Connect negotiates TLS on its own channel, so the toggle is hidden and off.
+  const isDelta = engineId === 'delta_lakehouse';
+  const [useTls, setUseTls] = useState(existing ? existing.tls_enabled : !isDelta);
   const [tlsMode, setTlsMode] = useState(
     existing?.tls_mode ?? engineConfig.tls?.defaultMode ?? DEFAULT_TLS_MODE[engineId] ?? '',
   );
@@ -300,7 +302,8 @@ export default function ConnectionModal({
         hasPrincipal
       );
     }
-    if (authMethod === 'windows') return true;
+    // The bearer token is optional: an open Spark Connect server needs none.
+    if (authMethod === 'windows' || authMethod === 'spark_connect') return true;
     if (authMethod === 'azure_ad') {
       return !!((authCredentials.access_token as string) ?? '').trim();
     }
@@ -561,7 +564,7 @@ export default function ConnectionModal({
               <label>{dbLabel}</label>
               <input
                 className="input mono"
-                placeholder={engineId === 'oracle' ? 'COREPDB' : 'analytics'}
+                placeholder={engineId === 'oracle' ? 'COREPDB' : isDelta ? 'spark_catalog' : 'analytics'}
                 value={database}
                 onChange={(e) => { setDatabase(e.target.value); resetTest(); }}
               />
@@ -580,7 +583,7 @@ export default function ConnectionModal({
               <input
                 className="input mono"
                 placeholder={
-                  engineId === 'oracle' ? 'ANALYTICS_OWNER' : 'public'
+                  engineId === 'oracle' ? 'ANALYTICS_OWNER' : isDelta ? 'default' : 'public'
                 }
                 value={defaultSchema}
                 onChange={(e) => {
@@ -838,25 +841,49 @@ export default function ConnectionModal({
               </>
             )}
 
-            {/* ── TLS toggle ── */}
-            <label
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 9,
-                cursor: 'pointer',
-                fontSize: 13,
-                color: 'var(--text-muted)',
-                fontWeight: 500,
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={useTls}
-                onChange={(e) => { setUseTls(e.target.checked); resetTest(); }}
-              />
-              Use SSL / TLS encrypted connection
-            </label>
+            {/* ── Spark Connect (Delta Lakehouse) ── */}
+            {authMethod === 'spark_connect' && (
+              <div className="field">
+                <label>Bearer token (optional)</label>
+                <input
+                  className="input mono"
+                  type="password"
+                  autoComplete="off"
+                  placeholder="Leave empty for an open server"
+                  value={(authCredentials.token as string) ?? ''}
+                  onChange={(e) => {
+                    setAuthCredentials((p) => ({ ...p, token: e.target.value }));
+                    resetTest();
+                  }}
+                />
+                <div style={infoBoxStyle}>
+                  A token makes the connection use TLS. If the server does not
+                  use TLS, leave this empty.
+                </div>
+              </div>
+            )}
+
+            {/* ── TLS toggle (not for Spark Connect, see isDelta) ── */}
+            {!isDelta && (
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 9,
+                  cursor: 'pointer',
+                  fontSize: 13,
+                  color: 'var(--text-muted)',
+                  fontWeight: 500,
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={useTls}
+                  onChange={(e) => { setUseTls(e.target.checked); resetTest(); }}
+                />
+                Use SSL / TLS encrypted connection
+              </label>
+            )}
 
             {/* ── TLS options ── */}
             {useTls && (

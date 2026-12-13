@@ -99,6 +99,7 @@ _NOT_FOUND_MARKERS = (
     "table not found:",          # our PostgreSQL wrapper for UndefinedTableError
     "invalid object name",       # SQL Server error 208
     "42s02",                     # ODBC SQLSTATE: base table or view not found
+    "table_or_view_not_found",   # Spark SQL error class
 )
 # Driver exception CLASS names, compared by name so this module never has to
 # import asyncpg/oracledb/pyodbc (and a test can fake them with a subclass).

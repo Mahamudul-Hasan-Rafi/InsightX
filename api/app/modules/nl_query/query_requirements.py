@@ -121,7 +121,7 @@ def check_output_role_sources(sql, catalog, question, engine):
     if not sql or not catalog.get('columns'):
         return []
     try:
-        parsed=sqlglot.parse_one(sql,dialect={'oracle':'oracle','mssql':'tsql','postgresql':'postgres'}.get(engine,'postgres'))
+        parsed=sqlglot.parse_one(sql,dialect={'oracle':'oracle','mssql':'tsql','postgresql':'postgres','delta_lakehouse':'spark'}.get(engine,'postgres'))
     except Exception:
         return []
     if not isinstance(parsed,exp.Select):

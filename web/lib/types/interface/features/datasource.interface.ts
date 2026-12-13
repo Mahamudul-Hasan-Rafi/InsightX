@@ -9,8 +9,8 @@
 // Payload types (what we send TO the backend)
 // ---------------------------------------------------------------------------
 
-export type EngineType = "postgresql" | "oracle" | "mssql";
-export type AuthMethod = "password" | "ldap" | "wallet" | "kerberos" | "windows" | "azure_ad";
+export type EngineType = "postgresql" | "oracle" | "mssql" | "delta_lakehouse";
+export type AuthMethod = "password" | "ldap" | "wallet" | "kerberos" | "windows" | "azure_ad" | "spark_connect";
 export type OracleConnectionType = "sid" | "service_name";
 
 /** TLS configuration block sent in the datasource payload */

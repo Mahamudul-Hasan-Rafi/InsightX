@@ -42,7 +42,7 @@ def clean_example_sql(sql: str, engine: str = "oracle", *, schema_name: str | No
     CTE references, Oracle's DUAL and already-qualified tables are left as they
     are; the identifier is unquoted, matching the manifest's `SCHEMA.` prefix.
     """
-    dialect = {"postgresql": "postgres", "mssql": "tsql"}.get(engine, engine)
+    dialect = {"postgresql": "postgres", "mssql": "tsql", "delta_lakehouse": "spark"}.get(engine, engine)
     tree = sqlglot.parse_one(sql, read=dialect)
     if schema_name:
         # traverse_scope resolves which FROM sources are real tables: a CTE

@@ -69,10 +69,16 @@ _SAFE_FILTER_VALUE = re.compile(r"^[A-Za-z0-9 _\-./]{1,100}$")
 
 
 def quote_ident(name: str, engine: str) -> str:
-    """Validate then quote an identifier (MSSQL brackets, else double quotes)."""
+    """
+    Validate then quote an identifier: MSSQL brackets, Spark backticks, else
+    double quotes. Spark reads "name" as a string literal, so double quotes
+    there would return the column's NAME as every row's value.
+    """
     if not name or not _SAFE_IDENT.match(name):
         raise ValueError(f"Unsafe identifier in code lookup source: {name!r}")
-    return f"[{name}]" if engine == "mssql" else f'"{name}"'
+    if engine == "mssql":
+        return f"[{name}]"
+    return f"`{name}`" if engine == "delta_lakehouse" else f'"{name}"'
 
 
 def build_lookup_sql(source: dict[str, Any], engine: str) -> str:

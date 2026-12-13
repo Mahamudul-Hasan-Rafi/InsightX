@@ -459,7 +459,8 @@ def _parse_verdict(raw: str) -> tuple[str, list[str]]:
 def _sql_dialect(state: NLQueryState) -> str:
     """sqlglot dialect for this datasource; Oracle quoting differs enough to matter."""
     engine = (state.get("db_config") or {}).get("engine", "postgresql")
-    return "oracle" if engine == "oracle" else "postgres"
+    # Spark must be named too: its backtick identifiers do not parse as Postgres.
+    return {"oracle": "oracle", "delta_lakehouse": "spark"}.get(engine, "postgres")
 
 
 # ── Previous-question comparison (2026-10-29) ────────────────────────────────

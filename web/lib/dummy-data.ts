@@ -94,6 +94,9 @@ export const DB_TYPES: DbType[] = [
   { id: 'sqlserver', name: 'SQL Server',   tag: 'Microsoft',    port: '1433',
     blurb: 'Connect to Microsoft SQL Server 2016+ databases.',
     color: 'var(--engine-mssql)',      letter: 'S' },
+  { id: 'delta_lakehouse', name: 'Delta Lakehouse', tag: 'Spark + Delta', port: '15002',
+    blurb: 'Query Delta Lake tables through Spark Connect.',
+    color: 'var(--engine-delta)',      letter: 'Δ' },
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────

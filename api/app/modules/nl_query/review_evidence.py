@@ -15,7 +15,7 @@ from app.modules.nl_query.sql_validator import extract_sql_from_llm_output
 from app.core.config import settings
 
 VERSION = "review-evidence-v1"
-_DIALECTS = {"postgresql": "postgres", "oracle": "oracle", "mssql": "tsql"}
+_DIALECTS = {"postgresql": "postgres", "oracle": "oracle", "mssql": "tsql", "delta_lakehouse": "spark"}
 
 
 def sql_identity(sql: str, engine: str) -> str:

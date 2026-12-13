@@ -128,6 +128,11 @@ const ENGINE_LOGO: Record<
     color: "var(--engine-postgresql)",
   },
   mssql: { slug: "sqlserver", letter: "S", color: "var(--engine-mssql)" },
+  delta_lakehouse: {
+    slug: "delta_lakehouse",
+    letter: "Δ",
+    color: "var(--engine-delta)",
+  },
 };
 
 interface NLQueryResponse {

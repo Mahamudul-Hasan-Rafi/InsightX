@@ -38,11 +38,15 @@ import logging
 from app.modules.datasources.drivers.postgres_driver import test_postgres_connection
 from app.modules.datasources.drivers.mssql_driver    import test_mssql_connection
 from app.modules.datasources.drivers.oracle_driver   import test_oracle_connection
+from app.modules.datasources.drivers.spark_delta_driver import test_spark_delta_connection
 
 logger = logging.getLogger(__name__)
 
 # Hard outer timeout — safety net if a driver's own timeout doesn't fire in time
 _TIMEOUT_SECONDS = 10
+# The first Spark Connect handshake loads classes on the server and can take
+# 15-30 s on a healthy cluster, so this engine gets a longer ceiling.
+_ENGINE_TIMEOUT_SECONDS = {"delta_lakehouse": 60}
 
 
 def classify_error(engine: str, error: Exception) -> dict:
@@ -61,6 +65,16 @@ def classify_error(engine: str, error: Exception) -> dict:
         {"category": str, "message": str}
     """
     msg = str(error).lower()
+
+    # --- Delta Lakehouse client-side setup ---
+    if "no module named 'pyspark'" in msg or "no module named 'grpc'" in msg:
+        return {
+            "category": "UNSUPPORTED_CONFIG",
+            "message":  "The Spark Connect client is not installed on the API server (pyspark-client).",
+        }
+    if "gcloud" in msg:
+        # iap_tunnel_manager's own messages already say what to do.
+        return {"category": "UNSUPPORTED_CONFIG", "message": str(error)}
 
     # --- Authentication failures ---
     if any(p in msg for p in [
@@ -94,6 +108,10 @@ def classify_error(engine: str, error: Exception) -> dict:
         "nodename nor servname provided",       # macOS DNS failure
         "getaddrinfo failed",
         "[08001]",                              # SQLSTATE: client unable to connect
+        "did not respond within",               # Spark Connect TCP pre-check: timeout
+        "refused the connection",               # Spark Connect TCP pre-check: refused
+        "statuscode.unavailable",               # gRPC: server down
+        "failed to connect to all addresses",   # gRPC: dial failure
     ]):
         return {
             "category": "HOST_UNREACHABLE",
@@ -132,6 +150,16 @@ def classify_error(engine: str, error: Exception) -> dict:
         "ssl routines",
         "[08001] ssl",
     ]):
+        if "wrong_version_number" in msg:
+            # A bearer token makes pyspark speak TLS; a plaintext Spark Connect
+            # server then fails this way. The fix is the token, not a certificate.
+            return {
+                "category": "TLS_HANDSHAKE_FAILED",
+                "message":  (
+                    "The Spark Connect server does not use TLS, but a bearer token forces "
+                    "the client to. Clear the token, or enable TLS on the server."
+                ),
+            }
         return {
             "category": "TLS_HANDSHAKE_FAILED",
             "message":  "Secure connection failed. Please verify your certificate configuration and confirm whether the server requires TLS.",
@@ -199,6 +227,7 @@ async def test_connection(config: dict) -> dict:
         "postgresql": test_postgres_connection,
         "mssql":      test_mssql_connection,
         "oracle":     test_oracle_connection,
+        "delta_lakehouse": test_spark_delta_connection,
     }
 
     driver_fn = driver_map.get(config.get("engine"))
@@ -211,20 +240,22 @@ async def test_connection(config: dict) -> dict:
             "message":    f"Engine '{config.get('engine')}' is not supported.",
         }
 
+    timeout_seconds = _ENGINE_TIMEOUT_SECONDS.get(config.get("engine", ""), _TIMEOUT_SECONDS)
+
     try:
         # asyncio.wait_for enforces the hard outer timeout.
         # The driver has its own timeout too (connect timeout=10s inside the driver).
         # This wait_for is a safety net in case the driver's timeout misfires.
         result = await asyncio.wait_for(
             driver_fn(config),
-            timeout=_TIMEOUT_SECONDS,
+            timeout=timeout_seconds,
         )
     except asyncio.TimeoutError:
         return {
             "success":    False,
-            "latency_ms": _TIMEOUT_SECONDS * 1000,
+            "latency_ms": timeout_seconds * 1000,
             "category":   "TIMEOUT",
-            "message":    "Connection attempt timed out after 10 seconds.",
+            "message":    f"Connection attempt timed out after {timeout_seconds} seconds.",
         }
 
     if result["success"]:

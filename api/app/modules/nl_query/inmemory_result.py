@@ -77,7 +77,7 @@ logger = logging.getLogger(__name__)
 NEEDS_NEW_QUERY = "NEEDS_NEW_QUERY"
 TABLE = "prev"
 
-_DIALECTS = {"postgresql": "postgres", "oracle": "oracle", "mssql": "tsql", "mysql": "mysql"}
+_DIALECTS = {"postgresql": "postgres", "oracle": "oracle", "mssql": "tsql", "mysql": "mysql", "delta_lakehouse": "spark"}
 
 # DuckDB lockdown — every value VERIFIED against duckdb 1.5.6 before use:
 # read_csv / COPY / ATTACH / INSTALL raise PermissionException, and

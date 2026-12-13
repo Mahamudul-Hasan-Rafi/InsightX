@@ -232,7 +232,7 @@ def _join_has_single_row_side(join, ctes: dict, primary_keys: dict[str, set[str]
     return False
 
 
-_SQLGLOT_DIALECTS = {"postgresql": "postgres", "oracle": "oracle", "mssql": "tsql", "mysql": "mysql"}
+_SQLGLOT_DIALECTS = {"postgresql": "postgres", "oracle": "oracle", "mssql": "tsql", "mysql": "mysql", "delta_lakehouse": "spark"}
 
 
 def check_cartesian_join(

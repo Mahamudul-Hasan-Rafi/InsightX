@@ -20,7 +20,7 @@ from app.modules.nl_query.column_governance import hide_restricted_columns
 from app.modules.nl_query.retrieval_plan import RetrievalPlan
 from app.modules.nl_query.value_checks import check_resolved_codes
 
-_DIALECTS = {"postgresql": "postgres", "oracle": "oracle", "mssql": "tsql", "mysql": "mysql"}
+_DIALECTS = {"postgresql": "postgres", "oracle": "oracle", "mssql": "tsql", "mysql": "mysql", "delta_lakehouse": "spark"}
 _AGG_WORDS = {"count": r"\b(?:count|how many|number of)\b", "sum": r"\b(?:sum|total)\b",
               "avg": r"\b(?:average|avg|mean)\b", "min": r"\b(?:minimum|min|lowest)\b",
               "max": r"\b(?:maximum|max|highest)\b"}

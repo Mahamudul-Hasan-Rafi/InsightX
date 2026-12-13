@@ -19,4 +19,9 @@ ENGINES: dict[str, EngineCapabilities] = {
     "mssql": {
         "supported_auth_methods": ["password", "windows", "azure_ad"],
     },
+    # Delta Lake tables behind a Spark Connect endpoint (sc://host:port).
+    # The endpoint itself handles auth: open, or a bearer token.
+    "delta_lakehouse": {
+        "supported_auth_methods": ["spark_connect"],
+    },
 }

@@ -341,6 +341,7 @@ Every decision below is explained in full where it's marked **documented at**; t
 | PostgreSQL/pgvector discovery storage with an optional AGE projection; live joins use AGE Table/JOINS_ON labels | Keeps vector search and approval transactions in metadata Postgres; separate graph labels preserve the distinction between candidates and confirmed joins | Knowledge Graph — Current persistence |
 | Alembic is the only migration system going forward; the legacy `.sql` directory is frozen, read-only baseline input | Two independently-numbered migration systems existing at once is a real hazard without this rule stated explicitly | Database migrations (above) |
 | No row-level security — only datasource- and table-level ABAC | Explicit, acknowledged scope boundary, not an oversight discovered later | Module 10 — "What's not here (M10 gaps)" |
+| Spark sessions use `.create()`, and each engine-to-dialect map names `delta_lakehouse` | `getOrCreate()` ignores the URL and would query another datasource's cluster; a missing map entry parses Spark SQL with the wrong grammar | `NL_QUERY_PIPELINE.md` — Delta Lakehouse engine |
 | Socket.IO, not SSE, for chat | Streaming narrative plus a client-initiated cancel needs two-way messaging; an earlier SSE-based story was superseded | `NL_QUERY_PIPELINE.md` — Chat Sessions |
 | An insight is a whole-conversation PDF report, versioned as a report — not a per-query snapshot | A per-turn "query_snapshot" kind was scoped out on user review; reports have no single chart/query to export per-version | Module 4 / Module 5 |
 | A data question with he/him/his/she/her and history is forced to `follow_up`, never left `new_topic` | Labelled new_topic it got no history, so SQL generation filled "he" with an example employee code copied from a column annotation | `NL_QUERY_PIPELINE.md` — Personal pronoun with history forces `follow_up` (2026-11-02) |
@@ -1924,6 +1925,9 @@ trusts "the model returned something" as "the model returned a real answer"
 needs the same content-level check, not just an emptiness/exception guard.
 
 ### Executors (`nl_query/executors/`) — MSSQL, row caps, timeouts
+
+A fourth engine, `delta_lakehouse` (Spark Connect, 2026-12-12), is described in
+`NL_QUERY_PIPELINE.md` — "Delta Lakehouse engine".
 
 Three per-engine `SQLExecutor` implementations behind `get_executor(engine)`
 (`nl_query/executors/{postgresql,oracle,mssql}.py`). `MSSQLExecutor` existed and worked but was

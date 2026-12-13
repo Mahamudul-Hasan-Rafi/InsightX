@@ -31,6 +31,7 @@ class EngineType(str, Enum):
     postgresql = "postgresql"
     mssql      = "mssql"
     oracle     = "oracle"
+    delta_lakehouse = "delta_lakehouse"   # Delta Lake tables behind Spark Connect
 
 
 class AuthMethod(str, Enum):
@@ -41,6 +42,7 @@ class AuthMethod(str, Enum):
     kerberos = "kerberos"   # Oracle (Thick Mode required)
     windows  = "windows"    # MSSQL
     azure_ad = "azure_ad"   # MSSQL
+    spark_connect = "spark_connect"   # Delta Lakehouse
 
 
 class OracleConnectionType(str, Enum):
@@ -122,6 +124,36 @@ class AzureAdCredentials(BaseModel):
     access_token: str = Field(min_length=1)
 
 
+class SparkConnectCredentials(BaseModel):
+    """
+    Delta Lakehouse credentials. Two connection modes:
+
+    - direct (default): the payload's host/port build `sc://host:port`.
+    - gcp_iap: the API runs and health-checks a `gcloud compute
+      start-iap-tunnel` subprocess (app/core/iap_tunnel_manager.py) to the
+      Dataproc cluster's Spark Connect port. The payload's host/port are ignored.
+
+    `token` is an optional bearer token. Setting one makes pyspark use TLS, so
+    it must stay empty for a plaintext Spark Connect server.
+    """
+    method: Literal["spark_connect"]
+    token: Optional[str] = None
+    connection_mode: Literal["direct", "gcp_iap"] = "direct"
+    gcp_project:     Optional[str] = None
+    gcp_zone:        Optional[str] = None
+    gcp_instance:    Optional[str] = None
+    gcp_remote_port: Optional[int] = 15002
+
+    @model_validator(mode="after")
+    def _validate_iap_fields(self) -> "SparkConnectCredentials":
+        if self.connection_mode == "gcp_iap":
+            missing = [n for n in ("gcp_project", "gcp_zone", "gcp_instance")
+                       if not (getattr(self, n) or "").strip()]
+            if missing:
+                raise ValueError("gcp_iap connection_mode requires: " + ", ".join(missing))
+        return self
+
+
 Credentials = Annotated[
     Union[
         PasswordCredentials,
@@ -130,6 +162,7 @@ Credentials = Annotated[
         KerberosCredentials,
         WindowsCredentials,
         AzureAdCredentials,
+        SparkConnectCredentials,
     ],
     Field(discriminator="method"),
 ]
@@ -186,6 +219,7 @@ CredentialsUpdate = Annotated[
         KerberosCredentialsUpdate,
         WindowsCredentials,
         AzureAdCredentials,
+        SparkConnectCredentials,
     ],
     Field(discriminator="method"),
 ]

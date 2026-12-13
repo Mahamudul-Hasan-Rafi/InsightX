@@ -56,7 +56,7 @@ logger = logging.getLogger(__name__)
 # reaches the model — measured).
 SPARSE_MARKER = "SPARSELY POPULATED:"
 
-_DIALECTS = {"postgresql": "postgres", "oracle": "oracle", "mssql": "tsql"}
+_DIALECTS = {"postgresql": "postgres", "oracle": "oracle", "mssql": "tsql", "delta_lakehouse": "spark"}
 
 
 async def load_sparse_columns(

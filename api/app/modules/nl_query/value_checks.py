@@ -40,7 +40,7 @@ from sqlglot import exp
 
 logger = logging.getLogger(__name__)
 
-_DIALECTS = {"postgresql": "postgres", "oracle": "oracle", "mssql": "tsql", "mysql": "mysql"}
+_DIALECTS = {"postgresql": "postgres", "oracle": "oracle", "mssql": "tsql", "mysql": "mysql", "delta_lakehouse": "spark"}
 
 
 def _string_literals(node: exp.Expression) -> set[str]:

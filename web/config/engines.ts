@@ -87,6 +87,21 @@ export const ENGINES: Record<string, EngineConfig> = {
       modes: [{ value: "encrypt", label: "Encrypt (SSL/TLS)" }],
     },
   },
+
+  // Delta Lake tables behind a Spark Connect endpoint (sc://host:port).
+  // "Database" is the Spark catalog (normally spark_catalog) and "Schema" is a
+  // Spark database inside it. TLS belongs to the gRPC channel, so the form
+  // hides the TLS section for this engine.
+  delta_lakehouse: {
+    label: "Delta Lakehouse",
+    defaultPort: 15002,
+    hasConnectionTypeToggle: false,
+    authMethods: [{ value: "spark_connect", label: "Spark Connect" }],
+    tls: {
+      defaultMode: "grpc",
+      modes: [{ value: "grpc", label: "Managed by Spark Connect" }],
+    },
+  },
 };
 
 /** Engine display icons — used in engine cards and list page */
@@ -94,6 +109,7 @@ export const ENGINE_ICONS: Record<string, string> = {
   postgresql: "🐘",
   oracle: "🔶",
   mssql: "⚙️",
+  delta_lakehouse: "🔺",
 };
 
 // ---------------------------------------------------------------------------
@@ -114,6 +130,7 @@ export const TO_ENGINE: Record<string, string> = {
   oracle: "oracle",
   postgres: "postgresql",
   sqlserver: "mssql",
+  delta_lakehouse: "delta_lakehouse",
 };
 
 export const ENGINE_DISPLAY: Record<
@@ -138,6 +155,12 @@ export const ENGINE_DISPLAY: Record<
     color: "var(--engine-mssql)",
     label: "SQL Server",
   },
+  delta_lakehouse: {
+    slug: "delta_lakehouse",
+    letter: "Δ",
+    color: "var(--engine-delta)",
+    label: "Delta Lakehouse",
+  },
 };
 
 /** Fallback TLS mode when an engine config doesn't specify one. */
@@ -145,4 +168,5 @@ export const DEFAULT_TLS_MODE: Record<string, string> = {
   oracle: "ssl",
   postgresql: "require",
   mssql: "encrypt",
+  delta_lakehouse: "grpc",
 };
